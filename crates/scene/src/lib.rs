@@ -41,6 +41,7 @@ pub mod objectpreset;
 pub mod outfit;
 pub mod overlay;
 pub mod paints;
+pub mod penetration;
 pub mod panelstyle;
 pub mod placename;
 pub mod shaders;
