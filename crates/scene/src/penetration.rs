@@ -110,11 +110,7 @@ fn closest_segments(p1: V, q1: V, p2: V, q2: V) -> (V, V) {
         } else {
             let b = dot(u, v);
             let den = a * e - b * b;
-            s = if den > 1e-18 {
-                ((b * f - c * e) / den).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
+            s = if den > 1e-18 { ((b * f - c * e) / den).clamp(0.0, 1.0) } else { 0.0 };
             t = (b * s + f) / e;
             if t < 0.0 {
                 t = 0.0;
@@ -190,10 +186,7 @@ struct Box3 {
 
 impl Box3 {
     fn of(tris: &[Tri]) -> Box3 {
-        let mut b = Box3 {
-            lo: [f64::INFINITY; 3],
-            hi: [f64::NEG_INFINITY; 3],
-        };
+        let mut b = Box3 { lo: [f64::INFINITY; 3], hi: [f64::NEG_INFINITY; 3] };
         for p in tris.iter().flatten() {
             for k in 0..3 {
                 b.lo[k] = b.lo[k].min(p[k]);
@@ -207,9 +200,7 @@ impl Box3 {
     }
     /// squared distance to another box (0 when they overlap)
     fn gap2(&self, o: &Box3) -> f64 {
-        (0..3)
-            .map(|k| (o.lo[k] - self.hi[k]).max(self.lo[k] - o.hi[k]).max(0.0).powi(2))
-            .sum()
+        (0..3).map(|k| (o.lo[k] - self.hi[k]).max(self.lo[k] - o.hi[k]).max(0.0).powi(2)).sum()
     }
     fn hit_by(&self, o: V, d: V, max: f64) -> bool {
         let (mut near, mut far) = (0.0f64, max);
@@ -263,13 +254,9 @@ impl Bvh {
         if n <= LEAF {
             return;
         }
-        let axis = (0..3)
-            .max_by(|&i, &j| (b.hi[i] - b.lo[i]).total_cmp(&(b.hi[j] - b.lo[j])))
-            .unwrap_or(0);
+        let axis = (0..3).max_by(|&i, &j| (b.hi[i] - b.lo[i]).total_cmp(&(b.hi[j] - b.lo[j]))).unwrap_or(0);
         let mid = n / 2;
-        slice.select_nth_unstable_by(mid, |x, y| {
-            (x[0][axis] + x[1][axis] + x[2][axis]).total_cmp(&(y[0][axis] + y[1][axis] + y[2][axis]))
-        });
+        slice.select_nth_unstable_by(mid, |x, y| (x[0][axis] + x[1][axis] + x[2][axis]).total_cmp(&(y[0][axis] + y[1][axis] + y[2][axis])));
         Self::split(tris, first, mid, nodes);
         nodes[at].right = nodes.len();
         Self::split(tris, first + mid, n - mid, nodes);
@@ -325,11 +312,7 @@ impl Bvh {
                 continue;
             }
             let down_x = y.right == 0 || (x.right != 0 && x.b.size() >= y.b.size());
-            let mut kids = if down_x {
-                [(i + 1, j), (x.right, j)]
-            } else {
-                [(i, j + 1), (i, y.right)]
-            };
+            let mut kids = if down_x { [(i + 1, j), (x.right, j)] } else { [(i, j + 1), (i, y.right)] };
             // the nearer pair goes on top of the stack
             if self.nodes[kids[0].0].b.gap2(&other.nodes[kids[0].1].b) < self.nodes[kids[1].0].b.gap2(&other.nodes[kids[1].1].b) {
                 kids.swap(0, 1);
@@ -461,15 +444,7 @@ pub fn ship_weapons(stats: &ItemStats, pool: &[PoolItem]) -> Vec<PenWeapon> {
             continue;
         }
         let name = stats.identity(&it.cls)["name"].as_str().unwrap_or(&it.cls).to_string();
-        let w = PenWeapon {
-            cls: it.cls.clone(),
-            name,
-            size: it.size,
-            distance,
-            near,
-            far,
-            damage: per_type(&damage(g(proj, "damage"))),
-        };
+        let w = PenWeapon { cls: it.cls.clone(), name, size: it.size, distance, near, far, damage: per_type(&damage(g(proj, "damage"))) };
         if w.damage.iter().all(|&d| d <= 0.0) {
             continue; // a type without hit damage has no penetration depth
         }
@@ -487,8 +462,7 @@ pub fn ship_weapons(stats: &ItemStats, pool: &[PoolItem]) -> Vec<PenWeapon> {
 fn node<'v>(nodes: &'v [Value], typ: &str) -> Option<&'v Value> {
     nodes.iter().find_map(|n| {
         let here = n["type"].as_str() == Some(typ) && n["cls"].as_str().is_some_and(|c| !c.is_empty());
-        here.then_some(n)
-            .or_else(|| node(n["children"].as_array().map_or(&[][..], |a| a), typ))
+        here.then_some(n).or_else(|| node(n["children"].as_array().map_or(&[][..], |a| a), typ))
     })
 }
 
@@ -549,11 +523,7 @@ fn model_tris(p4k: &P4k, path: &str, m: &Mat, reg: &mut MatRegistry) -> Vec<Tri>
     let Some(&i) = p4k.lower_index(ext).map.get(&key) else {
         return vec![];
     };
-    let opts = Options {
-        with_collision: false,
-        with_frames: false,
-        ..Options::default()
-    };
+    let opts = Options { with_collision: false, with_frames: false, ..Options::default() };
     let Ok((_, parts)) = build_scene_named(&GeoSource::new(p4k), &p4k.entries[i].name, &opts, reg) else {
         return vec![];
     };
@@ -704,17 +674,9 @@ mod tests {
     #[test]
     fn tree_matches_brute_force() {
         let tri = |x: f64, y: f64, z: f64| [[x, y, z], [x + 0.5, y, z + 0.1], [x, y + 0.5, z]];
-        let a: Vec<Tri> = (0..200)
-            .map(|i| tri((i % 20) as f64, (i / 20) as f64, ((i * 7) % 5) as f64 * 0.2))
-            .collect();
-        let b: Vec<Tri> = (0..30)
-            .map(|i| tri(3.3 + (i % 6) as f64 * 0.4, 2.1 + (i / 6) as f64 * 0.3, 4.0 + (i % 3) as f64))
-            .collect();
-        let brute = a
-            .iter()
-            .flat_map(|x| b.iter().map(move |y| triangle_pair(x, y).0))
-            .fold(f64::INFINITY, f64::min)
-            .sqrt();
+        let a: Vec<Tri> = (0..200).map(|i| tri((i % 20) as f64, (i / 20) as f64, ((i * 7) % 5) as f64 * 0.2)).collect();
+        let b: Vec<Tri> = (0..30).map(|i| tri(3.3 + (i % 6) as f64 * 0.4, 2.1 + (i / 6) as f64 * 0.3, 4.0 + (i % 3) as f64)).collect();
+        let brute = a.iter().flat_map(|x| b.iter().map(move |y| triangle_pair(x, y).0)).fold(f64::INFINITY, f64::min).sqrt();
         let (ta, tb) = (Bvh::new(a), Bvh::new(b));
         assert!((ta.pair(&tb).unwrap().0 - brute).abs() < 1e-9);
         let (d, p) = ta.closest([0.1, 0.1, 10.0]).unwrap();
