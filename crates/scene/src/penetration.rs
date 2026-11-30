@@ -1,13 +1,22 @@
-//! "Which weapons reach which component": distances from a ship's hull model to its loadout components, and the ship guns whose
-//! ammunition penetration covers a distance.
+//! "Which weapons reach which component": distances from a ship's hull model to its loadout components, the penetration numbers of
+//! every ship gun, and what the ship's shield and armor do to a projectile.  The page evaluates them (it has the shield / armor sliders).
 //!
-//! Sources.  Penetration numbers are `AmmoParams.projectileParams.penetrationParams` {`basePenetrationDistance`, `nearRadius`,
-//! `farRadius`} (EMPIRICAL, records).  HOW the engine uses them is NOT verified: the model here is INFERRED from the names.  A shot
-//! penetrates `basePenetrationDistance` metres along its direction and damages a radius around that line growing from `nearRadius` at
-//! the entry to `farRadius` at the end.  Aimed straight at a component `d` metres from the entry point it therefore touches it with the
-//! line itself when `d <= distance` ([`Reach::Direct`]), and with the radius only when `d <= max(nearRadius, distance + farRadius)`
-//! ([`Reach::Radius`]).  The armor's `armorPenetrationResistance` and the vehicle's `vehicleArmourModifiers` are not applied (their
-//! use is unknown), nor is anything between the hull and the component.
+//! Engine rules, from the SC reverse-engineering session's static analysis (2026-11-30).  Penetration (CONFIRMED, `CVehicle::OnHit`
+//! 0x142b875d0, kBullet / kElectricArc): per damage type the depth is `penetrationParams.basePenetrationDistance` when that type's hit
+//! damage is positive, else 0 (the amount of damage does not scale it).  The volume is a truncated cone from the entry point along the
+//! shot, radius `nearRadius` at the entry to `farRadius` at that depth.  A part at depth `d` and perpendicular distance `p` (extent
+//! `r`, cone radius `R`) is hit if `p < r + R`, with the damage times `1 - d / depth` (nothing from `d >= depth` on) and, when `r < p`,
+//! times `1 - (p - r) / R`.  So aimed straight at a component it is reached iff `d < depth`: the radii add aim tolerance, not depth.
+//! `v_enable_experimental_armor_pen` is registered 0 (CONFIRMED), so `armorPenetrationResistance` does not shorten the depth by default.
+//!
+//! Shields (CONFIRMED, `CSCItemShieldEmitter::ProcessHitOnShieldFaces` 0x143e37e30): a face with health passes `in * (1-R) * (1-A)`
+//! per type, a face without passes `in`; A and R are lerps between two per-type arrays, A by face health / max.  INFERRED: that t = 1
+//! selects `Max`, that the entries are in damage type order, that R's factor (unidentified, emitter +0x270) is 1.  No depth change
+//! (CONFIRMED absent); a type passing nothing cannot penetrate.  UNKNOWN: whether a physical round is stopped at the shield surface.
+//!
+//! Armor with that cvar off (`CSCItemVehicleArmor` 0x143f7df10, CONFIRMED): a type is zeroed when its damage is at most
+//! `armorDeflection x healthCurve(armor health)`; INFERRED: then x `damageMultiplier` while the armor has health, and that a zeroed
+//! type cannot penetrate.  The health curve is unknown (the page assumes linear).
 //!
 //! Geometry.  "Hull" is the outer surface ([`Bvh::is_outer`]) of the render mesh of the ship record's model (doors, wings or turrets that
 //! are loadout items are not part of it); a component is the render mesh of its item model at its default-loadout placement.  Items without a readable model are measured
@@ -17,7 +26,7 @@ use serde_json::{json, Value};
 
 use crate::builder::{build_scene_named, GeoSource, Options};
 use crate::dynv::*;
-use crate::itemstats::{comp, damage, dsum, ItemStats};
+use crate::itemstats::{comp, damage, ItemStats, CATEGORIES, DAMAGE_TYPES};
 use crate::materials::MatRegistry;
 use crate::ships::{Mat, Ships};
 use crate::swaps::PoolItem;
@@ -101,7 +110,11 @@ fn closest_segments(p1: V, q1: V, p2: V, q2: V) -> (V, V) {
         } else {
             let b = dot(u, v);
             let den = a * e - b * b;
-            s = if den > 1e-18 { ((b * f - c * e) / den).clamp(0.0, 1.0) } else { 0.0 };
+            s = if den > 1e-18 {
+                ((b * f - c * e) / den).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
             t = (b * s + f) / e;
             if t < 0.0 {
                 t = 0.0;
@@ -177,7 +190,10 @@ struct Box3 {
 
 impl Box3 {
     fn of(tris: &[Tri]) -> Box3 {
-        let mut b = Box3 { lo: [f64::INFINITY; 3], hi: [f64::NEG_INFINITY; 3] };
+        let mut b = Box3 {
+            lo: [f64::INFINITY; 3],
+            hi: [f64::NEG_INFINITY; 3],
+        };
         for p in tris.iter().flatten() {
             for k in 0..3 {
                 b.lo[k] = b.lo[k].min(p[k]);
@@ -191,7 +207,9 @@ impl Box3 {
     }
     /// squared distance to another box (0 when they overlap)
     fn gap2(&self, o: &Box3) -> f64 {
-        (0..3).map(|k| (o.lo[k] - self.hi[k]).max(self.lo[k] - o.hi[k]).max(0.0).powi(2)).sum()
+        (0..3)
+            .map(|k| (o.lo[k] - self.hi[k]).max(self.lo[k] - o.hi[k]).max(0.0).powi(2))
+            .sum()
     }
     fn hit_by(&self, o: V, d: V, max: f64) -> bool {
         let (mut near, mut far) = (0.0f64, max);
@@ -245,9 +263,13 @@ impl Bvh {
         if n <= LEAF {
             return;
         }
-        let axis = (0..3).max_by(|&i, &j| (b.hi[i] - b.lo[i]).total_cmp(&(b.hi[j] - b.lo[j]))).unwrap_or(0);
+        let axis = (0..3)
+            .max_by(|&i, &j| (b.hi[i] - b.lo[i]).total_cmp(&(b.hi[j] - b.lo[j])))
+            .unwrap_or(0);
         let mid = n / 2;
-        slice.select_nth_unstable_by(mid, |x, y| (x[0][axis] + x[1][axis] + x[2][axis]).total_cmp(&(y[0][axis] + y[1][axis] + y[2][axis])));
+        slice.select_nth_unstable_by(mid, |x, y| {
+            (x[0][axis] + x[1][axis] + x[2][axis]).total_cmp(&(y[0][axis] + y[1][axis] + y[2][axis]))
+        });
         Self::split(tris, first, mid, nodes);
         nodes[at].right = nodes.len();
         Self::split(tris, first + mid, n - mid, nodes);
@@ -303,7 +325,11 @@ impl Bvh {
                 continue;
             }
             let down_x = y.right == 0 || (x.right != 0 && x.b.size() >= y.b.size());
-            let mut kids = if down_x { [(i + 1, j), (x.right, j)] } else { [(i, j + 1), (i, y.right)] };
+            let mut kids = if down_x {
+                [(i + 1, j), (x.right, j)]
+            } else {
+                [(i, j + 1), (i, y.right)]
+            };
             // the nearer pair goes on top of the stack
             if self.nodes[kids[0].0].b.gap2(&other.nodes[kids[0].1].b) < self.nodes[kids[1].0].b.gap2(&other.nodes[kids[1].1].b) {
                 kids.swap(0, 1);
@@ -393,43 +419,23 @@ pub struct PenWeapon {
     pub distance: f64,
     pub near: f64,
     pub far: f64,
-    /// summed projectile damage of one pellet
-    pub damage: f64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Reach {
-    /// the penetration line itself gets there
-    Direct,
-    /// only the damage radius around the line does
-    Radius,
-    No,
+    /// projectile damage of one pellet, in [`crate::itemstats::DAMAGE_TYPES`] order
+    pub damage: [f64; 6],
 }
 
 impl PenWeapon {
-    /// The furthest distance anything of the shot touches (module docs, INFERRED).
-    pub fn max_reach(&self) -> f64 {
-        self.near.max(self.distance + self.far)
-    }
-
-    pub fn reach(&self, d: f64) -> Reach {
-        if d <= self.distance {
-            Reach::Direct
-        } else if d <= self.max_reach() {
-            Reach::Radius
-        } else {
-            Reach::No
-        }
-    }
-
     pub fn to_json(&self) -> Value {
         json!({"cls": self.cls, "name": self.name, "size": self.size, "distance": self.distance, "near": self.near, "far": self.far,
-               "damage": self.damage, "reach": self.max_reach()})
+               "damage": self.damage})
     }
 }
 
+fn per_type(d: &[(&str, f64)]) -> [f64; 6] {
+    DAMAGE_TYPES.map(|t| d.iter().find(|(k, _)| *k == t).map_or(0.0, |(_, v)| *v))
+}
+
 /// Every ship gun (`WeaponGun` of the swap pool) whose ammunition has penetration numbers, one row per distinct (name, size, numbers),
-/// furthest reach first.  Missiles and bombs are explosions, not penetration, and FPS weapons are not listed.
+/// deepest first.  Missiles and bombs are explosions, not penetration, and FPS weapons are not listed.
 pub fn ship_weapons(stats: &ItemStats, pool: &[PoolItem]) -> Vec<PenWeapon> {
     let mut out: Vec<PenWeapon> = vec![];
     for it in pool.iter().filter(|i| i.atype == "WeaponGun") {
@@ -443,22 +449,71 @@ pub fn ship_weapons(stats: &ItemStats, pool: &[PoolItem]) -> Vec<PenWeapon> {
             let mag = stats.rref(g(comp(&data, "SCItemWeaponComponentParams"), "ammoContainerRecord"), 6);
             cont = mag.map_or(Value::Null, |m| comp(&m, "SAmmoContainerComponentParams").clone());
         }
-        let Some(ammo) = stats.rref(g(&cont, "ammoParamsRecord"), 14) else { continue };
+        let Some(ammo) = stats.rref(g(&cont, "ammoParamsRecord"), 14) else {
+            continue;
+        };
         let proj = g(&ammo, "projectileParams");
         let pen = g(proj, "penetrationParams");
         let num = |k: &str| g(pen, k).as_f64().unwrap_or(0.0);
         let (distance, near, far) = (num("basePenetrationDistance"), num("nearRadius"), num("farRadius"));
-        if distance <= 0.0 && near <= 0.0 && far <= 0.0 {
+        if distance <= 0.0 {
+            // nothing is damaged past the entry point
             continue;
         }
         let name = stats.identity(&it.cls)["name"].as_str().unwrap_or(&it.cls).to_string();
-        let w = PenWeapon { cls: it.cls.clone(), name, size: it.size, distance, near, far, damage: dsum(&damage(g(proj, "damage"))) };
-        if !out.iter().any(|o| o.name == w.name && o.size == w.size && o.distance == w.distance && o.near == w.near && o.far == w.far) {
+        let w = PenWeapon {
+            cls: it.cls.clone(),
+            name,
+            size: it.size,
+            distance,
+            near,
+            far,
+            damage: per_type(&damage(g(proj, "damage"))),
+        };
+        if w.damage.iter().all(|&d| d <= 0.0) {
+            continue; // a type without hit damage has no penetration depth
+        }
+        if !out.iter().any(|o| {
+            o.name == w.name && o.size == w.size && o.distance == w.distance && o.near == w.near && o.far == w.far && o.damage == w.damage
+        }) {
             out.push(w);
         }
     }
-    out.sort_by(|a, b| b.max_reach().total_cmp(&a.max_reach()).then_with(|| a.name.cmp(&b.name)));
+    out.sort_by(|a, b| b.distance.total_cmp(&a.distance).then_with(|| a.name.cmp(&b.name)));
     out
+}
+
+/// First node of an annotated loadout tree ([`crate::swaps::ShipSwaps::tree`]) whose `type` is `typ` and that holds an item.
+fn node<'v>(nodes: &'v [Value], typ: &str) -> Option<&'v Value> {
+    nodes.iter().find_map(|n| {
+        let here = n["type"].as_str() == Some(typ) && n["cls"].as_str().is_some_and(|c| !c.is_empty());
+        here.then_some(n)
+            .or_else(|| node(n["children"].as_array().map_or(&[][..], |a| a), typ))
+    })
+}
+
+/// What the loadout's shield generator and armor do to a projectile (module docs): `{shield: {name, absorb: [[min, max]; 6],
+/// resist: [[min, max]; 6]} | null, armor: {name, deflection: [6], mult: [6]} | null}`, arrays in damage type order.  The first shield
+/// generator stands for all of them.
+pub fn defence(ships: &Ships, stats: &ItemStats, tree: &[Value]) -> Value {
+    let pick = |typ: &str| node(tree, typ).and_then(|n| n["cls"].as_str());
+    let shield = pick("Shield").and_then(|cls| {
+        let data = stats.record(cls, 8)?;
+        let sc = comp(&data, "SCItemShieldGeneratorParams");
+        let range = |key: &str| {
+            let list = g(sc, key).as_array().cloned().unwrap_or_default();
+            let num = |i: usize, k: &str| list.get(i).and_then(|e| g(e, k).as_f64()).unwrap_or(0.0);
+            std::array::from_fn::<_, 6, _>(|i| [num(i, "Min"), num(i, "Max")])
+        };
+        truthy(sc)
+            .then(|| json!({"name": stats.identity(cls)["name"], "absorb": range("ShieldAbsorption"), "resist": range("ShieldResistance")}))
+    });
+    let armor = pick("Armor").and_then(|cls| {
+        let a = crate::hull::armor_item(ships, cls)?;
+        let of = |key: &str, d: f64| DAMAGE_TYPES.map(|t| a[key][t.to_lowercase()].as_f64().unwrap_or(d));
+        Some(json!({"name": stats.identity(cls)["name"], "deflection": of("deflection", 0.0), "mult": of("mult", 1.0)}))
+    });
+    json!({"shield": shield, "armor": armor})
 }
 
 /// A placed component to measure to.
@@ -491,9 +546,17 @@ fn place(m: &Mat, v: V) -> V {
 fn model_tris(p4k: &P4k, path: &str, m: &Mat, reg: &mut MatRegistry) -> Vec<Tri> {
     let key = crate::ships::data_key(path);
     let ext = if key.ends_with(".cga") { ".cga" } else { ".cgf" };
-    let Some(&i) = p4k.lower_index(ext).map.get(&key) else { return vec![] };
-    let opts = Options { with_collision: false, with_frames: false, ..Options::default() };
-    let Ok((_, parts)) = build_scene_named(&GeoSource::new(p4k), &p4k.entries[i].name, &opts, reg) else { return vec![] };
+    let Some(&i) = p4k.lower_index(ext).map.get(&key) else {
+        return vec![];
+    };
+    let opts = Options {
+        with_collision: false,
+        with_frames: false,
+        ..Options::default()
+    };
+    let Ok((_, parts)) = build_scene_named(&GeoSource::new(p4k), &p4k.entries[i].name, &opts, reg) else {
+        return vec![];
+    };
     let mut out = vec![];
     for part in parts.iter().filter(|p| p.kind == "render") {
         for t in &part.tris {
@@ -566,9 +629,14 @@ impl PenModel {
 
     /// Per component `(distance, point on the hull, point on the component)`: the minimum over the outer hull surface, or from `from` only.
     pub fn distances(&self, from: Option<V>) -> Vec<(f64, V, V)> {
+        self.distances_of(&(0..self.components.len()).collect::<Vec<_>>(), from)
+    }
+
+    /// [`PenModel::distances`] of the components `ids` (indices into `components`, all in range), in that order.
+    pub fn distances_of(&self, ids: &[usize], from: Option<V>) -> Vec<(f64, V, V)> {
         let probe = from.map(|p| Bvh::new(vec![[p, p, p]]));
-        self.components
-            .par_iter()
+        ids.par_iter()
+            .map(|&i| &self.components[i])
             .map(|c| {
                 let found = match &probe {
                     Some(p) => c.mesh.pair(p).map(|(d, on_c, on_h)| (d, on_h, on_c)),
@@ -579,18 +647,30 @@ impl PenModel {
             .collect()
     }
 
-    /// The feed: `{point, components: [{cls, name, port, category, size, approx, d, from, to, direct, radius}], weapons}` where
-    /// `direct` / `radius` index into `weapons`.
-    pub fn report(&self, weapons: &[PenWeapon], from: Option<V>) -> Value {
-        let comps: Vec<Value> = self
-            .components
+    fn describe(&self, id: usize) -> Value {
+        let c = &self.components[id];
+        json!({"id": id, "cls": c.cls, "name": c.name, "port": c.port, "category": c.category, "size": c.size, "approx": c.point_only})
+    }
+
+    /// What there is to measure, without measuring: `{components: [{id, cls, name, port, category, size, approx}], categories:
+    /// [[id, label]]}`, the categories in the loadout tree's order.
+    pub fn list(&self) -> Value {
+        let categories: Vec<Value> = CATEGORIES.iter().map(|(id, label)| json!([id, label])).collect();
+        json!({"components": (0..self.components.len()).map(|i| self.describe(i)).collect::<Vec<_>>(), "categories": categories})
+    }
+
+    /// The feed: `{point, components: [{<describe>, d, from, to}], weapons}` for the components `ids`.  Which weapons reach a
+    /// distance is left to the page, because it depends on its shield and armor settings ([`defence`]).
+    pub fn report(&self, weapons: &[PenWeapon], ids: &[usize], from: Option<V>) -> Value {
+        let comps: Vec<Value> = ids
             .iter()
-            .zip(self.distances(from))
-            .map(|(c, (d, a, b))| {
-                let which =
-                    |want: Reach| weapons.iter().enumerate().filter(|(_, w)| w.reach(d) == want).map(|(i, _)| i).collect::<Vec<_>>();
-                json!({"cls": c.cls, "name": c.name, "port": c.port, "category": c.category, "size": c.size, "approx": c.point_only,
-                       "d": d, "from": a, "to": b, "direct": which(Reach::Direct), "radius": which(Reach::Radius)})
+            .zip(self.distances_of(ids, from))
+            .map(|(&i, (d, a, b))| {
+                let mut o = self.describe(i);
+                o["d"] = json!(d);
+                o["from"] = json!(a);
+                o["to"] = json!(b);
+                o
             })
             .collect();
         json!({"point": from, "components": comps, "weapons": weapons.iter().map(PenWeapon::to_json).collect::<Vec<_>>()})
@@ -624,9 +704,17 @@ mod tests {
     #[test]
     fn tree_matches_brute_force() {
         let tri = |x: f64, y: f64, z: f64| [[x, y, z], [x + 0.5, y, z + 0.1], [x, y + 0.5, z]];
-        let a: Vec<Tri> = (0..200).map(|i| tri((i % 20) as f64, (i / 20) as f64, ((i * 7) % 5) as f64 * 0.2)).collect();
-        let b: Vec<Tri> = (0..30).map(|i| tri(3.3 + (i % 6) as f64 * 0.4, 2.1 + (i / 6) as f64 * 0.3, 4.0 + (i % 3) as f64)).collect();
-        let brute = a.iter().flat_map(|x| b.iter().map(move |y| triangle_pair(x, y).0)).fold(f64::INFINITY, f64::min).sqrt();
+        let a: Vec<Tri> = (0..200)
+            .map(|i| tri((i % 20) as f64, (i / 20) as f64, ((i * 7) % 5) as f64 * 0.2))
+            .collect();
+        let b: Vec<Tri> = (0..30)
+            .map(|i| tri(3.3 + (i % 6) as f64 * 0.4, 2.1 + (i / 6) as f64 * 0.3, 4.0 + (i % 3) as f64))
+            .collect();
+        let brute = a
+            .iter()
+            .flat_map(|x| b.iter().map(move |y| triangle_pair(x, y).0))
+            .fold(f64::INFINITY, f64::min)
+            .sqrt();
         let (ta, tb) = (Bvh::new(a), Bvh::new(b));
         assert!((ta.pair(&tb).unwrap().0 - brute).abs() < 1e-9);
         let (d, p) = ta.closest([0.1, 0.1, 10.0]).unwrap();
@@ -670,12 +758,20 @@ mod tests {
     fn real_archive_gladius() {
         let Ok(path) = std::env::var("P4K_PATH") else { return };
         let Ok(p4k) = P4k::open(std::path::Path::new(&path)) else { return };
-        let Ok(items) = crate::itemmaterials::ItemMaterials::load(&p4k) else { return };
+        let Ok(items) = crate::itemmaterials::ItemMaterials::load(&p4k) else {
+            return;
+        };
         let stats = ItemStats::new(&items, &p4k);
         let ships = Ships::new(&items, &p4k);
         let model = PenModel::build(&ships, &stats, "AEGS_Gladius", None).unwrap();
         let weapons = ship_weapons(&stats, crate::swaps::SwapIndex::new(&items).pool());
-        assert!(weapons.len() > 50 && weapons.iter().all(|w| w.max_reach() > 0.0));
+        assert!(weapons.len() > 20 && weapons.iter().all(|w| w.distance > 0.0 && w.damage.iter().sum::<f64>() > 0.0));
+        let index = crate::swaps::SwapIndex::new(&items);
+        let tree = crate::swaps::ShipSwaps::new(&items, &stats, &p4k, &index, &ships).tree("AEGS_Gladius", &Default::default());
+        let def = defence(&ships, &stats, &tree);
+        // a shield lets part of a physical round through and (EMPIRICAL) none of an energy one; the armor has numbers
+        assert!(def["shield"]["absorb"][0][1].as_f64().unwrap() < 1.0, "{def}");
+        assert!(def["armor"]["mult"][0].as_f64().unwrap() > 0.0, "{def}");
         let found = model.distances(None);
         let of = |port: &str| found[model.components.iter().position(|c| c.port == port).unwrap()].0;
         assert!(of("hardpoint_power_plant") > 0.1 && of("hardpoint_power_plant") < 1.0);
@@ -683,10 +779,10 @@ mod tests {
     }
 
     #[test]
-    fn reach_classes() {
-        let w = PenWeapon { cls: "x".into(), name: "x".into(), size: Some(1), distance: 2.0, near: 0.1, far: 0.5, damage: 1.0 };
-        assert_eq!(w.reach(2.0), Reach::Direct);
-        assert_eq!(w.reach(2.4), Reach::Radius);
-        assert_eq!(w.reach(2.6), Reach::No);
+    fn damage_by_type_and_loadout_nodes() {
+        assert_eq!(per_type(&[("Energy", 3.0), ("Physical", 1.0)]), [1.0, 3.0, 0.0, 0.0, 0.0, 0.0]);
+        let tree = [json!({"type": "Turret", "cls": "t", "children": [{"type": "Shield", "cls": ""}, {"type": "Shield", "cls": "s"}]})];
+        assert_eq!(node(&tree, "Shield").unwrap()["cls"], "s");
+        assert!(node(&tree, "Armor").is_none());
     }
 }
