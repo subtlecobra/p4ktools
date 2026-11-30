@@ -18,9 +18,13 @@
 //! `armorDeflection x healthCurve(armor health)`; INFERRED: then x `damageMultiplier` while the armor has health, and that a zeroed
 //! type cannot penetrate.  The health curve is unknown (the page assumes linear).
 //!
-//! Geometry.  "Hull" is the outer surface ([`Bvh::is_outer`]) of the render mesh of the ship record's model (doors, wings or turrets that
-//! are loadout items are not part of it); a component is the render mesh of its item model at its default-loadout placement.  Items without a readable model are measured
-//! to their placement point and flagged.
+//! Geometry.  "Hull" is the render and solid collision geometry of the ship record's model (doors, wings or turrets that are loadout
+//! items are not part of it); a component is the render mesh of its item model at its default-loadout placement.  Items without a
+//! readable model are measured to their placement point and flagged.  The minimum depth of a component ([`PenModel::entry`]) is the
+//! least, over straight lines from it outwards, of the distance to the farthest hull surface crossed: what a shot along that line
+//! travels after it first meets the ship.  The closest surface would be wrong, since the models hold inner walls right against the
+//! components, and so would "faces visible from outside", since the render model has gaps (EMPIRICAL, Idris: an inner panel touching
+//! a power plant is seen through one ray in 1024).  The collision geometry closes those gaps.
 
 use serde_json::{json, Value};
 
@@ -32,7 +36,6 @@ use crate::ships::{Mat, Ships};
 use crate::swaps::PoolItem;
 use p4k::P4k;
 use rayon::prelude::*;
-use std::sync::atomic::{AtomicU8, Ordering};
 
 pub type V = [f64; 3];
 pub type Tri = [V; 3];
@@ -234,7 +237,12 @@ pub struct Bvh {
 }
 
 const LEAF: usize = 4;
-const DIRECTIONS: usize = 64;
+/// lines tried from each sample point of [`PenModel::entry`]
+const DIRECTIONS: usize = 512;
+/// points of a component's surface that [`PenModel::entry`] starts from
+const SAMPLES: usize = 384;
+/// of those, the best that [`PenModel::entry`] refines
+const REFINED: usize = 16;
 
 impl Bvh {
     pub fn new(mut tris: Vec<Tri>) -> Bvh {
@@ -279,12 +287,6 @@ impl Bvh {
     /// `(distance, point on self, point on other)`, the exact minimum over all triangle pairs (branch and bound); None when either
     /// soup is empty.
     pub fn pair(&self, other: &Bvh) -> Option<(f64, V, V)> {
-        self.pair_where(other, |_| true)
-    }
-
-    /// [`Bvh::pair`] over the triangles of `self` that `keep` (by index) accepts; asked only for a triangle that would improve the
-    /// minimum, so an expensive test runs on few of them.  None when none is accepted.
-    pub fn pair_where(&self, other: &Bvh, keep: impl Fn(usize) -> bool) -> Option<(f64, V, V)> {
         if self.is_empty() || other.is_empty() {
             return None;
         }
@@ -296,7 +298,7 @@ impl Bvh {
                 continue;
             }
             if x.right == 0 && y.right == 0 {
-                for (k, a) in self.tris[x.first..x.first + x.n].iter().enumerate() {
+                for a in &self.tris[x.first..x.first + x.n] {
                     for b in &other.tris[y.first..y.first + y.n] {
                         let r = if b[0] == b[1] && b[1] == b[2] {
                             let q = closest_on_triangle(b[0], a);
@@ -304,7 +306,7 @@ impl Bvh {
                         } else {
                             triangle_pair(a, b)
                         };
-                        if r.0 < best.0 && keep(x.first + k) {
+                        if r.0 < best.0 {
                             best = r;
                         }
                     }
@@ -322,8 +324,9 @@ impl Bvh {
         best.0.is_finite().then(|| (best.0.sqrt(), best.1, best.2))
     }
 
-    /// Whether the ray `o + t d`, `t >= 0`, hits anything (stops at the first triangle found).
-    pub fn blocked(&self, o: V, d: V) -> bool {
+    /// Farthest `t` where the ray `o + t d` hits the soup, 0 when it hits nothing; gives up as soon as it has one `>= limit`.
+    pub fn farthest(&self, o: V, d: V, limit: f64) -> f64 {
+        let mut best = 0.0f64;
         let mut stack = if self.is_empty() { vec![] } else { vec![0usize] };
         while let Some(i) = stack.pop() {
             let x = &self.nodes[i];
@@ -331,43 +334,17 @@ impl Bvh {
                 continue;
             }
             if x.right == 0 {
-                if self.tris[x.first..x.first + x.n].iter().any(|t| ray_triangle(o, d, t).is_some()) {
-                    return true;
+                for t in &self.tris[x.first..x.first + x.n] {
+                    best = ray_triangle(o, d, t).map_or(best, |k| best.max(k));
+                }
+                if best >= limit {
+                    break;
                 }
             } else {
                 stack.extend([i + 1, x.right]);
             }
         }
-        false
-    }
-
-    /// Whether triangle `i` belongs to the outer surface: it has a point from which one of [`DIRECTIONS`] rays leaves the model
-    /// unobstructed.  A render model also holds cockpits, bays and inner walls, which lie right against the components; a distance
-    /// "from the hull" must not start there.  A heuristic of this tool, not an engine rule: a face seen only through a narrower gap
-    /// than the ray spacing is dropped, and an interior open to the outside (a hangar) stays.
-    pub fn is_outer(&self, i: usize) -> bool {
-        let t = &self.tris[i];
-        let centre = mul(add(add(t[0], t[1]), t[2]), 1.0 / 3.0);
-        // the centre and a point towards each corner, for faces that are only partly covered
-        let towards = |c: V| add(mul(centre, 0.25), mul(c, 0.75));
-        let points = [centre, towards(t[0]), towards(t[1]), towards(t[2])];
-        let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
-        let len = dot(n, n).sqrt();
-        let n = if len > 0.0 { mul(n, 1.0 / len) } else { [0.0; 3] };
-        // Most outer faces answer with their first few rays; an inner face needs all of them, so those run across the thread pool.
-        let escapes = |j: usize| {
-            let (p, k) = (points[j / DIRECTIONS], j % DIRECTIONS);
-            // evenly spread directions (Fibonacci sphere)
-            let z = 1.0 - (2 * k + 1) as f64 / DIRECTIONS as f64;
-            let a = k as f64 * 2.399_963_229_728_653;
-            let r = (1.0 - z * z).sqrt();
-            let d = [r * a.cos(), r * a.sin(), z];
-            // lifted 2 mm off the face to the side the ray goes, so that the face itself and coplanar twins do not block it
-            let side = if dot(n, d) >= 0.0 { 0.002 } else { -0.002 };
-            !self.blocked(add(p, add(mul(n, side), mul(d, 0.001))), d)
-        };
-        let all = points.len() * DIRECTIONS;
-        (0..8).any(|k| escapes(k * 8 + 3)) || (0..all).into_par_iter().with_min_len(16).any(escapes)
+        best
     }
 
     /// Nearest `t` where the ray `o + t d` hits the soup.
@@ -391,6 +368,27 @@ impl Bvh {
         }
         best.is_finite().then_some(best)
     }
+}
+
+/// Up to `n` points of the surface of `tris` (corners and centres), spread out: each is the one farthest from those already taken.
+fn spread(tris: &[Tri], n: usize) -> Vec<V> {
+    let all: Vec<V> = tris.iter().flat_map(|t| [t[0], t[1], t[2], mul(add(add(t[0], t[1]), t[2]), 1.0 / 3.0)]).collect();
+    let mut gap = vec![f64::INFINITY; all.len()];
+    let mut out = vec![];
+    let mut next = 0;
+    while out.len() < n && next < all.len() {
+        let p = all[next];
+        out.push(p);
+        let mut far = 0.0;
+        next = all.len();
+        for (i, g) in gap.iter_mut().enumerate() {
+            *g = g.min(d2(all[i], p));
+            if *g > far {
+                (far, next) = (*g, i);
+            }
+        }
+    }
+    out
 }
 
 /// One ship gun's ammunition penetration.
@@ -505,10 +503,8 @@ pub struct Component {
 
 /// The hull and the components of one ship loadout.
 pub struct PenModel {
-    /// every face of the hull model
+    /// render and solid collision faces of the hull model
     pub hull: Bvh,
-    /// per hull triangle, [`Bvh::is_outer`] once asked: 0 unknown, 1 yes, 2 no
-    outer: Vec<AtomicU8>,
     pub components: Vec<Component>,
 }
 
@@ -516,19 +512,21 @@ fn place(m: &Mat, v: V) -> V {
     [0, 1, 2].map(|r| m[4 * r] * v[0] + m[4 * r + 1] * v[1] + m[4 * r + 2] * v[2] + m[4 * r + 3])
 }
 
-/// Render triangles of a model path as written in a record, placed by `m`; empty when it cannot be read.
-fn model_tris(p4k: &P4k, path: &str, m: &Mat, reg: &mut MatRegistry) -> Vec<Tri> {
+/// Render triangles of a model path as written in a record, placed by `m`, with `solid` also those of its collision geometry that
+/// stops things (not interaction proxies, shield volumes or no-collide parts); empty when it cannot be read.
+fn model_tris(p4k: &P4k, path: &str, m: &Mat, reg: &mut MatRegistry, solid: bool) -> Vec<Tri> {
     let key = crate::ships::data_key(path);
     let ext = if key.ends_with(".cga") { ".cga" } else { ".cgf" };
     let Some(&i) = p4k.lower_index(ext).map.get(&key) else {
         return vec![];
     };
-    let opts = Options { with_collision: false, with_frames: false, ..Options::default() };
+    let opts = Options { with_collision: solid, with_frames: false, ..Options::default() };
     let Ok((_, parts)) = build_scene_named(&GeoSource::new(p4k), &p4k.entries[i].name, &opts, reg) else {
         return vec![];
     };
     let mut out = vec![];
-    for part in parts.iter().filter(|p| p.kind == "render") {
+    let passable = |c: &Option<String>| matches!(c.as_deref(), Some("ip" | "shield" | "nocollide"));
+    for part in parts.iter().filter(|p| p.kind == "render" || (solid && !passable(&p.cls))) {
         for t in &part.tris {
             let v = [0, 1, 2].map(|k| part.verts.get(t[k] as usize).map(|&v| place(m, v)));
             if let [Some(a), Some(b), Some(c)] = v {
@@ -552,7 +550,7 @@ impl PenModel {
         let mut reg = MatRegistry::with_options(ships.p4k, 256, true, true);
         reg.items = Some(ships.items as &dyn crate::items::ItemMaterialSource);
         let identity = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
-        let hull = Bvh::new(model_tris(ships.p4k, &path, &identity, &mut reg));
+        let hull = Bvh::new(model_tris(ships.p4k, &path, &identity, &mut reg, true));
         if hull.is_empty() {
             return Err(format!("the hull model {path} cannot be read"));
         }
@@ -561,7 +559,7 @@ impl PenModel {
         for it in ships.loadout_items(cls, &mut unplaced, swaps, None) {
             let id = stats.identity(&it.cls);
             let centre = [it.matrix[3], it.matrix[7], it.matrix[11]];
-            let mut tris = model_tris(ships.p4k, &it.geo, &it.matrix, &mut reg);
+            let mut tris = model_tris(ships.p4k, &it.geo, &it.matrix, &mut reg, false);
             let point_only = tris.is_empty();
             if point_only {
                 tris.push([centre; 3]);
@@ -577,27 +575,10 @@ impl PenModel {
                 point_only,
             });
         }
-        Ok(PenModel::new(hull, components))
+        Ok(PenModel { hull, components })
     }
 
-    pub fn new(hull: Bvh, components: Vec<Component>) -> PenModel {
-        let outer = (0..hull.len()).map(|_| AtomicU8::new(0)).collect();
-        PenModel { hull, outer, components }
-    }
-
-    fn is_outer(&self, i: usize) -> bool {
-        // the answer does not depend on who computes it first, so relaxed loads and stores are enough
-        match self.outer[i].load(Ordering::Relaxed) {
-            0 => {
-                let yes = self.hull.is_outer(i);
-                self.outer[i].store(if yes { 1 } else { 2 }, Ordering::Relaxed);
-                yes
-            }
-            v => v == 1,
-        }
-    }
-
-    /// Per component `(distance, point on the hull, point on the component)`: the minimum over the outer hull surface, or from `from` only.
+    /// Per component `(distance, point on the hull, point on the component)`: the minimum depth ([`PenModel::entry`]), or from `from`.
     pub fn distances(&self, from: Option<V>) -> Vec<(f64, V, V)> {
         self.distances_of(&(0..self.components.len()).collect::<Vec<_>>(), from)
     }
@@ -610,11 +591,63 @@ impl PenModel {
             .map(|c| {
                 let found = match &probe {
                     Some(p) => c.mesh.pair(p).map(|(d, on_c, on_h)| (d, on_h, on_c)),
-                    None => self.hull.pair_where(&c.mesh, |i| self.is_outer(i)),
+                    None => self.entry(&c.mesh),
                 };
                 found.unwrap_or((f64::INFINITY, c.centre, c.centre))
             })
             .collect()
+    }
+
+    /// The shallowest straight way into the ship to `mesh`: `(depth, entry point on the hull, point on the component)`, where depth is
+    /// the distance from the component point to the farthest hull surface along the line (module docs), 0 when a line meets none.
+    /// Sampled ([`SAMPLES`] points, [`DIRECTIONS`] lines each, then the best line is nudged), so it can miss a narrower way in.
+    pub fn entry(&self, mesh: &Bvh) -> Option<(f64, V, V)> {
+        let unit = |v: V| mul(v, 1.0 / dot(v, v).sqrt());
+        // evenly spread directions (Fibonacci sphere)
+        let directions: Vec<V> = (0..DIRECTIONS)
+            .map(|k| {
+                let z = 1.0 - (2 * k + 1) as f64 / DIRECTIONS as f64;
+                let a = k as f64 * 2.399_963_229_728_653;
+                let r = (1.0 - z * z).sqrt();
+                [r * a.cos(), r * a.sin(), z]
+            })
+            .collect();
+        let mut found: Vec<(f64, V, V)> = spread(&mesh.tris, SAMPLES)
+            .par_iter()
+            .map(|&p| {
+                directions.iter().fold((f64::INFINITY, p, [0.0, 0.0, 1.0]), |best, &u| {
+                    let depth = self.hull.farthest(p, u, best.0);
+                    if depth < best.0 {
+                        (depth, p, u)
+                    } else {
+                        best
+                    }
+                })
+            })
+            .collect();
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        found.truncate(REFINED);
+        let (depth, p, u) = found
+            .into_par_iter()
+            .map(|(mut depth, p, mut u)| {
+                let mut step = 0.08;
+                while step > 0.002 && depth > 0.0 {
+                    let side = unit(cross(u, if u[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] }));
+                    let up = cross(u, side);
+                    let better = [side, mul(side, -1.0), up, mul(up, -1.0)].into_iter().find_map(|o| {
+                        let v = unit(add(u, mul(o, step)));
+                        let d = self.hull.farthest(p, v, depth);
+                        (d < depth - 1e-6).then_some((d, v))
+                    });
+                    match better {
+                        Some((d, v)) => (depth, u) = (d, v),
+                        None => step /= 2.0,
+                    }
+                }
+                (depth, p, u)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))?;
+        Some((depth, add(p, mul(u, depth)), p))
     }
 
     fn describe(&self, id: usize) -> Value {
@@ -684,35 +717,28 @@ mod tests {
         assert!(ta.raycast([0.1, 0.1, 10.0], [0.0, 0.0, -1.0]).is_some_and(|t| t > 9.0 && t < 10.0));
     }
 
-    /// two nested cubes: only the outer one is skin
+    /// an inner box around the component and an outer one with a hole in one face: the depth is to the outer skin, and 0 only along
+    /// a line that really leaves through nothing
     #[test]
-    fn outer_drops_enclosed_faces() {
-        let cube = |h: f64| {
-            let mut out: Vec<Tri> = vec![];
-            for axis in 0..3 {
-                for s in [-h, h] {
-                    let p = |u: f64, v: f64| {
-                        let mut q = [0.0; 3];
-                        q[axis] = s;
-                        q[(axis + 1) % 3] = u;
-                        q[(axis + 2) % 3] = v;
-                        q
-                    };
-                    out.push([p(-h, -h), p(h, -h), p(h, h)]);
-                    out.push([p(-h, -h), p(h, h), p(-h, h)]);
-                }
-            }
-            out
+    fn entry_depth_ignores_inner_walls() {
+        let face = |axis: usize, at: f64, h: f64| {
+            let p = |u: f64, v: f64| {
+                let mut q = [0.0; 3];
+                q[axis] = at;
+                q[(axis + 1) % 3] = u;
+                q[(axis + 2) % 3] = v;
+                q
+            };
+            [[p(-h, -h), p(h, -h), p(h, h)], [p(-h, -h), p(h, h), p(-h, h)]]
         };
-        let all: Vec<Tri> = cube(2.0).into_iter().chain(cube(1.0)).collect();
-        let all = Bvh::new(all);
-        let skin: Vec<usize> = (0..all.len()).filter(|&i| all.is_outer(i)).collect();
-        assert_eq!(skin.len(), 12);
-        assert!(skin.iter().all(|&i| all.tris[i].iter().all(|p| p.iter().any(|c| c.abs() == 2.0))));
-        // a point inside the inner cube: the nearest face is inside (0.5 away), the nearest outer one is 1.5 away
-        let probe = Bvh::new(vec![[[0.5, 0.0, 0.0]; 3]]);
-        assert!((all.pair(&probe).unwrap().0 - 0.5).abs() < 1e-9);
-        assert!((all.pair_where(&probe, |i| all.is_outer(i)).unwrap().0 - 1.5).abs() < 1e-9);
+        let cube = |h: f64| (0..3).flat_map(move |a| [-h, h].into_iter().flat_map(move |s| face(a, s, h)));
+        // outer skin 3 m out, except +x which is 2 m out
+        let outer = (0..3).flat_map(|a| [-3.0, 3.0].into_iter().filter(move |&s| a != 0 || s < 0.0).flat_map(move |s| face(a, s, 3.0)));
+        let hull: Vec<Tri> = cube(1.0).chain(outer).chain(face(0, 2.0, 3.0)).collect();
+        let model = PenModel { hull: Bvh::new(hull), components: vec![] };
+        let part = Bvh::new(vec![[[0.0, 0.0, 0.0]; 3]]);
+        let (d, on_hull, _) = model.entry(&part).unwrap();
+        assert!((d - 2.0).abs() < 1e-3 && (on_hull[0] - 2.0).abs() < 1e-3, "{d} {on_hull:?}");
     }
 
     /// Real archive: the Gladius' power plant sits inside the outer hull, a mounted thruster on it, and guns have penetration numbers.
@@ -738,6 +764,11 @@ mod tests {
         let of = |port: &str| found[model.components.iter().position(|c| c.port == port).unwrap()].0;
         assert!(of("hardpoint_power_plant") > 0.1 && of("hardpoint_power_plant") < 1.0);
         assert!(of("hardpoint_thruster_main_left") < 0.01);
+        // inner panels touch this one, and the render model alone leaks past them
+        let idris = PenModel::build(&ships, &stats, "AEGS_Idris_M", None).unwrap();
+        let at = idris.components.iter().position(|c| c.port == "hardpoint_powerplant_01").unwrap();
+        let d = idris.distances_of(&[at], None)[0].0;
+        assert!(d > 0.15 && d < 0.5, "{d}");
     }
 
     #[test]
