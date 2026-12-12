@@ -15,6 +15,7 @@ use p4k_formats::dcb::{Dcb, Value as Dv, NULL_PTR};
 use p4k_formats::ivo::{self, Cgf, Node};
 use p4k_formats::socpak::{compose, quat_scale_pos_matrix};
 use p4k::P4k;
+use rayon::prelude::*;
 use regex::Regex;
 use serde_json::{json, Value};
 
@@ -104,9 +105,12 @@ impl Desc {
     }
 }
 
+/// How deep `find_struct` looks (objects and arrays both count as a level).
+const FIND_DEPTH: usize = 24;
+
 /// Collect every object of DataCore struct `name` below `v` (parents before children, property order).
 pub fn find_struct<'a>(v: &'a Value, name: &str, out: &mut Vec<&'a Value>, depth: usize) {
-    if depth > 24 {
+    if depth > FIND_DEPTH {
         return;
     }
     match v {
@@ -996,12 +1000,18 @@ struct Caches {
     access: HashMap<String, Vec<(String, adb::Skip, adb::Skip)>>,
 }
 
+/// What a catalogue derives from the archive alone, shared by every catalogue of the process (it hangs on the `ItemMaterials`).
+#[derive(Default)]
+pub(crate) struct Shared {
+    /// {clip file name: [(clip path, .dba entry name)]} over every animation database of the archive (`Catalog::clip_index`)
+    clip_idx: OnceLock<HashMap<String, Vec<(String, String)>>>,
+}
+
 /// Per-archive helper: classifies entity classes and reads door / seat data.
 pub struct Catalog<'a> {
     pub items: &'a ItemMaterials,
     pub p4k: &'a P4k,
     c: Mutex<Caches>,
-    clip_idx: OnceLock<HashMap<String, Vec<(String, String)>>>,
 }
 
 fn s_of(v: Option<&Value>) -> String {
@@ -1010,7 +1020,7 @@ fn s_of(v: Option<&Value>) -> String {
 
 impl<'a> Catalog<'a> {
     pub fn new(items: &'a ItemMaterials, p4k: &'a P4k) -> Catalog<'a> {
-        Catalog { items, p4k, c: Mutex::new(Caches::default()), clip_idx: OnceLock::new() }
+        Catalog { items, p4k, c: Mutex::new(Caches::default()) }
     }
 
     pub fn ready(&self) -> bool {
@@ -1023,6 +1033,11 @@ impl<'a> Catalog<'a> {
 
     /// Components of a class record decoded only as deep as `describe` needs, as JSON.
     fn record(&self, d: &Dcb, rec_idx: usize) -> Option<Vec<Value>> {
+        Self::record_comps(d, rec_idx, false)
+    }
+
+    /// `record`; `whole_usable` decodes the SActorUsableParams whole instead of its slots (the form the stand-in replaced: tests).
+    fn record_comps(d: &Dcb, rec_idx: usize, whole_usable: bool) -> Option<Vec<Value>> {
         let rec = d.record(rec_idx).ok()?;
         let top = d.record_data(&rec, 0).ok()?;
         let Some(Dv::List(comps)) = top.get("Components") else { return Some(vec![]) };
@@ -1039,7 +1054,18 @@ impl<'a> Catalog<'a> {
                         "SAttachableComponentParams" => 4,
                         _ => 0,
                     };
-                    if depth > 0 {
+                    if name == "SActorUsableParams" && !whole_usable {
+                        // Only the alignment slots of this component are looked at (`describe_kind`), and decoding all of it was
+                        // by far the slowest part of describing a class: its use slots list the slots they disable, which list
+                        // theirs, so six levels deep the same slots come up over and over (EMPIRICAL: one such component is 6.4 MB
+                        // as JSON, 0.8 MB of it 430 slots; Table_Bench_8_AEGS took 155 ms to describe).  The stand-in holds
+                        // the slots in the order `find_struct` meets them in the whole component, each slot once per pointer
+                        // depth (`Dcb::find_structs_once`): `describe_kind` and `bed_info` take the first slot that passes each
+                        // of their tests, so they answer what they answer for the whole component (the test below compares the
+                        // descriptions of every class that has the component).
+                        let slots: Vec<Value> = d.find_structs_once(c, "PointAlignmentSlot", 6, FIND_DEPTH).ok()?.iter().map(Dv::to_json).collect();
+                        out.push(json!({"__struct__": name, "slots": slots}));
+                    } else if depth > 0 {
                         out.push(d.deref(c.clone(), 0, depth).ok()?.to_json());
                     }
                 }
@@ -1070,6 +1096,21 @@ impl<'a> Catalog<'a> {
         let out = out.map(Arc::new);
         self.c.lock().unwrap().desc.insert(cls.to_string(), out.clone());
         out
+    }
+
+    /// Describes `classes` (each once) on the rayon pool, so the sequential walk that asks about them one by one finds every answer
+    /// cached.  A description depends on the class alone, so the answers are the ones the walk would have computed itself.
+    pub fn describe_ahead(&self, classes: &[String]) {
+        classes.par_iter().for_each(|c| {
+            self.describe(c);
+        });
+    }
+
+    /// `describe_ahead` for `access_skips` (the seat access entities among a ship's loadout items).
+    pub fn access_skips_ahead(&self, classes: &[String]) {
+        classes.par_iter().for_each(|c| {
+            self.access_skips(c);
+        });
     }
 
     fn describe_comps(comps: &[Value], cls: &str) -> Option<Desc> {
@@ -1376,20 +1417,34 @@ impl<'a> Catalog<'a> {
         res
     }
 
-    fn clip_index(&self) -> &HashMap<String, Vec<(String, String)>> {
-        self.clip_idx.get_or_init(|| {
-            let mut idx: HashMap<String, Vec<(String, String)>> = HashMap::new();
-            let mut names: Vec<&str> = self.p4k.entries.iter().map(|e| e.name.as_ref()).filter(|n| n.to_lowercase().ends_with(".dba")).collect();
+    /// {clip file name: [(clip path, .dba entry name)]} of every animation database of the archive, databases in name order.
+    ///
+    /// Built once per process (it used to be built by every zone compile that resolves a clip by name: 546 databases read one after
+    /// the other, EMPIRICAL ~0.2 s of an Idris M compile); the databases are read in parallel and merged in name order, so the lists
+    /// are the ones the sequential build gave.  Like `P4k::lower_index` it is built WITHOUT holding the cell: a rayon worker that
+    /// waited for the cell while its holder waits for the pool would deadlock; two threads may build it once each, the first wins.
+    pub fn clip_index(&self) -> &HashMap<String, Vec<(String, String)>> {
+        let cell = &self.items.shared.clip_idx;
+        if let Some(i) = cell.get() {
+            return i;
+        }
+        let built = {
+            let t0 = std::time::Instant::now();
+            // the archive's names are ASCII: the byte comparison selects what `to_lowercase().ends_with(".dba")` selected
+            let is_dba = |n: &str| n.len() >= 4 && n.as_bytes()[n.len() - 4..].eq_ignore_ascii_case(b".dba");
+            let mut names: Vec<&str> = self.p4k.entries.iter().map(|e| e.name.as_ref()).filter(|n| is_dba(n)).collect();
             names.sort_unstable();
-            for n in names {
-                if let Some(cl) = self.read_name(n).and_then(|b| dba::dba_names(&b).ok()) {
-                    for c in cl {
-                        idx.entry(c.rsplit('/').next().unwrap().to_string()).or_default().push((c.clone(), n.to_string()));
-                    }
+            let lists: Vec<Option<Vec<String>>> = names.par_iter().map(|n| self.read_name(n).and_then(|b| dba::dba_names(&b).ok())).collect();
+            let mut idx: HashMap<String, Vec<(String, String)>> = HashMap::new();
+            for (n, cl) in names.iter().zip(lists) {
+                for c in cl.into_iter().flatten() {
+                    idx.entry(c.rsplit('/').next().unwrap().to_string()).or_default().push((c.clone(), n.to_string()));
                 }
             }
+            p4k::timing::note(&format!("clip index ({} databases)", names.len()), t0.elapsed().as_secs_f64());
             idx
-        })
+        };
+        cell.get_or_init(|| built)
     }
 
     const CLIP_FOLDER_NOISE: [&'static str; 6] = ["animations", "spaceships", "ships", "seats", "stations", "interior"];
@@ -1516,10 +1571,11 @@ impl<'a> Catalog<'a> {
         (sit, stand)
     }
 
-    /// Like `door_groups` for a seat model: its moving chair parts (sit-down sequence 'o', stand-up 'c') and a turret's joints.
-    pub fn seat_groups(&self, src: &GeoSource, geo_name: &str, desc: &Desc) -> Option<Arc<Dg>> {
-        let spec = desc.turret.as_ref();
-        let key = format!(
+    /// The key `seat_groups` caches its answer under.  It names a turret's joints but not their limits, so two turret classes that
+    /// share a model, a database and joint names share ONE answer: the first asked (EMPIRICAL, Idris M: two such turrets differ in a
+    /// joint's limit table).  Whoever asks ahead of the compile's own loop must therefore ask in the loop's order, once per key.
+    pub fn seat_key(geo_name: &str, desc: &Desc) -> String {
+        format!(
             "{}|{}|{}|{}|{}|{:?}|{:?}",
             geo_name,
             desc.adb,
@@ -1527,8 +1583,14 @@ impl<'a> Catalog<'a> {
             desc.trans,
             desc.ctl,
             desc.ent,
-            spec.map(|s| s.joints.iter().map(|j| j.n.clone()).collect::<Vec<_>>())
-        );
+            desc.turret.as_ref().map(|s| s.joints.iter().map(|j| j.n.clone()).collect::<Vec<_>>())
+        )
+    }
+
+    /// Like `door_groups` for a seat model: its moving chair parts (sit-down sequence 'o', stand-up 'c') and a turret's joints.
+    pub fn seat_groups(&self, src: &GeoSource, geo_name: &str, desc: &Desc) -> Option<Arc<Dg>> {
+        let spec = desc.turret.as_ref();
+        let key = Self::seat_key(geo_name, desc);
         if let Some(v) = self.c.lock().unwrap().seatg.get(&key) {
             return v.clone();
         }
@@ -1672,6 +1734,59 @@ fn _r3(v: V3) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Real archive (skipped without `$P4K_PATH`): searching the stand-in built from `Dcb::find_structs` finds the objects, in the
+    /// order, that searching the whole decoded component finds.  Every class with an SActorUsableParams (what `Catalog::record`
+    /// relies on), and SInteractionPointParams in a sample of the interactable components (deeper, other struct shapes).
+    #[test]
+    fn find_structs_equals_searching_the_whole_component() {
+        let Ok(path) = std::env::var("P4K_PATH") else { return };
+        let Ok(p4k) = P4k::open(&path) else { return };
+        let im = ItemMaterials::load(&p4k).unwrap();
+        let d = im.datacore().unwrap();
+        let mut ids: Vec<usize> = d.record_index().iter().filter(|(k, _)| k.starts_with(RECORD)).map(|(_, v)| v[0]).collect();
+        ids.sort();
+        let check = |i: usize, comp: &str, want: &str, depth: usize| -> usize {
+            let top = d.record_data(&d.record(i).unwrap(), 0).unwrap();
+            let Some(Dv::List(comps)) = top.get("Components") else { return 0 };
+            let mut n = 0;
+            for c in comps {
+                let Dv::Strong(s, _) = c else { continue };
+                if *s == NULL_PTR || d.struct_name(*s as usize).unwrap() != comp {
+                    continue;
+                }
+                let whole = d.deref(c.clone(), 0, depth).unwrap().to_json();
+                let mut a = vec![];
+                find_struct(&whole, want, &mut a, 0);
+                let found: Vec<Value> = d.find_structs(c, want, depth, FIND_DEPTH).unwrap().iter().map(Dv::to_json).collect();
+                let stand_in = json!({"__struct__": comp, "slots": found});
+                let mut b = vec![];
+                find_struct(&stand_in, want, &mut b, 0);
+                assert!(a == b, "record {} ({}): {} / {} objects", i, d.record_name(i).unwrap(), a.len(), b.len());
+                n += a.len();
+            }
+            n
+        };
+        // what the catalogue relies on: the description from the slots listed once equals the one from the whole component
+        let described: usize = ids
+            .par_iter()
+            .map(|&i| {
+                let (whole, short) = (Catalog::record_comps(d, i, true), Catalog::record_comps(d, i, false));
+                if whole == short {
+                    return 0; // no such component in this class
+                }
+                let name = d.record_name(i).unwrap();
+                let cls = name.strip_prefix(RECORD).unwrap();
+                let desc = |c: &Option<Vec<Value>>| format!("{:?}", c.as_ref().and_then(|c| Catalog::describe_comps(c, cls)));
+                assert_eq!(desc(&whole), desc(&short), "{}", cls);
+                1
+            })
+            .sum();
+        assert!(described > 500, "{} classes with the component", described);
+        let slots: usize = ids.par_iter().map(|&i| check(i, "SActorUsableParams", "PointAlignmentSlot", 6)).sum();
+        let points: usize = ids.par_iter().step_by(40).map(|&i| check(i, "SEntityInteractableParams", "SInteractionPointParams", 12)).sum();
+        assert!(slots > 1000 && points > 100, "{} slots, {} points", slots, points);
+    }
 
     #[test]
     fn python_set_order() {

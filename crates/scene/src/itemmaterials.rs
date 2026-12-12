@@ -61,6 +61,10 @@ pub struct ItemMaterials {
     class_geo: Mutex<HashMap<String, Option<String>>>,
     guid_idx: OnceLock<HashMap<String, usize>>,
     pal_files: OnceLock<HashMap<String, usize>>,
+    /// Tables of the interaction catalogue (`interact::Catalog`) that depend only on the archive and its DataCore, kept here because a
+    /// catalogue lives for one zone compile while this object lives as long as the archive is open: without them every ship compile
+    /// read all 546 animation databases again.  An `ItemMaterials` is loaded from one archive and is only ever used with it.
+    pub(crate) shared: crate::interact::Shared,
 }
 
 impl ItemMaterials {
@@ -70,12 +74,12 @@ impl ItemMaterials {
         let data = p4k.read(ent).map_err(|e| Error::msg(e.to_string()))?;
         let d = Dcb::open(data)?;
         let by_geo = build_index(d.geometry_pairs()?.into_iter().map(|(_, _, g, m)| (g, m)));
-        Ok(ItemMaterials { dcb: Some(d), by_geo, class_geo: Mutex::new(HashMap::new()), guid_idx: OnceLock::new(), pal_files: OnceLock::new() })
+        Ok(ItemMaterials { dcb: Some(d), by_geo, class_geo: Mutex::new(HashMap::new()), guid_idx: OnceLock::new(), pal_files: OnceLock::new(), shared: Default::default() })
     }
 
     /// Index from (geometry path, material path) pairs; for tests and for callers that already have them.
     pub fn from_pairs(pairs: Vec<(String, String)>) -> ItemMaterials {
-        ItemMaterials { dcb: None, by_geo: build_index(pairs), class_geo: Mutex::new(HashMap::new()), guid_idx: OnceLock::new(), pal_files: OnceLock::new() }
+        ItemMaterials { dcb: None, by_geo: build_index(pairs), class_geo: Mutex::new(HashMap::new()), guid_idx: OnceLock::new(), pal_files: OnceLock::new(), shared: Default::default() }
     }
 
     /// The shared DataCore reader, or None when the archive has no Game2.dcb (or the index was built from pairs).

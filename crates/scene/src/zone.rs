@@ -46,7 +46,7 @@ use crate::materials::{rnd, MatRegistry};
 use crate::mfd;
 use crate::overlay::Overlay;
 use crate::panelstyle::PanelStyle;
-use crate::socpak_scene::{collect_instances_cat, missing_geometry_note, no_geometry_note, summarise, Instance, Stats, Tag};
+use crate::socpak_scene::{collect_instances_cat, missing_geometry_note, no_geometry_note, prefetch_containers, prefetched_classes, summarise, Instance, Stats, Tag};
 
 mod inter;
 use inter::{compile_elevators, compile_interactables, door_key, Car, Ctx, Leaf, Tagged};
@@ -860,6 +860,39 @@ impl<'a> Zone<'a> {
             ride: i.ride.map(|r| RideRec { uid: Key::E(r.uid.0, r.uid.1), parent: Some(Key::E(r.parent.0, r.parent.1)), helper: Some(r.helper), att: true }),
         };
         let mut collected: Vec<Instance> = vec![];
+        {
+            // Read ahead, in parallel, what the sequential walk below asks for one item at a time: the containers (decompressed and
+            // parsed), the descriptions of their entity classes and the models of the classes placed without a path.  The walk finds
+            // them cached; what it records, and in which order, is unchanged.
+            let roots: Vec<&p4k::Entry> = match &spec.parts {
+                None => spec.entry.as_deref().and_then(|n| p4k.get(n)).into_iter().collect(),
+                Some(parts) => parts.iter().filter_map(|(n, _)| p4k.get(n)).collect(),
+            };
+            prefetch_containers(p4k, &roots, if spec.parts.is_none() { spec.only_soc.as_deref() } else { None }, &mut stats);
+            st.mark("read containers ahead");
+            let (mut dcls, gcls) = prefetched_classes(&stats);
+            let mut xcls: Vec<String> = if spec.parts.is_some() { spec.extras.iter().filter_map(|x| x.cls.clone()).filter(|c| !c.is_empty()).collect() } else { vec![] };
+            xcls.sort();
+            xcls.dedup();
+            let seen: HashSet<&str> = dcls.iter().map(String::as_str).collect();
+            let more: Vec<String> = xcls.iter().filter(|c| !seen.contains(c.as_str())).cloned().collect();
+            dcls.extend(more);
+            rayon::join(
+                || {
+                    if let Some(c) = cat {
+                        rayon::join(|| c.describe_ahead(&dcls), || c.access_skips_ahead(&xcls));
+                    }
+                },
+                || {
+                    if let Some(i) = isrc {
+                        gcls.par_iter().for_each(|c| {
+                            i.class_geometry(c);
+                        });
+                    }
+                },
+            );
+            st.mark("describe classes ahead");
+        }
         match &spec.parts {
             None => {
                 let name = spec.entry.as_deref().ok_or("no container given")?;
@@ -963,9 +996,12 @@ impl<'a> Zone<'a> {
         let mut ents_by_uid: HashMap<Key, usize> = HashMap::new(); // loadout item uid / entity key -> its split entity
         let mut rider_root: HashMap<Key, Option<(usize, usize)>> = HashMap::new(); // uid -> (turret entity, joint) of items that ride a turret joint
         let (mut static_doors, mut static_guids) = (0usize, HashSet::<(usize, String)>::new());
-        for (i, r) in out.iter().enumerate() {
-            let mut tag = r.tag.clone();
-            if let Some(t) = tag.as_mut() {
+        // the tag of every record, with the seat's entrance states filled in
+        let tags: Vec<Option<Tag>> = out
+            .iter()
+            .map(|r| {
+                let mut tag = r.tag.clone();
+                if let Some(t) = tag.as_mut() {
                 if matches!(t.d.kind, "seat" | "turret") {
                     if let Some(pairs) = t.name.as_deref().filter(|n| !n.is_empty()).and_then(|n| port_skip.get(&n.to_lowercase())).filter(|p| !p.is_empty()) {
                         // INFERRED: entrances of one seat differ now and then (MPUV): the commonest pair (the first of equals)
@@ -983,7 +1019,63 @@ impl<'a> Zone<'a> {
                         t.d = Arc::new(d);
                     }
                 }
+                }
+                tag
+            })
+            .collect();
+        {
+            // Ahead of the sequential split below, in parallel: the own material of every model placed with a material override, and
+            // the moving parts of every door / seat / turret model (their node tables, .chrparams, animation databases).  Each answer
+            // depends only on its key (the model, or the model and the seat description) and is cached under it, so the loop below
+            // gets what it would have computed itself.
+            let mut ov_names: Vec<&str> = out.iter().filter(|r| r.mtl.as_deref().is_some_and(|m| !m.is_empty())).map(|r| r.name.as_str()).collect();
+            ov_names.sort_unstable();
+            ov_names.dedup();
+            let (mut doors, mut seats): (Vec<&str>, Vec<(&str, &Arc<Desc>)>) = (vec![], vec![]);
+            // one seat per cache key, the first in record order: the key does not tell every description apart (`Catalog::seat_key`)
+            let mut seen_seat: HashSet<String> = HashSet::new();
+            for (r, t) in out.iter().zip(&tags) {
+                match t {
+                    Some(t) if t.d.kind == "door" => doors.push(r.name.as_str()),
+                    Some(t) if matches!(t.d.kind, "seat" | "turret" | "aim") && seen_seat.insert(Catalog::seat_key(&r.name, &t.d)) => seats.push((r.name.as_str(), &t.d)),
+                    _ => {}
+                }
             }
+            doors.sort_unstable();
+            doors.dedup();
+            if let Some(c) = cat.filter(|_| !doors.is_empty() || !seats.is_empty()) {
+                // The index of every animation database is built here, by this one thread (once per process), before the workers
+                // ask for it: it is built without a lock, so workers that all find it missing each build a copy (EMPIRICAL: 2.5 s
+                // in the first compile of a process instead of 0.07 s).  Models that name no clip by file never ask for it, so a
+                // zone of such doors alone builds it for nothing, once.
+                c.clip_index();
+            }
+            rayon::join(
+                || {
+                    ov_names.par_iter().for_each(|n| {
+                        zone_stub.get(n);
+                    })
+                },
+                || {
+                    if let Some(c) = cat {
+                        rayon::join(
+                            || {
+                                doors.par_iter().for_each(|n| {
+                                    c.door_groups(&src, n);
+                                })
+                            },
+                            || {
+                                seats.par_iter().for_each(|(n, d)| {
+                                    c.seat_groups(&src, n, d);
+                                })
+                            },
+                        );
+                    }
+                },
+            );
+        }
+        st.mark("split: models ahead");
+        for (i, (r, tag)) in out.iter().zip(tags).enumerate() {
             let clink = r.car.map(|c| Link { to: LinkTo::Car(c), gi: None });
             let ov = zone_stub.material_override(&r.name, r.mtl.as_deref());
             if let Some(p) = r.pal.as_deref().filter(|p| !p.is_empty()) {

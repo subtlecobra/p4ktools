@@ -14,6 +14,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+use rayon::prelude::*;
+
 use p4k_formats::socpak::{self, compose, Entity, SocZip, IDENT};
 use p4k::{Entry, P4k};
 use serde_json::{json, Value};
@@ -112,6 +114,8 @@ pub struct Stats {
     /// designer brush geometry found inside containers
     pub overlay: Overlay,
     ent_cache: HashMap<(String, Option<String>), Arc<Vec<Entity>>>,
+    /// containers read and parsed ahead by `prefetch_containers`, taken by the walk when it first opens them
+    pre: HashMap<(String, Option<String>), Parsed>,
     pub scopes: usize,
     /// (scope, guid) -> GUIDs it links to; GUIDs repeat when one container is instanced twice, so links are per instance
     pub links: HashMap<(usize, String), Vec<String>>,
@@ -230,6 +234,75 @@ pub fn zip_geometry(p4k: &P4k, path: &str, stats: &mut Stats) -> Option<String> 
     stats.overlay.contains(&name).then_some(name)
 }
 
+/// What reading one container gives: its entities with the per-entity errors (or why it could not be read), and the reader's notes.
+type Parsed = (Result<(Vec<Entity>, Vec<String>), String>, Vec<String>);
+
+fn read_container(p4k: &P4k, entry: &Entry, only_soc: Option<&str>) -> Parsed {
+    let mut notes = vec![];
+    let r = p4k.read(entry).map_err(|e| e.to_string()).and_then(|d| socpak::read_entities(&d, Some(&mut notes), only_soc).map_err(|e| e.to_string()));
+    (r, notes)
+}
+
+/// Reads and parses ahead, on the rayon pool, the containers a `collect_instances` walk from `roots` will open: the roots (with the
+/// walk's `.soc` filter), then level by level the containers their entities name.
+///
+/// Why: decompressing a container and parsing its binary XML is the largest part of collecting a ship's instances and was done one
+/// container after the other (EMPIRICAL, Idris M: 0.54 s to collect, of which about a third was this).  The walk itself stays
+/// sequential and takes each parsed container from here at the moment it would have read it, so errors, notes and the order of
+/// everything it records are unchanged.  A container the walk never opens (a cycle, the instance limit) is parsed for nothing.
+pub fn prefetch_containers(p4k: &P4k, roots: &[&Entry], only_soc: Option<&str>, stats: &mut Stats) {
+    let mut level: Vec<(&Entry, Option<&str>)> = vec![];
+    let mut queued: HashSet<(String, Option<String>)> = HashSet::new();
+    for e in roots {
+        let key = (e.name.to_string(), only_soc.map(str::to_owned));
+        if !stats.ent_cache.contains_key(&key) && !stats.pre.contains_key(&key) && queued.insert(key) {
+            level.push((e, only_soc));
+        }
+    }
+    for _ in 0..=MAX_CONTAINER_DEPTH {
+        if level.is_empty() {
+            break;
+        }
+        let parsed: Vec<Parsed> = level.par_iter().map(|(e, soc)| read_container(p4k, e, *soc)).collect();
+        let mut next: Vec<(&Entry, Option<&str>)> = vec![];
+        for ((e, soc), p) in level.iter().zip(parsed) {
+            if let Ok((ents, _)) = &p.0 {
+                for en in ents {
+                    let Some(child) = en.container.as_deref().filter(|c| !c.is_empty()).and_then(|c| p4k.find_path(&data_path(c), ".socpak")) else { continue };
+                    let key = (child.name.to_string(), None);
+                    if !stats.ent_cache.contains_key(&key) && !stats.pre.contains_key(&key) && queued.insert(key) {
+                        next.push((child, None)); // nested containers are read whole
+                    }
+                }
+            }
+            stats.pre.insert((e.name.to_string(), soc.map(str::to_owned)), p);
+        }
+        level = next;
+    }
+}
+
+/// The entity classes among the containers read ahead (`prefetch_containers`) that the walk will ask about: `.0` the classes it may
+/// hand to `Catalog::describe` (entities that can be drawn or climbed), `.1` those whose model it will look up in their class record
+/// (entities without a model path).  Each class once; a superset of what the walk asks is fine (both answers are cached by class).
+pub fn prefetched_classes(stats: &Stats) -> (Vec<String>, Vec<String>) {
+    let (mut desc, mut geo): (HashSet<&str>, HashSet<&str>) = (HashSet::new(), HashSet::new());
+    for (r, _) in stats.pre.values() {
+        let Ok((ents, _)) = r else { continue };
+        for en in ents {
+            let Some(c) = en.cls.as_deref().filter(|c| !c.is_empty()) else { continue };
+            // the entities the walk leaves before it looks at their class (same tests, same order, as `collect_instances_cat`)
+            if en.container.as_deref().is_some_and(|c| !c.is_empty()) || !en.palettes.is_empty() || en.light.is_some() || en.volume.is_some() || en.decal.is_some() {
+                continue;
+            }
+            desc.insert(c);
+            if en.geometry.as_deref().map_or(true, str::is_empty) {
+                geo.insert(c);
+            }
+        }
+    }
+    (desc.into_iter().map(str::to_owned).collect(), geo.into_iter().map(str::to_owned).collect())
+}
+
 /// Flatten a container (and nested ones) into `out`.  `world` is the container's matrix; `seen` holds the ancestors' entry names.
 #[allow(clippy::too_many_arguments)]
 pub fn collect_instances(
@@ -266,8 +339,10 @@ pub fn collect_instances_cat(
     // dominates a zone compile, so parse each (container, .soc filter) once.  Entities are only read afterwards.
     let ckey = (entry.name.to_string(), only_soc.map(str::to_owned));
     if !stats.ent_cache.contains_key(&ckey) {
-        let mut notes = vec![];
-        let r = p4k.read(entry).map_err(|e| e.to_string()).and_then(|d| socpak::read_entities(&d, Some(&mut notes), only_soc).map_err(|e| e.to_string()));
+        let (r, notes) = match stats.pre.remove(&ckey) {
+            Some(p) => p, // read ahead by `prefetch_containers`
+            None => read_container(p4k, entry, only_soc),
+        };
         let short = entry.name.rsplit('/').next().unwrap();
         let ents = match r {
             Ok((ents, errs)) => {
