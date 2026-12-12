@@ -120,6 +120,14 @@ fn name_tail(n: &str) -> String {
     last.split('.').next().unwrap_or("").to_string()
 }
 
+/// (crack mask path, crack ddna path) of a GlassPBR sub-material, found by file name (a slot whose path has `crack` in it and ends in
+/// `_mask` / `_ddna`); None without a mask.
+fn crack_maps(s: &Sub) -> Option<(String, Option<String>)> {
+    let find = |tail: &str| s.textures.iter().map(|(_, v)| v.as_str()).find(|v| v.to_lowercase().contains("crack") && name_tail(v) == tail);
+    let mask = find("mask")?;
+    Some((mask.to_string(), find("ddna").map(str::to_string)))
+}
+
 fn is_ddna(n: &str) -> bool {
     matches!(name_tail(n).as_str(), "ddna" | "ddn")
 }
@@ -367,6 +375,16 @@ pub fn secondary_drawn(f: Option<&SubMaterial>) -> bool {
     f.is_some()
 }
 
+/// The picture of a "static screen": a DisplayScreen with %EMISSIVE_MAP whose TexSlot9 is a real texture, not `$RenderToTexture`.  CONFIRMED (DisplayScreenPS GL8, decompiled
+/// 2026-12-12): the emissive chain (viewing angle, contrast, saturation, pixel grid, interference) runs on that map whether or not a render target feeds it; EMPIRICAL
+/// (arccorp_display_ad.mtl "image": TexSlot9 = arccorp_ad_screen_16x9_b_diff.tif, MONITOREFFECTS_LOWTECH).
+fn static_screen_pic(s: &SubMaterial) -> Option<&str> {
+    if s.shader != "DisplayScreen" || !gen_has(&s.gen_mask, "EMISSIVE_MAP") {
+        return None;
+    }
+    s.texture("TexSlot9").filter(|t| !t.is_empty() && !t.starts_with('$'))
+}
+
 /// Names of the features of sub-material `s` that the zone viewer does NOT draw (for a survey of the gaps).
 /// `layer_file(path, submtl)` returns a layer's sub-material or None.  The list follows the viewer: when a feature gets drawn its
 /// entry goes away here.  EMPIRICAL slot meanings, see the methods of `MatRegistry`.  A HardSurface layer map whose permutation
@@ -375,12 +393,6 @@ pub fn undrawn_features(s: &SubMaterial, layer_file: &mut dyn FnMut(&str, &str) 
     let mut out = vec![];
     let sh = s.shader.as_str();
     if sh == "HardSurface" || sh == "LayerBlend_V2" {
-        if gen_has(&s.gen_mask, "IRIDESCENCE") {
-            // HardSurface iridescence is drawn (a missing TexSlot10 falls back to the system gradient); LayerBlend_V2 is not done
-            if sh == "LayerBlend_V2" {
-                out.push("lb-iridescence".to_string());
-            }
-        }
         // LayerBlend_V2 layers: the layer file's specular (TexSlot6) and detail (TexSlot7) maps are NOT gaps.  CONFIRMED (all 64
         // LayerBlend pixel-shader permutations): the only texture arrays are diffuseTexArray / normalTexArray /
         // glossTexArray, there is no detail or specular sampler in any of them; the engine does not draw a LayerBlend layer
@@ -395,14 +407,17 @@ pub fn undrawn_features(s: &SubMaterial, layer_file: &mut dyn FnMut(&str, &str) 
         }
     }
     if sh == "GlassPBR" {
-        // THIN_FILM is drawn (system texture thinfilm.dds, sc-45); REFRACTION / CRACKS: not drawn
-        for t in ["REFRACTION", "CRACKS"] {
-            if gen_has(&s.gen_mask, t) {
-                out.push(format!("glass-{}", t.to_lowercase()));
-            }
+        // THIN_FILM is drawn (system texture thinfilm.dds, sc-45); CRACKS is drawn when the sub-material has a crack mask map
+        // (`glass_cracks`); REFRACTION needs a copy of the scene colour in the renderer and is not drawn
+        if gen_has(&s.gen_mask, "REFRACTION") {
+            out.push("glass-refraction".to_string());
+        }
+        if gen_has(&s.gen_mask, "CRACKS") && crack_maps(s).is_none() {
+            out.push("glass-cracks".to_string());
         }
     }
-    if sh == "DisplayScreen" && !s.textures.iter().any(|(_, v)| v.to_lowercase() == "$rendertotexture") {
+    if sh == "DisplayScreen" && !s.textures.iter().any(|(_, v)| v.to_lowercase() == "$rendertotexture") && static_screen_pic(s).is_none() {
+        // a static screen with a picture in TexSlot9 is drawn (`pic`); one without a picture stays plain colour
         out.push("static-screen".to_string());
     }
     out
@@ -879,7 +894,11 @@ impl<'a> MatRegistry<'a> {
                 }
             }
         }
-        if ((rk == Some("screen") && sh == "DisplayScreen") || (rk == Some("hud") && sh == "UIPlane")) && gen_has(&s.gen_mask, "MONITOREFFECTS_HIGHTECH") {
+        let pic = static_screen_pic(s).map_or(-1, |p| self.texture(p, ""));
+        if pic >= 0 {
+            mat.insert("pic".into(), json!(pic));
+        }
+        if pic >= 0 || (((rk == Some("screen") && sh == "DisplayScreen") || (rk == Some("hud") && sh == "UIPlane")) && gen_has(&s.gen_mask, "MONITOREFFECTS_HIGHTECH")) {
             // the UIPlane (head-up plane) runs the same chain (UIPlanePS GL48, docs/material_coverage.md); its parameter names are taken to be the DisplayScreen ones (EMPIRICAL check: the test below)
             // %MONITOREFFECTS_HIGHTECH of the render-target screens (CONFIRMED, DisplayScreenPS GL4008 vs GL8): see `mfx` in zone.js
             let p = &s.params;
@@ -901,6 +920,15 @@ impl<'a> MatRegistry<'a> {
         if self.lazy_textures && FAMILY_SHADERS.contains(&sh) {
             let fam = self.family(s);
             mat.insert("fam".into(), fam);
+        }
+        // Illum %TRANSMITTANCE_LIGHTING (GL 0x80000000, ~1.5k sub-materials).  CONFIRMED (Illum@IlluminationZPassPS(GL80000000)(RT0)): the ZPass writes class 3 where
+        // MatSpecColor.x * specularMap.x > 0.25, else class 11 (back-lit), and for class 11 the transmittance colour TransmittanceColor.xyz * sssMap.x in DiffuseRT.w / SpecularRT.zw.
+        // INFERRED: sssMap is taken as 1 (its .mtl slot is not known), TransmittanceColor is used as written.  The client decides class 3 / 11 per pixel from the specular.
+        if sh == "Illum" && gen_has(&s.gen_mask, "TRANSMITTANCE_LIGHTING") {
+            let tc: Vec<f64> = param(&s.params, "TransmittanceColor").map(|v| v.split(',').filter_map(py_float).collect()).unwrap_or_default();
+            if tc.len() >= 3 {
+                mat.insert("sss".into(), r4s(&[tc[0], tc[1], tc[2]]));
+            }
         }
         if let Some(tm) = self.texmods(s) {
             mat.insert("tm".into(), tm);
@@ -994,7 +1022,35 @@ impl<'a> MatRegistry<'a> {
         if let Some(d) = dirt {
             out["dirt"] = d;
         }
+        if self.lazy_textures {
+            if let Some(c) = self.glass_cracks(s) {
+                out["crack"] = c;
+            }
+        }
         Some(out)
+    }
+
+    /// GlassPBR %CRACKS layer for the zone viewer: {m: mask texture id, n: crack normal (ng) texture id or -1, tile, bm, bf, mm, refl, th} or None.
+    ///
+    /// CONFIRMED (GlassPBR_PS GL80 / GL81 vs GL0 / GL1, docs/ingame_shaders/glasspbr.md): the shader reads crackMask (.r edge, .g blend),
+    /// crackNormalTexture (.xy) and crackSmoothnessTexture (.x) at uv0 * CrackTiling and the PER_MATERIAL members CrackTiling,
+    /// CrackBlendMask, CrackBlendFalloff, CrackMaskMul, CrackReflectance and Thickness.  EMPIRICAL: the crack textures are found by name
+    /// (`*_crack_mask`, `*_crack_ddna`, see `crack_maps`; the TexSlot numbers vary and were not decoded); the smoothness map is the alpha
+    /// companion of the ddna file (`.dds.a`), served as the blue channel of the "ng" variant.
+    fn glass_cracks(&mut self, s: &Sub) -> Option<Value> {
+        if !gen_has(&s.gen_mask, "CRACKS") {
+            return None;
+        }
+        let (mask, ddna) = crack_maps(s)?;
+        let p = &s.params;
+        let m = self.texture(&mask, "");
+        let n = match ddna {
+            Some(d) if gen_has(&s.gen_mask, "CRACK_NORMAL_MAP") => self.texture(&d, "ng"),
+            _ => -1,
+        };
+        Some(json!({"m": m, "n": n, "tile": num_param(p, "CrackTiling", 1.0), "bm": num_param(p, "CrackBlendMask", 1.0),
+                    "bf": num_param(p, "CrackBlendFalloff", 1.0), "mm": num_param(p, "CrackMaskMul", 1.0),
+                    "refl": num_param(p, "CrackReflectance", 1.0), "th": num_param(p, "Thickness", 0.0)}))
     }
 
     /// GlassPBR %DIRT layer for the zone viewer: {t: dirt texture id, tile, base, mask, fall} or None.
@@ -1029,7 +1085,9 @@ impl<'a> MatRegistry<'a> {
             return None;
         }
         let mut out = Map::new();
-        for (k, slot) in [("d", "TexSlot1"), ("n", "TexSlot2")] {
+        // a static screen's picture is TexSlot9, whose TexMod is the one that tiles / offsets it (INFERRED: the shader reads MatDecalOverlayTCMatrix)
+        let dslot = if static_screen_pic(s).is_some() { "TexSlot9" } else { "TexSlot1" };
+        for (k, slot) in [("d", dslot), ("n", "TexSlot2")] {
             if let Some((_, t)) = s.texmods.iter().find(|(sl, _)| sl == slot) {
                 out.insert(k.into(), texmod_value(t));
             }
@@ -1047,7 +1105,7 @@ impl<'a> MatRegistry<'a> {
     /// the specular colour.  EMPIRICAL (Objects/Spaceships): 293 of 452 HardSurface %IRIDESCENCE sub-materials carry TexSlot10
     /// (`espr_irridescence_green_purple_diff`, `Vehicles_Irridescence_Gradiant__purple_blue` ...); the other 159 have no gradient in the
     /// layer files either (checked) and take the system default thinfilm.dds (INFERRED fallback, see below).  LayerBlend_V2 packs the
-    /// same three values (2 ship sub-materials, no TexSlot10 either) and is not drawn.
+    /// same three values (2 ship sub-materials, no TexSlot10 either); the layered program draws it with the same formula (LayerBlendZPassPS GL20000, CONFIRMED).
     fn iridescence(&mut self, s: &Sub) -> Option<Value> {
         if !gen_has(&s.gen_mask, "IRIDESCENCE") {
             return None;
@@ -1121,12 +1179,54 @@ impl<'a> MatRegistry<'a> {
         for (slot, (u, v)) in &s.tiles {
             tile.insert(slot.clone(), json!([u, v]));
         }
-        let layers: Vec<Value> = s
-            .layers
-            .iter()
-            .map(|l| json!({"name": l.name, "path": l.path, "sub": l.submtl, "tint": g4(&l.tint), "tiling": l.tiling, "gloss": l.gloss_mult, "hb": l.height_bias, "hs": l.height_scale}))
-            .collect();
+        let organic = s.shader == "Organic";
+        let mut layers: Vec<Value> = Vec::new();
+        for l in &s.layers {
+            let mut o = json!({"name": l.name, "path": l.path, "sub": l.submtl, "tint": g4(&l.tint), "tiling": l.tiling, "gloss": l.gloss_mult, "hb": l.height_bias, "hs": l.height_scale});
+            if organic && !l.path.is_empty() {
+                if let Some(x) = self.organic_layer_file(l) {
+                    // the layer textures also go under `L<n>.diff|ng|hgt|dt` in `tex`, where the viewer's texture request for a family finds them
+                    let n = layers.len() + 1;
+                    for nm in ["diff", "ng", "hgt"] {
+                        tex.insert(format!("L{n}.{nm}"), x[nm].clone());
+                    }
+                    tex.insert(format!("L{n}.dt"), x["dt"]["t"].clone());
+                    o.as_object_mut().expect("object").extend(x);
+                }
+            }
+            layers.push(o);
+        }
         json!({"flags": flags, "p": p, "tex": tex, "tile": tile, "layers": layers, "spec": g4(&s.specular), "shin": s.shininess, "glow": s.glow_amount.unwrap_or(s.glow)})
+    }
+
+    /// The layer FILE of one `MatLayers` entry of an Organic material (the shader reads these through `Layer?_Diffuse`, `Layer?_Normal`, `Layer?_Height`,
+    /// `Layer?_Detail`, OrganicZPassPS GL212 / GL1212): `diff` = TexSlot1, `ng` = TexSlot2 ddna (normal + gloss), `hgt` = TexSlot3 (`_displ`, red =
+    /// the height of HEIGHT_BLEND), `dt` = TexSlot7 with DetailTiling and (DetailDiffuse, DetailBump, DetailGloss), `ltile` = LayerTiling, `lspec`
+    /// / `lshin` / `ldiff` = the file's Specular, Shininess and Diffuse.  The slot numbers are EMPIRICAL (file-name suffixes of Materials/planets/layers).
+    fn organic_layer_file(&mut self, l: &Layer) -> Option<Map<String, Value>> {
+        if !self.lazy_textures {
+            return None;
+        }
+        let f = self.layer_file(&l.path, &l.submtl)?;
+        let mut o = Map::new();
+        let slot = |me: &mut Self, name: &str, chan: &str| -> i64 {
+            match f.texture(name) {
+                Some(t) if !t.is_empty() && !t.starts_with('$') => me.texture(t, chan),
+                _ => -1,
+            }
+        };
+        o.insert("diff".into(), json!(slot(self, "TexSlot1", "")));
+        let ng_chan = if f.texture("TexSlot2").is_some_and(is_ddna) { "ng" } else { "" };
+        o.insert("ng".into(), json!(slot(self, "TexSlot2", ng_chan)));
+        o.insert("hgt".into(), json!(slot(self, "TexSlot3", "")));
+        let dt = slot(self, "TexSlot7", "");
+        let fp = &f.params;
+        o.insert("dt".into(), json!({"t": dt, "tile": num_param(fp, "DetailTiling", 1.0), "s": [num_param(fp, "DetailDiffuse", 0.0), num_param(fp, "DetailBump", 0.0), num_param(fp, "DetailGloss", 0.0)]}));
+        o.insert("ltile".into(), json!(num_param(fp, "LayerTiling", 1.0)));
+        o.insert("lspec".into(), g4(&f.specular));
+        o.insert("lshin".into(), json!(f.shininess));
+        o.insert("ldiff".into(), g4(&f.diffuse));
+        Some(o)
     }
 
     /// Extra maps of an Illum material for the zone viewer: normal map (TexSlot2, 'ddna': BC5 normals), specular colour (TexSlot4)
@@ -1748,7 +1848,7 @@ impl<'a> MatRegistry<'a> {
         if let Some(sc) = sec {
             out.insert("sec".into(), sc);
         }
-        let ir = if !lb { self.iridescence(s) } else { None };
+        let ir = self.iridescence(s);
         if let Some(ir) = ir {
             out.insert("ir".into(), ir);
         }
@@ -2000,8 +2100,31 @@ mod tests {
         assert!(f["p"].as_object().is_some_and(|p| p.values().any(Value::is_number)), "{}", f);
         assert!(f["tex"].as_object().is_some_and(|t| t.values().any(|v| v.as_i64().unwrap_or(-1) >= 0)), "{}", f);
         assert!(f["layers"].as_array().is_some_and(|a| !a.is_empty()), "{}", f);
+        // the Organic layers carry their layer file's textures (blended by the zone viewer's organic module)
+        let l0 = &f["layers"][0];
+        assert!(l0["diff"].as_i64().unwrap_or(-1) >= 0 && l0["ng"].as_i64().unwrap_or(-1) >= 0 && l0["hgt"].as_i64().unwrap_or(-1) >= 0, "{}", l0);
+        assert!(f["tex"]["L1.diff"].as_i64().unwrap_or(-1) >= 0 && f["tex"]["L1.ng"].as_i64().unwrap_or(-1) >= 0 && f["tex"]["L1.hgt"].is_number(), "{}", f["tex"]);
+        assert!(l0["ltile"].as_f64().is_some_and(|t| t > 0.0) && l0["dt"]["tile"].is_number() && l0["lspec"].is_array(), "{}", l0);
         let gi = reg.resolve("materials/decals/rocks/riverbankrocks", 0);
         assert!(reg.materials[gi as usize].get("fam").is_none());
+    }
+
+    #[test]
+    fn static_screen_picture_and_lb_iridescence_are_drawn() {
+        let mut s = mtl_stub();
+        s.shader = "DisplayScreen".into();
+        s.gen_mask = "%EMISSIVE_MAP%MONITOREFFECTS_LOWTECH".into();
+        s.textures = vec![("TexSlot9".into(), "a/pic_diff.tif".into())];
+        assert_eq!(static_screen_pic(&s), Some("a/pic_diff.tif"));
+        assert!(!undrawn_features(&s, &mut |_, _| None).contains(&"static-screen".to_string()));
+        s.textures = vec![("TexSlot9".into(), "$RenderToTexture".into())];
+        assert_eq!(static_screen_pic(&s), None);
+        s.textures.clear();
+        assert!(undrawn_features(&s, &mut |_, _| None).contains(&"static-screen".to_string()));
+        let mut l = mtl_stub();
+        l.shader = "LayerBlend_V2".into();
+        l.gen_mask = "%IRIDESCENCE".into();
+        assert!(!undrawn_features(&l, &mut |_, _| None).contains(&"lb-iridescence".to_string()));
     }
 
     fn mtl_stub() -> SubMaterial {
