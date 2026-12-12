@@ -124,10 +124,9 @@ pub fn paint_items(items: &ItemMaterials) -> PaintItems {
     recs.sort_by_key(|(_, ids)| ids[0]);
     for (rec, ids) in recs {
         let cls = &rec["EntityClassDefinition.".len()..];
-        let Some(data) = d.record(ids[0]).ok().and_then(|r| d.record_data(&r, 4).ok()) else { continue };
-        let Some(Dv::List(comps)) = data.get("Components") else { continue };
-        let att = comps.iter().find(|c| matches!(c, Dv::Obj(o) if o.struct_name == "SAttachableComponentParams"));
-        let a = att.and_then(|a| a.get("AttachDef"));
+        // only the attachable component of each paint record is decoded (`Dcb::record_components`): this runs for every ship spec
+        let Some(comps) = d.record(ids[0]).ok().and_then(|r| d.record_components(&r, &["SAttachableComponentParams"], 4).ok()) else { continue };
+        let a = comps.first().and_then(|a| a.get("AttachDef"));
         if a.and_then(|a| a.get("Type")).and_then(Dv::as_str) != Some("Paints") {
             continue;
         }
@@ -250,4 +249,42 @@ pub fn hull_material_key(items: &ItemMaterials, p4k: &p4k::P4k, hull: &str) -> S
     let Ok(Some(mp)) = crate::builder::material_path(&data) else { return String::new() };
     let (res, _) = crate::builder::resolve_material_path(p4k, &ent.name, Some(&mp), Some(items as &dyn crate::items::ItemMaterialSource));
     res.map(|r| material_key(&r)).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Real archive (skipped without `$P4K_PATH`): the paint table read from the attachable component alone is the one read from the
+    /// whole records (the form `paint_items` had).
+    #[test]
+    fn paint_table_equals_the_whole_record_read() {
+        let Ok(path) = std::env::var("P4K_PATH") else { return };
+        let Ok(p4k) = p4k::P4k::open(&path) else { return };
+        let items = ItemMaterials::load(&p4k).unwrap();
+        let d = items.datacore().unwrap();
+        let mut want = PaintItems::default();
+        let mut recs: Vec<(&String, &Vec<usize>)> = d.record_index().iter().filter(|(k, _)| k.starts_with(PAINT_PREFIX)).collect();
+        recs.sort_by_key(|(_, ids)| ids[0]);
+        for (rec, ids) in recs {
+            let cls = &rec["EntityClassDefinition.".len()..];
+            let Some(data) = d.record(ids[0]).ok().and_then(|r| d.record_data(&r, 4).ok()) else { continue };
+            let Some(Dv::List(comps)) = data.get("Components") else { continue };
+            let att = comps.iter().find(|c| matches!(c, Dv::Obj(o) if o.struct_name == "SAttachableComponentParams"));
+            let a = att.and_then(|a| a.get("AttachDef"));
+            if a.and_then(|a| a.get("Type")).and_then(Dv::as_str) != Some("Paints") {
+                continue;
+            }
+            let tags = a.and_then(|a| a.get("Tags")).and_then(Dv::as_str).unwrap_or("");
+            for k in std::iter::once(cls).chain(tags.split_whitespace()) {
+                want.keys.entry(k.trim_start_matches('@').to_lowercase()).or_insert_with(|| cls.to_string());
+            }
+            let name = a.and_then(|a| a.get("Localization")).and_then(|l| l.get("Name")).and_then(Dv::as_str).map(str::to_string);
+            want.info.insert(cls.to_string(), (name, a.and_then(|a| a.get("RequiredTags")).and_then(Dv::as_str).unwrap_or("").to_string()));
+        }
+        let got = paint_items(&items);
+        assert!(want.info.len() > 100, "{} paints", want.info.len());
+        assert_eq!(got.keys, want.keys);
+        assert_eq!(got.info, want.info);
+    }
 }
