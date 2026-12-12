@@ -1143,113 +1143,179 @@ impl<'a> Zone<'a> {
         pal_slots.sort_by_key(|p| slots[p]);
         let pal_slots: Vec<String> = pal_slots.into_iter().map(str::to_string).collect();
 
-        // bounding spheres, one per distinct geometry file, in parallel
+        // one geometry entry per (file, material override, part): sorted by (name, override or "", Python repr of sub): "('in', ..."
+        // sorts before "None"
         let mut keys: Vec<GKey> = by_key.keys().cloned().collect();
-        // sorted by (name, override or "", Python repr of sub): "('in', ..." sorts before "None"
         keys.sort_by(|a, b| {
             (a.0.as_str(), a.1.as_deref().unwrap_or(""), SubSpec::repr(&a.2)).cmp(&(b.0.as_str(), b.1.as_deref().unwrap_or(""), SubSpec::repr(&b.2)))
         });
         let mut names: Vec<&str> = keys.iter().map(|k| k.0.as_str()).collect();
         names.dedup();
-        let sphere_res: HashMap<&str, Result<Option<Sphere>, String>> = names.par_iter().map(|n| (*n, compile_sphere(&src, n))).collect();
-        st.mark("bounding spheres");
 
         let mut geoms: Vec<Geom> = vec![];
+        let mut geom_key: Vec<usize> = vec![]; // per geometry entry: the key (index in `keys`) whose file gives its bounding sphere
         let mut gid_of: HashMap<GKey, usize> = HashMap::new();
+        let (mut livery_gids, mut hull_shared) = (vec![], false);
+        let total = out.len();
+        let (mut ids, mut mats, mut pals) = (Vec::with_capacity(4 + total * 4), Vec::with_capacity(total * 48), Vec::with_capacity(total));
+        let mut n_inst = 0usize;
+        let (mut decals, mut decal_table, mut decal_skipped) = (vec![], vec![], 0usize);
+        let mut vol: Option<VolOut> = None;
+        let (mut lights, mut light_counts) = (vec![], Counts::default());
+        // the interaction feed (k=inter) and the elevator feed (k=elev); without a catalog they are the empty documents
+        let mut inter_json = br#"{"items":[],"models":[],"ladders":[],"turrets":[],"opsets":[],"approx":""}"#.to_vec();
+        let mut elev_json = br#"{"elevators":[]}"#.to_vec();
+        let mut inter_notes: Vec<String> = vec![];
+        let mut panel_geos: HashMap<String, bool> = HashMap::new();
+
+        // The bounding spheres (one per distinct geometry file: its .cgf and its mesh file are decompressed, which is most of what
+        // is left of a compile once the rest is prepared ahead) are computed on the pool WHILE this thread builds the geometry
+        // table, the instance buffer and the feeds: none of those needs a sphere.  The ids, the order of the instances and every
+        // feed depend on the keys alone; the spheres are written into the table afterwards, with the bounding box.
+        let (sphere_res, ()) = rayon::join(
+            || -> HashMap<&str, Result<Option<Sphere>, String>> { names.par_iter().map(|n| (*n, compile_sphere(&src, n))).collect() },
+            || {
+                for (ki, key) in keys.iter().enumerate() {
+                    let (name, ov, sub) = (&key.0, &key.1, &key.2);
+                    let n = by_key[key].len();
+                    let wf = |nm: &str| -> Option<(f64, f64)> {
+                        wear_floor.get(nm).copied().flatten().or_else(|| lod_base(nm).and_then(|b| wear_floor.get(&b).copied().flatten()))
+                    };
+                    let mut register = |nm: &str, count: usize, parent: i64, geoms: &mut Vec<Geom>| -> usize {
+                        gid_of.insert((nm.to_string(), ov.clone(), sub.clone()), geoms.len());
+                        geom_key.push(ki);
+                        // "p": the base geometry of a LOD file (collision comes from the base); `c` / `r` are filled in below
+                        geoms.push(Geom {
+                            name: nm.to_string(),
+                            c: [0.0; 3],
+                            r: 0.0,
+                            lods: vec![],
+                            n: count,
+                            p: parent,
+                            mtl: ov.clone(),
+                            wear: wf(nm), // LOD files wear like their base file
+                            sub: sub.clone(),
+                        });
+                        geoms.len() - 1
+                    };
+                    let g = register(name, n, -1, &mut geoms);
+                    let dot = name.rfind('.').unwrap_or(name.len());
+                    let (stem, ext) = (&name[..dot], &name[dot + 1..]);
+                    for k in 1..=LOD_MAX {
+                        let lod = format!("{}_lod{}.{}", stem, k, ext);
+                        if !src.contains(&lod) {
+                            break;
+                        }
+                        let lg = register(&lod, 0, g as i64, &mut geoms);
+                        geoms[g].lods.push(lg);
+                    }
+                }
+                st.mark("geometry table (LOD files)");
+                // the geometry entries a livery's material applies to (the hull model and its LOD files): they can be rebuilt with
+                // another material without recompiling, see livery_override / livery_geometry.  `hull_shared`: other instances of
+                // the hull file use the same entry.
+                if spec.parts.is_some() {
+                    if let Some(h) = spec.hull.as_deref().filter(|h| !h.is_empty()) {
+                        if let Some(hg) = gidx_get(p4k, h) {
+                            let ov = zone_stub.material_override(&hg.name, spec.livery.as_ref().and_then(|l| l.material.as_deref()));
+                            let hkey: GKey = (hg.name.to_string(), ov, None);
+                            if let Some(&g) = gid_of.get(&hkey) {
+                                livery_gids = std::iter::once(g).chain(geoms[g].lods.iter().copied()).collect();
+                                hull_shared = by_key[&hkey].len() > 1;
+                            }
+                        }
+                    }
+                }
+                let mut order: Vec<&GKey> = keys.iter().collect();
+                order.sort_by_key(|k| gid_of[*k]);
+                for key in &order {
+                    let gid = gid_of[*key];
+                    for &(ri, link) in &by_key[*key] {
+                        let r = &out[ri];
+                        if let Some(l) = link {
+                            let leaf = Leaf { i: n_inst, gi: l.gi };
+                            match l.to {
+                                LinkTo::Leaves(e) => tagged[e].leaves.push(leaf),
+                                LinkTo::Riders(e) => tagged[e].riders.push(leaf),
+                                LinkTo::Car(c) => cars[c].leaves.push(leaf),
+                            }
+                        }
+                        ids.extend((gid as u32).to_le_bytes());
+                        for v in &r.m {
+                            mats.extend((*v as f32).to_le_bytes());
+                        }
+                        pals.push(r.pal.as_deref().and_then(|p| slots.get(p)).copied().unwrap_or(0) as u8);
+                        n_inst += 1;
+                    }
+                }
+                st.mark("instance buffer");
+                (decals, decal_table, decal_skipped) = compile_decals(&stats, &mut registry);
+                st.mark("decals");
+                vol = Some(compile_volumes(&stats));
+                st.mark("volumes");
+                (lights, light_counts) = compile_lights(&stats);
+                st.mark("lights");
+                if let Some(cat) = cat {
+                    let panel_style = PanelStyle::new(p4k);
+                    let mut ctx = Ctx {
+                        cat,
+                        src: &src,
+                        registry: &mut registry,
+                        own: &zone_stub,
+                        panel_style: &panel_style,
+                        hull: spec.hull.as_deref(),
+                        title: spec.title.as_deref(),
+                        ship_cmds: &spec.ship_cmds,
+                        panel_geos: &mut panel_geos,
+                    };
+                    let io = compile_interactables(&mut ctx, &tagged, &stats.ladders, &stats.links, static_doors, &static_guids);
+                    inter_json = io.json;
+                    inter_notes = io.notes;
+                    st.mark("interactables");
+                    let (doc, en) = compile_elevators(&io.items, &tagged, &cars);
+                    if let Some(d) = doc {
+                        elev_json = d;
+                    }
+                    inter_notes.extend(en);
+                    st.mark("elevators");
+                }
+            },
+        );
+        st.mark("bounding spheres (the wait left)");
+        let vol = vol.expect("set by the closure above");
+
+        // the spheres go into the table: a LOD file has the sphere of its base file
         let mut bad = 0usize;
         let mut counted: HashSet<&str> = HashSet::new();
-        for key in &keys {
-            let (name, ov, sub) = (&key.0, &key.1, &key.2);
-            let sphere = match &sphere_res[name.as_str()] {
+        let sphere_of_key: Vec<Option<Sphere>> = keys
+            .iter()
+            .map(|key| match &sphere_res[key.0.as_str()] {
                 Ok(s) => *s,
                 Err(_) => {
                     // an unreadable cgf still gets instances (drawn once its mesh loads, or never)
-                    if counted.insert(name) {
+                    if counted.insert(key.0.as_str()) {
                         bad += 1;
                     }
                     None
                 }
-            };
-            let n = by_key[key].len();
-            let wf = |nm: &str| -> Option<(f64, f64)> {
-                wear_floor.get(nm).copied().flatten().or_else(|| lod_base(nm).and_then(|b| wear_floor.get(&b).copied().flatten()))
-            };
-            let mut register = |nm: &str, count: usize, parent: i64, geoms: &mut Vec<Geom>| -> usize {
-                let (c, r) = sphere.unwrap_or(([0.0; 3], 10.0));
-                gid_of.insert((nm.to_string(), ov.clone(), sub.clone()), geoms.len());
-                // "p": the base geometry of a LOD file (collision comes from the base)
-                geoms.push(Geom {
-                    name: nm.to_string(),
-                    c: [rnd(c[0], 4), rnd(c[1], 4), rnd(c[2], 4)],
-                    r: rnd(r, 4),
-                    lods: vec![],
-                    n: count,
-                    p: parent,
-                    mtl: ov.clone(),
-                    wear: wf(nm), // LOD files wear like their base file
-                    sub: sub.clone(),
-                });
-                geoms.len() - 1
-            };
-            let g = register(name, n, -1, &mut geoms);
-            let dot = name.rfind('.').unwrap_or(name.len());
-            let (stem, ext) = (&name[..dot], &name[dot + 1..]);
-            for k in 1..=LOD_MAX {
-                let lod = format!("{}_lod{}.{}", stem, k, ext);
-                if !src.contains(&lod) {
-                    break;
-                }
-                let lg = register(&lod, 0, g as i64, &mut geoms);
-                geoms[g].lods.push(lg);
-            }
-        }
-        // the geometry entries a livery's material applies to (the hull model and its LOD files): they can be rebuilt with another
-        // material without recompiling, see livery_override / livery_geometry.  `hull_shared`: other instances of the hull file use the
-        // same entry.
-        st.mark("geometry table (LOD files)");
-        let (mut livery_gids, mut hull_shared) = (vec![], false);
-        if spec.parts.is_some() {
-            if let Some(h) = spec.hull.as_deref().filter(|h| !h.is_empty()) {
-                if let Some(hg) = gidx_get(p4k, h) {
-                    let ov = zone_stub.material_override(&hg.name, spec.livery.as_ref().and_then(|l| l.material.as_deref()));
-                    let hkey: GKey = (hg.name.to_string(), ov, None);
-                    if let Some(&g) = gid_of.get(&hkey) {
-                        livery_gids = std::iter::once(g).chain(geoms[g].lods.iter().copied()).collect();
-                        hull_shared = by_key[&hkey].len() > 1;
-                    }
-                }
-            }
+            })
+            .collect();
+        for (g, &ki) in geoms.iter_mut().zip(&geom_key) {
+            let (c, r) = sphere_of_key[ki].unwrap_or(([0.0; 3], 10.0));
+            g.c = [rnd(c[0], 4), rnd(c[1], 4), rnd(c[2], 4)];
+            g.r = rnd(r, 4);
         }
         let mut by_name_count: HashSet<&str> = HashSet::new();
         for k in &keys {
             by_name_count.insert(&k.0);
         }
-        let mut order: Vec<&GKey> = keys.iter().collect();
-        order.sort_by_key(|k| gid_of[*k]);
-        let total = out.len();
-        let (mut ids, mut mats, mut pals) = (Vec::with_capacity(4 + total * 4), Vec::with_capacity(total * 48), Vec::with_capacity(total));
+        // the zone's bounding box: every instance's sphere
         let (mut mn, mut mx) = ([1e30f64; 3], [-1e30f64; 3]);
-        let mut n_inst = 0usize;
-        for key in &order {
-            let gid = gid_of[*key];
-            let g = &geoms[gid];
+        for key in &keys {
+            let g = &geoms[gid_of[key]];
             let (gc, gr) = (g.c, g.r);
-            for &(ri, link) in &by_key[*key] {
+            for &(ri, _) in &by_key[key] {
                 let r = &out[ri];
-                if let Some(l) = link {
-                    let leaf = Leaf { i: n_inst, gi: l.gi };
-                    match l.to {
-                        LinkTo::Leaves(e) => tagged[e].leaves.push(leaf),
-                        LinkTo::Riders(e) => tagged[e].riders.push(leaf),
-                        LinkTo::Car(c) => cars[c].leaves.push(leaf),
-                    }
-                }
-                ids.extend((gid as u32).to_le_bytes());
-                for v in &r.m {
-                    mats.extend((*v as f32).to_le_bytes());
-                }
-                pals.push(r.pal.as_deref().and_then(|p| slots.get(p)).copied().unwrap_or(0) as u8);
-                n_inst += 1;
                 let c = ivo::xform(&r.m, gc);
                 let s = (0..3).map(|j| (0..3).map(|i| r.m[i * 4 + j].powi(2)).sum::<f64>().sqrt()).fold(f64::MIN, f64::max);
                 for k in 0..3 {
@@ -1266,43 +1332,7 @@ impl<'a> Zone<'a> {
         inst.extend(ids);
         inst.extend(mats);
         inst.extend(pals); // + one palette slot byte per instance
-        st.mark("instance buffer");
-        let (decals, decal_table, decal_skipped) = compile_decals(&stats, &mut registry);
-        st.mark("decals");
-        let vol = compile_volumes(&stats);
-        st.mark("volumes");
-        let (lights, light_counts) = compile_lights(&stats);
-        st.mark("lights");
-        // the interaction feed (k=inter) and the elevator feed (k=elev); without a catalog they are the empty documents
-        let mut inter_json = br#"{"items":[],"models":[],"ladders":[],"turrets":[],"opsets":[],"approx":""}"#.to_vec();
-        let mut elev_json = br#"{"elevators":[]}"#.to_vec();
-        let mut inter_notes: Vec<String> = vec![];
-        let mut panel_geos: HashMap<String, bool> = HashMap::new();
-        if let Some(cat) = cat {
-            let panel_style = PanelStyle::new(p4k);
-            st.mark("panel style");
-            let mut ctx = Ctx {
-                cat,
-                src: &src,
-                registry: &mut registry,
-                own: &zone_stub,
-                panel_style: &panel_style,
-                hull: spec.hull.as_deref(),
-                title: spec.title.as_deref(),
-                ship_cmds: &spec.ship_cmds,
-                panel_geos: &mut panel_geos,
-            };
-            let io = compile_interactables(&mut ctx, &tagged, &stats.ladders, &stats.links, static_doors, &static_guids);
-            inter_json = io.json;
-            inter_notes = io.notes;
-            st.mark("interactables");
-            let (doc, en) = compile_elevators(&io.items, &tagged, &cars);
-            if let Some(d) = doc {
-                elev_json = d;
-            }
-            inter_notes.extend(en);
-            st.mark("elevators");
-        }
+        st.mark("spheres into the table, bounding box");
         let mut palettes: Vec<(&str, usize)> = stats.palette_order.iter().map(|p| (p.as_str(), stats.palettes[p])).collect();
         palettes.sort_by(|a, b| b.1.cmp(&a.1));
 
