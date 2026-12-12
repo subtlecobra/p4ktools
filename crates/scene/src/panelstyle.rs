@@ -125,9 +125,9 @@ pub fn brighten(hexcol: &str, vmin: f64) -> String {
 
 /// Whether the lower-cased archive name starts with `prefix` and ends with `suffix` (both lower-case ASCII).
 ///
-/// It replaces `name.to_lowercase()` followed by `starts_with` / `ends_with` in the two scans below, which lowered all 1.4 M names
-/// of the archive for every manufacturer of a compile (EMPIRICAL: 36 ms of an Idris M compile).  An ASCII name is compared in
-/// place; any other name is lowered as before.
+/// It replaces `name.to_lowercase()` followed by `starts_with` / `ends_with` in the two searches below, which lowered all 1.4 M
+/// names of the archive for every manufacturer of a compile (EMPIRICAL: 36 ms of an Idris M compile; they now also look only at
+/// the entries of their extension, `P4k::with_ext`).  An ASCII name is compared in place; any other name is lowered as before.
 fn within(name: &str, prefix: &str, suffix: &str) -> bool {
     if !name.is_ascii() {
         let l = name.to_lowercase();
@@ -141,9 +141,9 @@ fn within(name: &str, prefix: &str, suffix: &str) -> bool {
 fn kit_files(p4k: &P4k, code: &str) -> Vec<String> {
     let c = code.to_lowercase();
     let mut out: Vec<String> = vec![];
-    for e in &p4k.entries {
+    for e in p4k.with_ext(".dds") {
         if !within(&e.name, KIT, ".dds") {
-            continue; // before lowering the name: this runs over every entry of the archive
+            continue;
         }
         let low = e.name.to_lowercase();
         let folder = low[KIT.len()..].split('/').next().unwrap_or("").to_string();
@@ -168,8 +168,7 @@ pub fn maker_accent(p4k: &P4k, code: &str) -> String {
     if let Some(vec) = vec {
         let pre = format!("data/ui/textures/vector/{}/doors/", vec);
         let parts: Vec<&p4k::Entry> = p4k
-            .entries
-            .iter()
+            .with_ext(".svg")
             .filter(|e| within(&e.name, &pre, ".svg"))
             .collect();
         let bg: Vec<&p4k::Entry> = parts.iter().copied().filter(|e| e.name.to_lowercase().contains("background")).collect();

@@ -280,6 +280,17 @@ impl P4k {
         })
     }
 
+    /// Every entry whose name ends with `ext` (ASCII case ignored), in archive order: from the extension groups for a plain
+    /// extension ('.svg'), by a scan of all entries for anything else.  For the callers that used to test every name of the
+    /// archive to find the few files of one kind.
+    pub fn with_ext<'a>(&'a self, ext: &'a str) -> Box<dyn Iterator<Item = &'a Entry> + 'a> {
+        if simple_ext(ext) {
+            Box::new(self.by_ext.get(ext).map(Vec::as_slice).unwrap_or(&[]).iter().map(move |&i| &self.entries[i as usize]))
+        } else {
+            Box::new(self.entries.iter().filter(move |e| ends_with_ci(&e.name, ext)))
+        }
+    }
+
     /// Entries ending with `ext` (lowercase), by lowercase path; built once per extension.
     ///
     /// One thread builds an index and the others wait for it.  The build is sequential on purpose: it must not use the rayon pool,
@@ -441,6 +452,9 @@ mod tests {
             }
             let li = p.lower_index(ext);
             assert_eq!(li.order, order, "{}", ext);
+            // the entries themselves, case variants of one path included
+            let scan: Vec<&str> = p.entries.iter().filter(|e| ends_with_ci(&e.name, ext)).map(|e| e.name.as_ref()).collect();
+            assert_eq!(p.with_ext(ext).map(|e| e.name.as_ref()).collect::<Vec<_>>(), scan, "{}", ext);
             assert_eq!(li.map, map, "{}", ext);
             assert!(ext == ".nothing" || !order.is_empty(), "{}", ext);
         }

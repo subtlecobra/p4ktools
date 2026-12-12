@@ -835,6 +835,32 @@ fn compile_decals(stats: &Stats, reg: &mut MatRegistry) -> (Vec<u8>, Vec<Value>,
     (bin, table, skipped)
 }
 
+/// Builds, ahead of the first zone, the tables that the first compile of a process would otherwise build inside its own time: the
+/// archive's path indexes for the extensions a compile looks up, the DataCore's record / GUID indexes and wear paths, and the index
+/// of the animation databases.  They are built once per process whoever asks first; this only moves them out of the first request
+/// (a server calls it on a background thread after start; ~0.2 s there).  EMPIRICAL (Idris M as the first zone of a process):
+/// ship spec + compile 0.83 s without, 0.40 s after it.
+pub fn warm(p4k: &P4k, items: Option<&ItemMaterials>) {
+    let t0 = std::time::Instant::now();
+    const EXTS: [&str; 12] = [".cgf", ".cgfm", ".cga", ".cgam", ".caf", ".dds", ".mtl", ".xml", ".socpak", ".chrparams", ".adb", ".dba"];
+    rayon::join(
+        || {
+            EXTS.par_iter().for_each(|x| {
+                p4k.lower_index(x);
+            })
+        },
+        || {
+            let Some(items) = items else { return };
+            let Some(d) = items.datacore() else { return };
+            d.record_index();
+            items.guid_record("");
+            itemwear::floor_paths(d);
+            Catalog::new(items, p4k).clip_index();
+        },
+    );
+    p4k::timing::note("zone tables built ahead", t0.elapsed().as_secs_f64());
+}
+
 impl<'a> Zone<'a> {
     /// Compiles a zone.  `progress` is told the phase ("collecting instances", "bounding spheres", "done").
     pub fn compile(p4k: &'a P4k, items: Option<&'a ItemMaterials>, spec: ZoneSpec, progress: &dyn Fn(&str)) -> Result<Zone<'a>, String> {

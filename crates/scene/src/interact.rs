@@ -1430,9 +1430,9 @@ impl<'a> Catalog<'a> {
         }
         let built = {
             let t0 = std::time::Instant::now();
-            // the archive's names are ASCII: the byte comparison selects what `to_lowercase().ends_with(".dba")` selected
-            let is_dba = |n: &str| n.len() >= 4 && n.as_bytes()[n.len() - 4..].eq_ignore_ascii_case(b".dba");
-            let mut names: Vec<&str> = self.p4k.entries.iter().map(|e| e.name.as_ref()).filter(|n| is_dba(n)).collect();
+            // the entries of the extension, ASCII case ignored: what `to_lowercase().ends_with(".dba")` over every entry selected
+            // (no character outside ASCII lowers to 'd', 'b' or 'a')
+            let mut names: Vec<&str> = self.p4k.with_ext(".dba").map(|e| e.name.as_ref()).collect();
             names.sort_unstable();
             let lists: Vec<Option<Vec<String>>> = names.par_iter().map(|n| self.read_name(n).and_then(|b| dba::dba_names(&b).ok())).collect();
             let mut idx: HashMap<String, Vec<(String, String)>> = HashMap::new();
