@@ -1199,6 +1199,9 @@ impl<'a> Zone<'a> {
         if stats.no_geometry > 0 {
             notes.push(no_geometry_note(&stats, 6));
         }
+        if stats.vis_hulls > 0 {
+            notes.push(format!("{} visibility hulls (*_vis.cgf) are not drawn", stats.vis_hulls));
+        }
         if !stats.missing_geometry.is_empty() {
             notes.push(missing_geometry_note(&stats, 3));
         }

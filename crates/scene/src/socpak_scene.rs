@@ -103,6 +103,8 @@ pub struct Stats {
     pub missing_containers: usize,
     pub skipped_containers: usize,
     pub no_geometry: usize,
+    /// brush placements left out because their geometry is a visibility hull (`is_vis_hull`)
+    pub vis_hulls: usize,
     pub missing_geometry: BTreeSet<String>,
     pub truncated: bool,
     pub notes: Vec<String>,
@@ -181,6 +183,18 @@ pub fn missing_geometry_note(stats: &Stats, show: usize) -> String {
         names.iter().take(show).map(|n| n.rsplit('/').next().unwrap()).collect::<Vec<_>>().join(", "),
         if names.len() > show { ", ..." } else { "" }
     )
+}
+
+/// Whether a geometry file is a visibility hull: `<piece>_vis.cgf`, a coarse closed shell around a cave piece (or a ship / cellar room).
+/// EMPIRICAL (archive census 2026-12-12): 63 such files, 60 under Objects/planets/cave/{rock01,sand01,acidic01}, 2 Ironclad interior rooms and
+/// one colonial cellar whose material is Materials/PU/special/VisArea_NoDraw and whose node is named `visarea`.  The cave ones are placed as
+/// ordinary brushes of the `.soc` and name the cave material's untextured white Illum sub-material `shell`, so the viewer drew them as white
+/// shells around every cave piece and the picker hit them first.  INFERRED from the name, the coarse closed shape and the VisArea_NoDraw twin
+/// that the game does not draw them (what hides them in the engine, a render-node flag or the brush's layer, is not decoded).
+pub fn is_vis_hull(geometry: &str) -> bool {
+    let l = geometry.to_lowercase();
+    let stem = l.rsplit('/').next().unwrap_or(&l);
+    stem.ends_with("_vis.cgf") || stem.ends_with("_vis.cga")
 }
 
 /// The geometry file of a designer brush, which is stored inside the .socpak that owns it and referenced as
@@ -358,6 +372,10 @@ pub fn collect_instances_cat(
             }
             continue;
         };
+        if is_vis_hull(&geometry) {
+            stats.vis_hulls += 1;
+            continue;
+        }
         let gpath = data_path(&geometry);
         let flat = gpath.replace("//", "/");
         let found: Option<String> = p4k
@@ -521,6 +539,8 @@ mod tests {
 
     #[test]
     fn data_prefix() {
+        assert!(is_vis_hull("objects/planets/cave/rock01/ent/ent_001/ent_001_vis.cgf") && is_vis_hull("Data/Objects/X/Room_VIS.CGF"));
+        assert!(!is_vis_hull("objects/planets/cave/rock01/ent/ent_001/ent_001.cgf") && !is_vis_hull("objects/a/visor.cgf") && !is_vis_hull("objects/a_vis/b.cgf"));
         assert_eq!(data_path("objects/a.cgf"), "data/objects/a.cgf");
         assert_eq!(data_path("data/objects/a.cgf"), "data/objects/a.cgf");
     }
