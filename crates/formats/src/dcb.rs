@@ -124,11 +124,26 @@ pub fn type_name(t: u16) -> Option<&'static str> {
 
 /// Record/GUID bytes -> canonical string.  The file stores the GUID with the first three groups byte-reversed relative to the textual
 /// form, in the order the engine formats it.
+///
+/// Written with a hex table instead of `format!`: every decoded `Guid` / `Ref` value and the GUID index of all records go through
+/// here, and the sixteen `{:02x}` arguments were ~9% of a ship zone compile (EMPIRICAL, perf on a Polaris compile).
 pub fn guid_str(b: &[u8]) -> String {
-    format!(
-        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        b[7], b[6], b[5], b[4], b[3], b[2], b[1], b[0], b[15], b[14], b[13], b[12], b[11], b[10], b[9], b[8]
-    )
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    const ORDER: [usize; 16] = [7, 6, 5, 4, 3, 2, 1, 0, 15, 14, 13, 12, 11, 10, 9, 8];
+    let mut out = [0u8; 36];
+    let mut o = 0;
+    for (k, &i) in ORDER.iter().enumerate() {
+        if matches!(k, 4 | 6 | 8 | 10) {
+            out[o] = b'-';
+            o += 1;
+        }
+        let v = b[i];
+        out[o] = HEX[(v >> 4) as usize];
+        out[o + 1] = HEX[(v & 15) as usize];
+        o += 2;
+    }
+    // the buffer holds hex digits and dashes only
+    String::from_utf8(out.to_vec()).unwrap()
 }
 
 /// A decoded value.  `Strong` / `Weak` carry (struct index, instance index), `Ref` (index, record GUID text).
@@ -768,6 +783,134 @@ impl Dcb {
         }
     }
 
+    /// The outermost instances of struct `name` inside `deref(v, 0, maxdepth)`, in document order (property order, array order),
+    /// each decoded as it is inside that document, without building the document.
+    ///
+    /// Why: a pointer graph in which instances refer to each other (use slots that list the slots they disable) unfolds into a
+    /// document many times the size of the data when it is decoded a few levels deep, and a caller that only searches it for one
+    /// struct pays for all of it (EMPIRICAL: one SActorUsableParams 6.4 MB as JSON, 155 ms to decode, convert and drop).  This walks
+    /// the same graph in the same order as `read_at` but only decodes the instances it is looking for.  An instance of `name`
+    /// nested inside another is not listed separately (it is inside the outer one).
+    ///
+    /// `max_json_depth` reproduces a searcher of the JSON form that stops below that nesting level, counting objects and arrays
+    /// (`usize::MAX` = no limit): instances deeper than that are left out.
+    ///
+    /// Differences from decoding everything: a value that fails to decode outside the instances returned is not noticed.  A struct
+    /// with a repeated property name (the later value replaces the earlier one in `read_at`) is decoded whole and searched, so the
+    /// result is the same there too.
+    pub fn find_structs(&self, v: &Value, name: &str, maxdepth: usize, max_json_depth: usize) -> Result<Vec<Value>> {
+        self.find_structs_with(v, name, maxdepth, max_json_depth, &mut None)
+    }
+
+    /// `find_structs` without the repeats: an instance reached again at the same pointer depth (and no shallower in the JSON
+    /// nesting) is not walked a second time.  What it would list is, value for value, what its first visit listed (`read_at` of the
+    /// same instance at the same depth), so the result is `find_structs` with later copies of earlier elements removed: the same
+    /// for a caller that takes the first element passing a test.  It turns the walk of a graph that unfolds exponentially into
+    /// one visit per instance and depth (EMPIRICAL, the SActorUsableParams of Table_Bench_8_AEGS: describing the class 155 ms
+    /// whole, 88 ms with `find_structs`, see the catalogue for this one).
+    pub fn find_structs_once(&self, v: &Value, name: &str, maxdepth: usize, max_json_depth: usize) -> Result<Vec<Value>> {
+        self.find_structs_with(v, name, maxdepth, max_json_depth, &mut Some(HashMap::new()))
+    }
+
+    fn find_structs_with(&self, v: &Value, name: &str, maxdepth: usize, jmax: usize, seen: &mut Option<HashMap<(usize, usize, usize), usize>>) -> Result<Vec<Value>> {
+        let mut out = vec![];
+        if let Value::Strong(s, i) | Value::Weak(s, i) = v {
+            if *s != NULL_PTR {
+                let off = self.instance_offset(*s as usize, *i as usize)?;
+                self.find_at(*s as usize, off, 0, maxdepth, 0, jmax, name, &mut out, seen)?;
+            }
+        }
+        Ok(out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn find_at(
+        &self,
+        si: usize,
+        mut off: usize,
+        depth: usize,
+        maxdepth: usize,
+        jd: usize,
+        jmax: usize,
+        name: &str,
+        out: &mut Vec<Value>,
+        seen: &mut Option<HashMap<(usize, usize, usize), usize>>,
+    ) -> Result<()> {
+        if jd > jmax {
+            return Ok(());
+        }
+        if let Some(seen) = seen {
+            // (struct, offset, pointer depth) -> the shallowest JSON level it was walked at: a visit at that level or deeper finds
+            // nothing its first visit did not (the JSON limit cuts no later than it did then)
+            match seen.get_mut(&(si, off, depth)) {
+                Some(at) if *at <= jd => return Ok(()),
+                Some(at) => *at = jd,
+                None => {
+                    seen.insert((si, off, depth), jd);
+                }
+            }
+        }
+        if self.struct_name(si)? == name {
+            out.push(self.read_at(si, off, depth, maxdepth)?);
+            return Ok(());
+        }
+        let props = self.props(si)?;
+        if props.iter().enumerate().any(|(k, p)| props[..k].iter().any(|q| q.name == p.name)) {
+            // a repeated property name: only the document tells which value stays
+            fn search(v: &Value, name: &str, jd: usize, jmax: usize, out: &mut Vec<Value>) {
+                if jd > jmax {
+                    return;
+                }
+                match v {
+                    Value::Obj(o) if o.struct_name == name => out.push(v.clone()),
+                    Value::Obj(o) => o.fields.iter().for_each(|(_, x)| search(x, name, jd + 1, jmax, out)),
+                    Value::List(l) => l.iter().for_each(|x| search(x, name, jd + 1, jmax, out)),
+                    _ => {}
+                }
+            }
+            search(&self.read_at(si, off, depth, maxdepth)?, name, jd, jmax, out);
+            return Ok(());
+        }
+        let ptr = |o: usize| -> Result<(u32, u32)> { Ok((u32_at(&self.m, o)?, u32_at(&self.m, o + 4)?)) };
+        for p in props {
+            if p.c != CONV_SINGLE {
+                let (cnt, first) = self.array_header(off)?;
+                off += 8;
+                if depth < maxdepth {
+                    // the array is one level, its elements the next
+                    if p.t == T_CLASS {
+                        for k in 0..cnt {
+                            self.find_at(p.s as usize, self.instance_offset(p.s as usize, first + k)?, depth + 1, maxdepth, jd + 2, jmax, name, out, seen)?;
+                        }
+                    } else if p.t == T_STRONG || p.t == T_WEAK {
+                        let sec = array_section(p.t).ok_or_else(|| Error::msg(format!("KeyError: array of type {:#x}", p.t)))?;
+                        for k in 0..cnt {
+                            let (s, i) = ptr(self.arr_off[sec] + (first + k) * VALUE_ORDER[sec].2)?;
+                            if s != NULL_PTR {
+                                self.find_at(s as usize, self.instance_offset(s as usize, i as usize)?, depth + 1, maxdepth, jd + 2, jmax, name, out, seen)?;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            if p.t == T_CLASS {
+                self.find_at(p.s as usize, off, depth + 1, maxdepth, jd + 1, jmax, name, out, seen)?;
+                off += self.struct_size(p.s as usize)?;
+                continue;
+            }
+            let sz = inline_size(p.t).ok_or_else(|| Error::msg(format!("KeyError: type {:#x}", p.t)))?;
+            if (p.t == T_STRONG || p.t == T_WEAK) && depth < maxdepth {
+                let (s, i) = ptr(off)?;
+                if s != NULL_PTR {
+                    self.find_at(s as usize, self.instance_offset(s as usize, i as usize)?, depth + 1, maxdepth, jd + 1, jmax, name, out, seen)?;
+                }
+            }
+            off += sz;
+        }
+        Ok(())
+    }
+
     pub fn record_data(&self, rec: &Record, maxdepth: usize) -> Result<Value> {
         self.read_instance(rec.struct_idx as usize, rec.instance as usize, 0, maxdepth)
     }
@@ -904,6 +1047,19 @@ impl Dcb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guid_text_equals_the_formatted_form() {
+        // the table writer against the `format!` it replaced, on bytes that exercise every nibble
+        for seed in 0..64u32 {
+            let b: Vec<u8> = (0..16u32).map(|i| (seed.wrapping_mul(2654435761).wrapping_add(i * 0x9E37) >> (i % 7)) as u8).collect();
+            let want = format!(
+                "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+                b[7], b[6], b[5], b[4], b[3], b[2], b[1], b[0], b[15], b[14], b[13], b[12], b[11], b[10], b[9], b[8]
+            );
+            assert_eq!(guid_str(&b), want);
+        }
+    }
 
     #[test]
     fn guid_text_reverses_first_groups() {
