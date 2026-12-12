@@ -1560,7 +1560,8 @@ impl<'a> Zone<'a> {
                     o.insert("vcol".into(), json!(true));
                     o.insert("vmode".into(), m.get("vmode").cloned().unwrap_or(json!(1)));
                 }
-                for k in ["maps", "gl", "mfx"] {
+                // "shader": the .mtl shader name (the WebGPU renderer's shading class and shader family modules key on it); "fam": materials.family
+                for k in ["maps", "gl", "mfx", "shader", "fam"] {
                     if let Some(v) = m.get(k) {
                         o.insert(k.into(), v.clone());
                     }
