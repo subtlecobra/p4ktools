@@ -894,7 +894,10 @@ impl<'a> Zone<'a> {
                 None => spec.entry.as_deref().and_then(|n| p4k.get(n)).into_iter().collect(),
                 Some(parts) => parts.iter().filter_map(|(n, _)| p4k.get(n)).collect(),
             };
-            prefetch_containers(p4k, &roots, if spec.parts.is_none() { spec.only_soc.as_deref() } else { None }, &mut stats);
+            if spec.max_instances.is_none() {
+                // (with an instance limit the walk stops early: reading every nested container ahead would undo the limit's purpose)
+                prefetch_containers(p4k, &roots, if spec.parts.is_none() { spec.only_soc.as_deref() } else { None }, &mut stats);
+            }
             st.mark("read containers ahead");
             let (mut dcls, gcls) = prefetched_classes(&stats);
             let mut xcls: Vec<String> = if spec.parts.is_some() { spec.extras.iter().filter_map(|x| x.cls.clone()).filter(|c| !c.is_empty()).collect() } else { vec![] };

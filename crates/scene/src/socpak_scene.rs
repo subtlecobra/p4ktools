@@ -612,6 +612,35 @@ pub fn build_socpak_scene(p4k: &P4k, entry: &Entry, o: &SceneOptions, items: Opt
 mod tests {
     use super::*;
 
+    /// Real archive (skipped without `$P4K_PATH`): a walk that finds its containers read ahead records what a plain walk records.
+    #[test]
+    fn walk_after_prefetch_equals_the_plain_walk() {
+        let Ok(path) = std::env::var("P4K_PATH") else { return };
+        let Ok(p4k) = P4k::open(&path) else { return };
+        let (mut nested, mut classes) = (0, 0);
+        for name in ["Data/ObjectContainers/EA/TheGoodDr/outpostlarge.socpak", "Data/ObjectContainers/PU/Wreckage/Space/spacewreck03.socpak"] {
+            let Some(entry) = p4k.get(name) else { continue };
+            let mut ahead_n = 0;
+            let mut run = |ahead: bool| {
+                let mut stats = Stats::with_max(usize::MAX);
+                if ahead {
+                    prefetch_containers(&p4k, &[entry], None, &mut stats);
+                    ahead_n = stats.pre.len();
+                    classes += prefetched_classes(&stats).0.len();
+                }
+                let mut out = vec![];
+                collect_instances(&p4k, entry, &IDENT, 0, &mut out, &mut stats, &HashSet::new(), None, None);
+                assert!(!ahead || stats.pre.is_empty(), "every container read ahead was used");
+                (format!("{:?}", out), stats.errors, stats.notes, stats.lights.len(), stats.volumes.len(), stats.decals.len(), stats.palette_order, stats.scopes)
+            };
+            let (plain, ahead) = (run(false), run(true));
+            assert!(plain.0.len() > 10_000, "{}", name);
+            assert!(plain == ahead, "{}", name);
+            nested += ahead_n - 1;
+        }
+        assert!(nested > 0 && classes > 0, "{} nested containers, {} classes among the samples", nested, classes);
+    }
+
     #[test]
     fn data_prefix() {
         assert!(is_vis_hull("objects/planets/cave/rock01/ent/ent_001/ent_001_vis.cgf") && is_vis_hull("Data/Objects/X/Room_VIS.CGF"));
