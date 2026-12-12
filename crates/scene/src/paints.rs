@@ -7,7 +7,6 @@
 //! (INFERRED).
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
 
 use p4k_formats::dcb::{Value as Dv, NULL_PTR};
 
@@ -100,26 +99,20 @@ fn node_of(items: &ItemMaterials, n: &Dv) -> PaintNode {
 
 /// Main node and sub-nodes of the `SGeometryResourceParams` of an entity class (the ship, or any item), None when it has none.
 pub fn ship_nodes(items: &ItemMaterials, cls: &str) -> Option<ShipNodes> {
-    static CACHE: OnceLock<Mutex<HashMap<String, Option<ShipNodes>>>> = OnceLock::new();
-    let _ = &CACHE;
     let d = items.datacore()?;
     if cls.is_empty() {
         return None;
     }
     let ids = d.record_index().get(&format!("EntityClassDefinition.{}", cls))?;
-    let data = d.record_data(&d.record(ids[0]).ok()?, 12).ok()?;
-    let Some(Dv::List(comps)) = data.get("Components") else { return None };
-    for c in comps {
-        if matches!(c, Dv::Obj(o) if o.struct_name == "SGeometryResourceParams") {
-            let top = c.get("Geometry").filter(|t| !matches!(t, Dv::Null))?;
-            let subs = match top.get("SubGeometry") {
-                Some(Dv::List(l)) => l.iter().map(|s| node_of(items, s)).collect(),
-                _ => vec![],
-            };
-            return Some(ShipNodes { main: node_of(items, top), subs });
-        }
-    }
-    None
+    // only the geometry component is decoded (`Dcb::record_components`), not the whole record
+    let comps = d.record_components(&d.record(ids[0]).ok()?, &["SGeometryResourceParams"], 12).ok()?;
+    let c = comps.first()?; // the first geometry component decides
+    let top = c.get("Geometry").filter(|t| !matches!(t, Dv::Null))?;
+    let subs = match top.get("SubGeometry") {
+        Some(Dv::List(l)) => l.iter().map(|s| node_of(items, s)).collect(),
+        _ => vec![],
+    };
+    Some(ShipNodes { main: node_of(items, top), subs })
 }
 
 /// Every `Paint_*` item: `{lower-case key: paint class}` (the class name and each of its tags without a leading '@'; first wins) and

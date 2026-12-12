@@ -139,25 +139,29 @@ impl<'a> Ships<'a> {
         d.record_data(&d.record(*ids.first()?).ok()?, depth).ok()
     }
 
+    /// The components named `name` of a class record, decoded as `data(cls, depth)` decodes them (`Dcb::record_components`: the
+    /// other components of the record are not decoded).  None when the class is unknown.
+    fn components(&self, cls: &str, name: &str, depth: usize) -> Option<Vec<Dv>> {
+        let d = self.items.datacore()?;
+        let ids = d.record_index().get(&format!("{}{}", RECORD, cls))?;
+        d.record_components(&d.record(*ids.first()?).ok()?, &[name], depth).ok()
+    }
+
     /// {geometry, containers} of a ship class, or None when the class has no vehicle component.
     pub fn ship_record(&self, cls: &str) -> Option<ShipRecord> {
-        let data = self.data(cls, 8)?;
-        for comp in list(data.get("Components")) {
-            if matches!(comp, Dv::Obj(o) if o.struct_name == "VehicleComponentParams") {
-                let mut containers = vec![];
-                for o in list(comp.get("objectContainers")) {
-                    let off = o.get("Offset");
-                    containers.push(ContainerRef {
-                        file: o.get("fileName").and_then(Dv::as_str).unwrap_or("").to_string(),
-                        bone: opt_str(o.get("boneName")),
-                        pos: vec3(off.and_then(|x| x.get("Position"))),
-                        rot: vec3(off.and_then(|x| x.get("Rotation"))),
-                    });
-                }
-                return Some(ShipRecord { geometry: self.items.class_geometry(cls), containers });
-            }
+        let comps = self.components(cls, "VehicleComponentParams", 8)?;
+        let comp = comps.first()?; // the first vehicle component decides
+        let mut containers = vec![];
+        for o in list(comp.get("objectContainers")) {
+            let off = o.get("Offset");
+            containers.push(ContainerRef {
+                file: o.get("fileName").and_then(Dv::as_str).unwrap_or("").to_string(),
+                bone: opt_str(o.get("boneName")),
+                pos: vec3(off.and_then(|x| x.get("Position"))),
+                rot: vec3(off.and_then(|x| x.get("Rotation"))),
+            });
         }
-        None
+        Some(ShipRecord { geometry: self.items.class_geometry(cls), containers })
     }
 
     /// The `ZoneSpec` of `/zonedata/ship:<cls>`: the containers placed by their record offsets, the hull model,
@@ -171,11 +175,7 @@ impl<'a> Ships<'a> {
     /// loadout (`hardpoint_module_oc`), so the item's own loadout entries are read too.
     pub fn item_containers(&self, cls: &str) -> Vec<String> {
         fn one(s: &Ships, cls: &str) -> Option<String> {
-            let data = s.data(cls, 4)?;
-            list(data.get("Components")).iter().find_map(|c| match c {
-                Dv::Obj(o) if o.struct_name == "SObjectContainerComponentParams" => opt_str(c.get("objectContainer")),
-                _ => None,
-            })
+            s.components(cls, "SObjectContainerComponentParams", 4)?.iter().find_map(|c| opt_str(c.get("objectContainer")))
         }
         if let Some(v) = self.oc.lock().unwrap().get(cls) {
             return v.clone();
@@ -210,9 +210,10 @@ impl<'a> Ships<'a> {
             }
         }
         let mut unplaced = 0usize;
+        // one tree for both uses below (it was built twice: the second build was a third of the spec's time on the Polaris)
+        let tree = self.loadout_tree(cls, &mut unplaced, Some(swaps), None);
         {
             // containers carried by loadout items; INFERRED: placed in ship space like the record's own containers (identity offset)
-            let tree = self.loadout_tree(cls, &mut unplaced, Some(swaps), None);
             let mut files: Vec<String> = vec![];
             fn walk(s: &Ships, nodes: &[TreeNode], files: &mut Vec<String>) {
                 for n in nodes {
@@ -230,11 +231,9 @@ impl<'a> Ships<'a> {
                     None => missing.push(f.replace('\\', "/").rsplit('/').next().unwrap().to_string()),
                 }
             }
-            unplaced = 0;
         }
         st.mark("loadout tree (item containers)");
-        let extras: Vec<Extra> = self
-            .loadout_items(cls, &mut unplaced, Some(swaps), None)
+        let extras: Vec<Extra> = Self::flatten(&tree)
             .into_iter()
             .map(|it| Extra {
                 pal: paints::class_palette(self.items, &it.cls),
@@ -270,12 +269,9 @@ impl<'a> Ships<'a> {
 
     /// The default-loadout entries of a ship record (`None` when the class is unknown).
     pub fn loadout_entries(&self, cls: &str) -> Option<Vec<Dv>> {
-        let data = self.data(cls, 12)?;
         let mut entries = vec![];
-        for comp in list(data.get("Components")) {
-            if matches!(comp, Dv::Obj(o) if o.struct_name == "SEntityComponentDefaultLoadoutParams") {
-                entries = list(comp.get("loadout").and_then(|l| l.get("entries"))).to_vec();
-            }
+        for comp in &self.components(cls, "SEntityComponentDefaultLoadoutParams", 12)? {
+            entries = list(comp.get("loadout").and_then(|l| l.get("entries"))).to_vec(); // the last one wins
         }
         Some(entries)
     }
@@ -288,11 +284,8 @@ impl<'a> Ships<'a> {
         }
         let mut out: PortHelpers = HashMap::new();
         if !cls.is_empty() {
-            if let Some(data) = self.data(cls, 12) {
-                for comp in list(data.get("Components")) {
-                    if !matches!(comp, Dv::Obj(o) if o.struct_name == "SItemPortContainerComponentParams") {
-                        continue;
-                    }
+            if let Some(comps) = self.components(cls, "SItemPortContainerComponentParams", 12) {
+                for comp in &comps {
                     for pt in list(comp.get("Ports")) {
                         let Some(ai) = field(pt, "AttachmentImplementation") else { continue };
                         let sname = match ai {
@@ -456,7 +449,12 @@ impl<'a> Ships<'a> {
 
     /// Every placed item of the default loadout (see `loadout_tree`), flattened in record order with uid / parent / helper.
     pub fn loadout_items(&self, cls: &str, unplaced: &mut usize, swaps: Option<&HashMap<String, String>>, accept: Option<&dyn Fn(&str, &str) -> bool>) -> Vec<PlacedItem> {
-        let tree = self.loadout_tree(cls, unplaced, swaps, accept);
+        Self::flatten(&self.loadout_tree(cls, unplaced, swaps, accept))
+    }
+
+    /// The placed nodes of a loadout tree in record order (depth first); `uid` is the position in the list, `parent` the nearest placed
+    /// ancestor.
+    fn flatten(tree: &[TreeNode]) -> Vec<PlacedItem> {
         let mut out = vec![];
         fn flat(nodes: &[TreeNode], parent: Option<usize>, out: &mut Vec<PlacedItem>) {
             for n in nodes {
@@ -469,7 +467,7 @@ impl<'a> Ships<'a> {
                 flat(&n.children, uid.or(parent), out);
             }
         }
-        flat(&tree, None, &mut out);
+        flat(tree, None, &mut out);
         out
     }
 

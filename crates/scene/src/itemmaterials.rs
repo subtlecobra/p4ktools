@@ -131,13 +131,9 @@ impl ItemMaterials {
         let d = self.dcb.as_ref()?;
         let ids = d.record_index().get(&format!("EntityClassDefinition.{}", class_name))?;
         let rec: Record = d.record(*ids.first()?).ok()?;
-        let data = d.record_data(&rec, 8).ok()?;
-        let Some(Value::List(comps)) = data.get("Components") else { return None };
-        for comp in comps {
-            let Value::Obj(o) = comp else { continue };
-            if o.struct_name != "SGeometryResourceParams" {
-                continue;
-            }
+        // only the geometry component is decoded (`Dcb::record_components`), not the whole record
+        let comps = d.record_components(&rec, &["SGeometryResourceParams"], 8).ok()?;
+        for comp in &comps {
             let node = comp.get("Geometry")?;
             let mut path = Self::node_path(node).ok()?;
             if path.is_empty() {
@@ -300,6 +296,43 @@ mod tests {
         assert_eq!(im.candidates("data/objects/a.cgf"), ["objects/m2", "Objects/M2", "objects/m1"]);
         assert!(im.candidates("objects/b.cgf").is_empty());
         assert!(im.class_geometry("x").is_none());
+    }
+
+    /// Real archive (skipped without `$P4K_PATH`): the components `Dcb::record_components` decodes are the ones the whole-record read
+    /// gives, for every depth the callers use, over a few thousand entity classes.
+    #[test]
+    fn record_components_equal_the_whole_record_read() {
+        let Ok(path) = std::env::var("P4K_PATH") else { return };
+        let Ok(p4k) = P4k::open(&path) else { return };
+        let im = ItemMaterials::load(&p4k).unwrap();
+        let d = im.datacore().unwrap();
+        let names = ["SGeometryResourceParams", "VehicleComponentParams", "SEntityComponentDefaultLoadoutParams", "SItemPortContainerComponentParams", "SObjectContainerComponentParams"];
+        let mut ids: Vec<usize> = d.record_index().iter().filter(|(k, _)| k.starts_with("EntityClassDefinition.")).map(|(_, v)| v[0]).collect();
+        ids.sort();
+        let (mut checked, mut found) = (0usize, 0usize);
+        for &i in ids.iter().step_by(23) {
+            let rec = d.record(i).unwrap();
+            for depth in [0usize, 4, 12] {
+                let whole = d.record_data(&rec, depth).unwrap();
+                for n in names {
+                    let want: Vec<Value> = match whole.get("Components") {
+                        Some(Value::List(l)) => l.iter().filter(|c| matches!(c, Value::Obj(o) if o.struct_name == n)).cloned().collect(),
+                        _ => vec![],
+                    };
+                    let got = d.record_components(&rec, &[n], depth).unwrap();
+                    assert_eq!(got, want, "record {} component {} depth {}", i, n, depth);
+                    found += got.len();
+                }
+                // several names at once keep the array order
+                let want: Vec<Value> = match whole.get("Components") {
+                    Some(Value::List(l)) => l.iter().filter(|c| matches!(c, Value::Obj(o) if names.contains(&o.struct_name.as_str()))).cloned().collect(),
+                    _ => vec![],
+                };
+                assert_eq!(d.record_components(&rec, &names, depth).unwrap(), want);
+            }
+            checked += 1;
+        }
+        assert!(checked > 1000 && found > 1000, "{} records, {} components", checked, found);
     }
 
     #[test]

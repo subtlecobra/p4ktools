@@ -772,6 +772,38 @@ impl Dcb {
         self.read_instance(rec.struct_idx as usize, rec.instance as usize, 0, maxdepth)
     }
 
+    /// The entries of the record's `Components` array whose struct is one of `names`, in array order, each decoded exactly as
+    /// `record_data(rec, maxdepth)` decodes it (so `record_components(rec, &[n], d)` equals the `Obj` entries named `n` of that
+    /// document's `Components`), without decoding the other components.
+    ///
+    /// Why: an `EntityClassDefinition` holds 10 to 40 components and a caller wants one or two of them; decoding the whole record 8 to
+    /// 12 levels deep to pick one out was the largest single cost of assembling a ship (EMPIRICAL, RSI_Polaris: 0.23 s of a 0.58 s
+    /// spec went to whole-record reads for the tint palette of each loadout item).
+    ///
+    /// The record's own struct is read at depth 0 (pointers stay `Strong`, class arrays `ClassRef`), then the wanted entries are
+    /// read at depth 1 as `read_at` does for the elements of an array.  One difference from the whole-record read: a decoding error
+    /// in a component that is NOT asked for no longer fails the call (EMPIRICAL: no record of the live Game2.dcb fails to decode).
+    /// `maxdepth` 0 gives nothing (the whole-record read leaves the pointers unresolved at that depth).
+    pub fn record_components(&self, rec: &Record, names: &[&str], maxdepth: usize) -> Result<Vec<Value>> {
+        if maxdepth == 0 {
+            return Ok(vec![]);
+        }
+        let top = self.record_data(rec, 0)?;
+        let Some(Value::List(comps)) = top.get("Components") else { return Ok(vec![]) };
+        let mut out = vec![];
+        for c in comps {
+            let (s, i) = match c {
+                Value::Strong(s, i) | Value::Weak(s, i) if *s != NULL_PTR => (*s as usize, *i as usize),
+                Value::ClassRef(s, i) => (*s as usize, *i as usize),
+                _ => continue,
+            };
+            if names.contains(&self.struct_name(s)?) {
+                out.push(self.read_instance(s, i, 1, maxdepth)?);
+            }
+        }
+        Ok(out)
+    }
+
     // ---- bulk helpers (geometry -> material pairs) --------------------------------------------
     /// Byte offset of an inline (non-array) property inside an instance of struct `si`.
     pub fn field_offset(&self, si: usize, prop_name: &str) -> Result<usize> {
