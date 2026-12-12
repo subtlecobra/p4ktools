@@ -80,6 +80,22 @@ fn ends_with_ci(name: &str, ext: &str) -> bool {
     }
 }
 
+/// The extension of an entry name as `lower_index` groups it: from the last '.' of the file name to the end, ASCII letters lowered
+/// (other bytes as they are); None for a name without one.  A name ends (ASCII case-insensitively) with a `simple_ext` extension
+/// exactly when this is that extension.
+fn name_ext(name: &str) -> Option<String> {
+    let b = name.as_bytes();
+    let dot = b.iter().rposition(|&c| c == b'.' || c == b'/').filter(|&i| b[i] == b'.')?;
+    // from an ASCII '.' to the end: a char boundary, so the slice is valid UTF-8 and so is its ASCII-lowered copy
+    Some(name[dot..].to_ascii_lowercase())
+}
+
+/// Whether `ext` is an extension `name_ext` can produce: a leading '.', no other '.', no '/', ASCII without capitals.
+fn simple_ext(ext: &str) -> bool {
+    let b = ext.as_bytes();
+    b.len() >= 2 && b[0] == b'.' && b[1..].iter().all(|&c| c != b'.' && c != b'/' && c.is_ascii() && !c.is_ascii_uppercase())
+}
+
 /// `{lowercase path: entry index}` for the entries ending with one extension, plus the lowercase paths in archive order.
 pub struct LowerIndex {
     pub map: HashMap<String, usize>,
@@ -93,7 +109,10 @@ pub struct P4k {
     /// Entries in archive order (a repeated name keeps its first position and its last record).
     pub entries: Vec<Entry>,
     by_name: HashMap<Arc<str>, usize>,
-    lower: Mutex<HashMap<String, Arc<LowerIndex>>>,
+    /// One cell per extension: the first thread to ask builds the index, the others wait for it (see `lower_index`).
+    lower: Mutex<HashMap<String, Arc<OnceLock<Arc<LowerIndex>>>>>,
+    /// `{name_ext: entry indexes in archive order}`, so that an index is built from the entries of its extension, not from a scan.
+    by_ext: HashMap<String, Vec<u32>>,
     by_base: Mutex<HashMap<String, Arc<HashMap<String, Vec<String>>>>>,
     key: OnceLock<std::result::Result<[u8; 16], String>>,
 }
@@ -154,8 +173,10 @@ impl P4k {
         let path = path.as_ref().to_path_buf();
         let f = std::fs::File::open(&path).map_err(|e| Error::Bad(format!("{}: {}", path.display(), e)))?;
         let mmap = unsafe { memmap2::Mmap::map(&f) }.map_err(|e| Error::Bad(format!("{}: {}", path.display(), e)))?;
-        let (entries, by_name) = Self::index(&mmap)?;
+        let (entries, by_name) = crate::timing::timed("archive: central directory", || Self::index(&mmap))?;
+        let by_ext = crate::timing::timed("archive: entries by extension", || Self::group_by_ext(&entries));
         Ok(P4k {
+            by_ext,
             path,
             mmap,
             entries,
@@ -213,6 +234,33 @@ impl P4k {
         Ok((entries, by_name))
     }
 
+    /// The entry indexes of every `name_ext`, each list in archive order (built in parallel at open: ~10 ms for 1.4 M entries).
+    fn group_by_ext(entries: &[Entry]) -> HashMap<String, Vec<u32>> {
+        let mut groups: HashMap<String, Vec<u32>> = entries
+            .par_iter()
+            .enumerate()
+            .fold(HashMap::new, |mut m: HashMap<String, Vec<u32>>, (i, e)| {
+                if let Some(x) = name_ext(&e.name) {
+                    match m.get_mut(&x) {
+                        Some(v) => v.push(i as u32),
+                        None => {
+                            m.insert(x, vec![i as u32]);
+                        }
+                    }
+                }
+                m
+            })
+            .reduce(HashMap::new, |mut a, b| {
+                for (k, v) in b {
+                    a.entry(k).or_default().extend(v);
+                }
+                a
+            });
+        // the reduction joins neighbouring pieces in order, but the order of an index is part of what the callers see: make it certain
+        groups.values_mut().for_each(|v| v.sort_unstable());
+        groups
+    }
+
     // ---------------------------------------------------------------- lookups
     /// Entry by exact (case-sensitive) archive name.
     pub fn get(&self, name: &str) -> Option<&Entry> {
@@ -233,31 +281,36 @@ impl P4k {
     }
 
     /// Entries ending with `ext` (lowercase), by lowercase path; built once per extension.
+    ///
+    /// One thread builds an index and the others wait for it.  The build is sequential on purpose: it must not use the rayon pool,
+    /// because the threads waiting for it may be all of the pool's workers (a zone compile asks from every worker at once), and a
+    /// builder waiting for workers that wait for the builder is a deadlock (seen with concurrent tests when the build ran a
+    /// `par_iter` under a lock).  The earlier answer to that was to let every thread build its own copy, which a compile that fans
+    /// out multiplied (EMPIRICAL: the `.mtl` index built 30 times in one Idris M compile, 2 s of CPU).  The build is cheap without
+    /// the pool since `by_ext` hands it the entries of the extension: only an unusual suffix (several dots, capitals) scans them all.
     pub fn lower_index(&self, ext: &str) -> Arc<LowerIndex> {
-        // The index is built WITHOUT holding the lock: the build runs a rayon `par_iter`, and a rayon worker that is itself inside a
-        // `find_path` (texture prefetch, parallel tests) would otherwise block on the lock while the lock holder waits for that
-        // worker (a deadlock seen with concurrent tests).  Two threads may build the same index once; the first insert wins.
-        if let Some(i) = self.lower.lock().unwrap().get(ext) {
-            return i.clone();
-        }
-        let t0 = std::time::Instant::now();
-        let hits: Vec<(String, usize)> = self
-            .entries
-            .par_iter()
-            .enumerate()
-            .filter(|(_, e)| ends_with_ci(&e.name, ext))
-            .map(|(i, e)| (lower(&e.name), i))
-            .collect();
-        let mut map = HashMap::with_capacity(hits.len());
-        let mut order = Vec::with_capacity(hits.len());
-        for (l, i) in hits {
-            if map.insert(l.clone(), i).is_none() {
-                order.push(l);
+        let cell = self.lower.lock().unwrap().entry(ext.to_string()).or_default().clone();
+        cell.get_or_init(|| {
+            let t0 = std::time::Instant::now();
+            let scanned: Vec<u32>;
+            let ids: &[u32] = if simple_ext(ext) {
+                self.by_ext.get(ext).map(Vec::as_slice).unwrap_or(&[])
+            } else {
+                scanned = (0..self.entries.len()).filter(|&i| ends_with_ci(&self.entries[i].name, ext)).map(|i| i as u32).collect();
+                &scanned
+            };
+            let (mut map, mut order) = (HashMap::with_capacity(ids.len()), Vec::with_capacity(ids.len()));
+            for &i in ids {
+                let l = lower(&self.entries[i as usize].name);
+                if map.insert(l.clone(), i as usize).is_none() {
+                    order.push(l);
+                }
             }
-        }
-        let idx = Arc::new(LowerIndex { map, order });
-        crate::timing::note(&format!("lower_index({}) {} entries", ext, idx.order.len()), t0.elapsed().as_secs_f64());
-        self.lower.lock().unwrap().entry(ext.to_string()).or_insert(idx).clone()
+            let idx = Arc::new(LowerIndex { map, order });
+            crate::timing::note(&format!("lower_index({}) {} entries", ext, idx.order.len()), t0.elapsed().as_secs_f64());
+            idx
+        })
+        .clone()
     }
 
     /// `{lowercase file name: [lowercase paths]}` for every entry ending with `ext` (built once per extension).
@@ -345,6 +398,51 @@ impl P4k {
                 }
             }
             m => Err(Error::Bad(format!("unsupported method {}: {}", m, entry.name))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extension_of_a_name() {
+        assert_eq!(name_ext("Data/Objects/a.CGF").as_deref(), Some(".cgf"));
+        assert_eq!(name_ext("Data/Textures/x.dds.5").as_deref(), Some(".5"));
+        assert_eq!(name_ext("Data/dir.v2/readme"), None); // the dot belongs to a folder
+        assert_eq!(name_ext("Data/none"), None);
+        assert_eq!(name_ext("Data/\u{e9}t\u{e9}.Mtl").as_deref(), Some(".mtl"));
+        for (ext, ok) in [(".cgf", true), (".5", true), (".dds.1", false), (".CGF", false), ("cgf", false), (".", false), (".a/b", false), (".\u{e9}", false)] {
+            assert_eq!(simple_ext(ext), ok, "{}", ext);
+        }
+        // the grouping agrees with the suffix test it replaces
+        for name in ["Data/a.CGF", "Data/x.dds.5", "Data/dir.v2/readme", "Data/a.cgfm", "a.b.Socpak"] {
+            for ext in [".cgf", ".5", ".socpak", ".cgfm", ".v2"] {
+                assert_eq!(name_ext(name).as_deref() == Some(ext), ends_with_ci(name, ext), "{} {}", name, ext);
+            }
+        }
+    }
+
+    /// Real archive (skipped without `$P4K_PATH`): the index built from the extension groups is the one the scan of every entry gives.
+    #[test]
+    fn lower_index_equals_the_scan() {
+        let Ok(path) = std::env::var("P4K_PATH") else { return };
+        let Ok(p) = P4k::open(&path) else { return };
+        for ext in [".socpak", ".mtl", ".5", ".chrparams", ".dds.1", ".nothing"] {
+            let (mut map, mut order) = (HashMap::new(), vec![]);
+            for (i, e) in p.entries.iter().enumerate() {
+                if ends_with_ci(&e.name, ext) {
+                    let l = lower(&e.name);
+                    if map.insert(l.clone(), i).is_none() {
+                        order.push(l);
+                    }
+                }
+            }
+            let li = p.lower_index(ext);
+            assert_eq!(li.order, order, "{}", ext);
+            assert_eq!(li.map, map, "{}", ext);
+            assert!(ext == ".nothing" || !order.is_empty(), "{}", ext);
         }
     }
 }
