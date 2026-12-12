@@ -4,6 +4,7 @@ pub mod aes;
 pub mod archive;
 pub mod browse;
 pub mod crypto;
+pub mod timing;
 
 pub use archive::{Entry, Error, P4k};
 pub use browse::ArchiveIndex;

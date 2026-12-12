@@ -839,12 +839,14 @@ impl<'a> Zone<'a> {
     /// Compiles a zone.  `progress` is told the phase ("collecting instances", "bounding spheres", "done").
     pub fn compile(p4k: &'a P4k, items: Option<&'a ItemMaterials>, spec: ZoneSpec, progress: &dyn Fn(&str)) -> Result<Zone<'a>, String> {
         let t0 = std::time::Instant::now();
+        let mut st = p4k::timing::Stages::new("zone compile");
         progress("collecting instances");
         let isrc: Option<&dyn crate::items::ItemMaterialSource> = items.map(|i| i as &dyn crate::items::ItemMaterialSource);
         let mut stats = Stats::with_max(spec.max_instances.unwrap_or(usize::MAX));
         // the interaction catalog (set only when the item records are there and it is ready)
         let catalog = items.filter(|_| !spec.no_catalog).map(|i| Catalog::new(i, p4k)).filter(|c| c.ready());
         let cat = catalog.as_ref();
+        st.mark("catalog");
         let mut wear_floor: HashMap<String, Option<(f64, f64)>> = HashMap::new(); // geometry name -> (wear, dirt) authored on a loadout item's record
         let ship_pal = spec.livery.as_ref().and_then(|l| l.palette.clone());
         let mut out: Vec<Rec> = vec![];
@@ -882,6 +884,7 @@ impl<'a> Zone<'a> {
                     collect_instances_cat(p4k, entry, matrix, 0, &mut collected, &mut stats, &HashSet::new(), None, isrc, cat);
                 }
                 out.extend(collected.drain(..).map(to_rec));
+                st.mark("collect instances");
                 if let Some(sp) = &ship_pal {
                     // INFERRED: the vehicle's palette is the default of every object of the ship that names none
                     for r in out.iter_mut() {
@@ -915,6 +918,7 @@ impl<'a> Zone<'a> {
                 }
             }
         }
+        st.mark(if spec.parts.is_some() { "loadout items (describe, wear)" } else { "collect instances" });
         if items.is_some() {
             // entities of the containers: the class of the first entity that places each model
             for (gname, (gcls, gpath)) in &stats.geo_cls {
@@ -923,8 +927,10 @@ impl<'a> Zone<'a> {
                 }
             }
         }
+        st.mark("wear floors");
         // elevator cars (`elevator`): the car container of every elevator, drawn at its starting stop
         let mut cars: Vec<Car> = if spec.no_catalog { vec![] } else { place_cars(p4k, &mut out, &mut stats, isrc, cat) };
+        st.mark("elevator cars");
         let overlay = std::mem::take(&mut stats.overlay);
         let src = GeoSource::with_overlay(p4k, &overlay);
         let mut registry = MatRegistry::with_options(p4k, 256, true, true);
@@ -947,6 +953,7 @@ impl<'a> Zone<'a> {
                 }
             }
         }
+        st.mark("seat access skips");
         // an entity hung on a helper of another entity of its container (a sign on a door, ParentEntityCryGUID) is placed after its parent
         out.sort_by_key(|r| r.ride.as_ref().map_or(false, |x| x.att));
         let mut by_key: HashMap<GKey, Vec<(usize, Option<Link>)>> = HashMap::new();
@@ -1038,6 +1045,7 @@ impl<'a> Zone<'a> {
             }
             by_key.entry((r.name.clone(), ov.clone(), None)).or_default().push((i, link));
         }
+        st.mark("split (overrides, door/seat groups)");
         let slots: HashMap<&str, usize> = pal_count.sorted_desc().into_iter().take(PAL_SLOTS - 1).enumerate().map(|(i, (p, _))| (p, i + 1)).collect();
         let mut pal_slots: Vec<&str> = slots.keys().copied().collect();
         pal_slots.sort_by_key(|p| slots[p]);
@@ -1052,6 +1060,7 @@ impl<'a> Zone<'a> {
         let mut names: Vec<&str> = keys.iter().map(|k| k.0.as_str()).collect();
         names.dedup();
         let sphere_res: HashMap<&str, Result<Option<Sphere>, String>> = names.par_iter().map(|n| (*n, compile_sphere(&src, n))).collect();
+        st.mark("bounding spheres");
 
         let mut geoms: Vec<Geom> = vec![];
         let mut gid_of: HashMap<GKey, usize> = HashMap::new();
@@ -1105,6 +1114,7 @@ impl<'a> Zone<'a> {
         // the geometry entries a livery's material applies to (the hull model and its LOD files): they can be rebuilt with another
         // material without recompiling, see livery_override / livery_geometry.  `hull_shared`: other instances of the hull file use the
         // same entry.
+        st.mark("geometry table (LOD files)");
         let (mut livery_gids, mut hull_shared) = (vec![], false);
         if spec.parts.is_some() {
             if let Some(h) = spec.hull.as_deref().filter(|h| !h.is_empty()) {
@@ -1164,9 +1174,13 @@ impl<'a> Zone<'a> {
         inst.extend(ids);
         inst.extend(mats);
         inst.extend(pals); // + one palette slot byte per instance
+        st.mark("instance buffer");
         let (decals, decal_table, decal_skipped) = compile_decals(&stats, &mut registry);
+        st.mark("decals");
         let vol = compile_volumes(&stats);
+        st.mark("volumes");
         let (lights, light_counts) = compile_lights(&stats);
+        st.mark("lights");
         // the interaction feed (k=inter) and the elevator feed (k=elev); without a catalog they are the empty documents
         let mut inter_json = br#"{"items":[],"models":[],"ladders":[],"turrets":[],"opsets":[],"approx":""}"#.to_vec();
         let mut elev_json = br#"{"elevators":[]}"#.to_vec();
@@ -1174,6 +1188,7 @@ impl<'a> Zone<'a> {
         let mut panel_geos: HashMap<String, bool> = HashMap::new();
         if let Some(cat) = cat {
             let panel_style = PanelStyle::new(p4k);
+            st.mark("panel style");
             let mut ctx = Ctx {
                 cat,
                 src: &src,
@@ -1188,11 +1203,13 @@ impl<'a> Zone<'a> {
             let io = compile_interactables(&mut ctx, &tagged, &stats.ladders, &stats.links, static_doors, &static_guids);
             inter_json = io.json;
             inter_notes = io.notes;
+            st.mark("interactables");
             let (doc, en) = compile_elevators(&io.items, &tagged, &cars);
             if let Some(d) = doc {
                 elev_json = d;
             }
             inter_notes.extend(en);
+            st.mark("elevators");
         }
         let mut palettes: Vec<(&str, usize)> = stats.palette_order.iter().map(|p| (p.as_str(), stats.palettes[p])).collect();
         palettes.sort_by(|a, b| b.1.cmp(&a.1));
@@ -1273,6 +1290,8 @@ impl<'a> Zone<'a> {
             "notes": notes, "errors": stats.errors.iter().take(40).collect::<Vec<_>>(),
         });
         let info = serde_json::to_vec(&info).map_err(|e| e.to_string())?;
+        st.mark("info document");
+        st.finish();
         progress("done");
         let own_cache = own.into_inner().unwrap();
         Ok(Zone {

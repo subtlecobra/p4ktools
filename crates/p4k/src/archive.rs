@@ -240,6 +240,7 @@ impl P4k {
         if let Some(i) = self.lower.lock().unwrap().get(ext) {
             return i.clone();
         }
+        let t0 = std::time::Instant::now();
         let hits: Vec<(String, usize)> = self
             .entries
             .par_iter()
@@ -255,6 +256,7 @@ impl P4k {
             }
         }
         let idx = Arc::new(LowerIndex { map, order });
+        crate::timing::note(&format!("lower_index({}) {} entries", ext, idx.order.len()), t0.elapsed().as_secs_f64());
         self.lower.lock().unwrap().entry(ext.to_string()).or_insert(idx).clone()
     }
 

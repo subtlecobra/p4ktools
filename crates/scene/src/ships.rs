@@ -197,8 +197,11 @@ impl<'a> Ships<'a> {
     /// `ship_zone_spec` with loadout swaps ({port path: class}, already cleaned): the object containers of the swapped-in items (the Galaxy
     /// modules) replace those of the default ones.  The default loadout's own items with a container are added too (the stock module).
     pub fn ship_zone_spec_swapped(&self, cls: &str, paint: Option<&str>, swaps: &HashMap<String, String>) -> Result<ZoneSpec, String> {
+        let mut st = p4k::timing::Stages::new("ship spec");
         let rec = self.ship_record(cls).ok_or_else(|| format!("no vehicle component: {}", cls))?;
+        st.mark("ship record");
         let cidx = self.p4k.lower_index(".socpak");
+        st.mark("container index");
         let (mut parts, mut missing) = (vec![], vec![]);
         for c in &rec.containers {
             match cidx.map.get(&data_key(&c.file)) {
@@ -229,6 +232,7 @@ impl<'a> Ships<'a> {
             }
             unplaced = 0;
         }
+        st.mark("loadout tree (item containers)");
         let extras: Vec<Extra> = self
             .loadout_items(cls, &mut unplaced, Some(swaps), None)
             .into_iter()
@@ -243,8 +247,10 @@ impl<'a> Ships<'a> {
                 helper: it.helper,
             })
             .collect();
+        st.mark("loadout items (palettes)");
         let entries = self.loadout_entries(cls);
         let livery = paints::resolve(self.items, cls, paint, entries.as_deref()).map(|l| Livery { id: Some(l.id), palette: l.palette, material: l.material });
+        st.mark("livery");
         let hull_name = rec.geometry.as_deref().map(|g| g.replace('\\', "/")).map(|g| g.rsplit('/').next().unwrap().to_string()).unwrap_or_else(|| "none".into());
         let mut notes = vec![
             format!("default loadout: {} items placed at the hull's helper nodes, {} ports without a node", extras.len(), unplaced),
@@ -256,16 +262,10 @@ impl<'a> Ships<'a> {
             u.dedup();
             notes.push(format!("{} containers of the record are not in the archive: {}", missing.len(), u.iter().take(6).cloned().collect::<Vec<_>>().join(", ")));
         }
-        Ok(ZoneSpec {
-            parts: Some(parts),
-            title: Some(format!("Ship {}", cls)),
-            hull: rec.geometry.clone(),
-            extras,
-            livery,
-            extra_notes: notes,
-            ship_cmds: self.ship_commands(cls),
-            ..Default::default()
-        })
+        let ship_cmds = self.ship_commands(cls);
+        st.mark("ship commands");
+        st.finish();
+        Ok(ZoneSpec { parts: Some(parts), title: Some(format!("Ship {}", cls)), hull: rec.geometry.clone(), extras, livery, extra_notes: notes, ship_cmds, ..Default::default() })
     }
 
     /// The default-loadout entries of a ship record (`None` when the class is unknown).
