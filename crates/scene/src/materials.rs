@@ -152,6 +152,14 @@ pub const SHADER_FX: [(&str, &str); 10] = [
     ("Vegetation", "illum"),
 ];
 
+/// Shader families the zone viewer's WebGPU renderer draws with a module of their own (`zonegpu_sh_*.js`, `ZG.family`): their materials carry
+/// the generic `fam` block (`MatRegistry::family`).  The list is the families the area census found without a program
+/// (docs/material_coverage.md section 8).  The coarse `SHADER_FX` mapping stays for the WebGL2 renderer.
+pub const FAMILY_SHADERS: [&str; 18] = [
+    "Monitor", "TemplBeamProc", "GeometryBeam", "Laser_projectile", "Lightning", "LightBeam", "VFX_Transparent", "Waterfall", "Organic", "Layer", "Vegetation", "Cloth",
+    "Hologram", "HologramCIG", "UIMesh", "Ping", "HumanSkin_V2", "Eye",
+];
+
 pub fn shader_fx(shader: &str) -> Option<&'static str> {
     SHADER_FX.iter().find(|(k, _)| *k == shader).map(|(_, v)| *v)
 }
@@ -890,6 +898,10 @@ impl<'a> MatRegistry<'a> {
         if let Some(maps) = self.maps(s) {
             mat.insert("maps".into(), maps);
         }
+        if self.lazy_textures && FAMILY_SHADERS.contains(&sh) {
+            let fam = self.family(s);
+            mat.insert("fam".into(), fam);
+        }
         if let Some(tm) = self.texmods(s) {
             mat.insert("tm".into(), tm);
         }
@@ -1085,6 +1097,36 @@ impl<'a> MatRegistry<'a> {
         } else {
             None
         }
+    }
+
+    /// The generic block of a shader family the zone viewer draws through its own module (`FAMILY_SHADERS`): the file's own data, uninterpreted.
+    /// `flags` = the StringGenMask tokens, `p` = the PublicParams (numbers where they parse, strings otherwise), `tex` = {TexSlotN: texture id} (a
+    /// `ddna` file is registered as "ng": normal + gloss in one image, like the Illum normal map; everything else as plain colour; -1 = not in the
+    /// archive), `tile` = the slots' TexMod tiling, plus the flat-colour fields the description does not carry elsewhere.
+    fn family(&mut self, s: &Sub) -> Value {
+        let flags: Vec<&str> = s.gen_mask.split('%').filter(|t| !t.is_empty()).collect();
+        let mut p = Map::new();
+        for (k, v) in &s.params {
+            p.insert(k.clone(), v.trim().parse::<f64>().ok().filter(|x| x.is_finite()).map_or_else(|| json!(v), |x| json!(x)));
+        }
+        let mut tex = Map::new();
+        for (slot, file) in &s.textures {
+            if file.is_empty() || file.starts_with('$') {
+                continue; // engine-bound placeholders ($RenderToTexture ...)
+            }
+            let id = self.texture(file, if is_ddna(file) { "ng" } else { "" });
+            tex.insert(slot.clone(), json!(id));
+        }
+        let mut tile = Map::new();
+        for (slot, (u, v)) in &s.tiles {
+            tile.insert(slot.clone(), json!([u, v]));
+        }
+        let layers: Vec<Value> = s
+            .layers
+            .iter()
+            .map(|l| json!({"name": l.name, "path": l.path, "sub": l.submtl, "tint": g4(&l.tint), "tiling": l.tiling, "gloss": l.gloss_mult, "hb": l.height_bias, "hs": l.height_scale}))
+            .collect();
+        json!({"flags": flags, "p": p, "tex": tex, "tile": tile, "layers": layers, "spec": g4(&s.specular), "shin": s.shininess, "glow": s.glow_amount.unwrap_or(s.glow)})
     }
 
     /// Extra maps of an Illum material for the zone viewer: normal map (TexSlot2, 'ddna': BC5 normals), specular colour (TexSlot4)
@@ -1931,6 +1973,35 @@ mod tests {
         assert!(d["norm"].as_i64().unwrap() >= 0, "TexSlot2 rock_01_ddna is the normal map: {}", d);
         assert_eq!(d["dt"].as_array().unwrap().len(), 4);
         assert!(d["cb"].as_f64().unwrap() > 0.0);
+    }
+
+    #[test]
+    fn family_shaders_are_not_the_programs() {
+        for sh in FAMILY_SHADERS {
+            assert!(!["Illum", "MeshDecal", "LayerBlend_V2", "HardSurface", "GlassPBR", "NoDraw", "DisplayScreen", "UIPlane"].contains(&sh), "{}", sh);
+        }
+        for (sh, _) in SHADER_FX {
+            assert!(FAMILY_SHADERS.contains(&sh), "the stand-in family {} has no module slot", sh);
+        }
+    }
+
+    /// Real archive: an Organic cave material carries the generic `fam` block (flags, numeric params, registered textures, layers); an Illum one does not.  Skips without the archive.
+    #[test]
+    fn real_archive_family_block() {
+        let Ok(path) = std::env::var("P4K_PATH") else { return };
+        let Ok(p4k) = P4k::open(std::path::Path::new(&path)) else { return };
+        let mut reg = MatRegistry::with_options(&p4k, 256, false, true);
+        let subs = reg.load_mtl("objects/planets/cave/rock01/rock01").expect("rock01.mtl");
+        let i = subs.iter().position(|s| s.shader == "Organic").expect("an Organic sub-material") as i64;
+        let gi = reg.resolve("objects/planets/cave/rock01/rock01", i);
+        assert!(gi >= 0);
+        let f = reg.materials[gi as usize]["fam"].clone();
+        assert!(f["flags"].as_array().is_some_and(|a| !a.is_empty()), "{}", f);
+        assert!(f["p"].as_object().is_some_and(|p| p.values().any(Value::is_number)), "{}", f);
+        assert!(f["tex"].as_object().is_some_and(|t| t.values().any(|v| v.as_i64().unwrap_or(-1) >= 0)), "{}", f);
+        assert!(f["layers"].as_array().is_some_and(|a| !a.is_empty()), "{}", f);
+        let gi = reg.resolve("materials/decals/rocks/riverbankrocks", 0);
+        assert!(reg.materials[gi as usize].get("fam").is_none());
     }
 
     fn mtl_stub() -> SubMaterial {
