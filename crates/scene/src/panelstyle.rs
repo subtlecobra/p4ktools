@@ -123,17 +123,32 @@ pub fn brighten(hexcol: &str, vmin: f64) -> String {
     format!("#{:02x}{:02x}{:02x}", (r * 255.0) as i64, (g * 255.0) as i64, (b * 255.0) as i64)
 }
 
+/// Whether the lower-cased archive name starts with `prefix` and ends with `suffix` (both lower-case ASCII).
+///
+/// It replaces `name.to_lowercase()` followed by `starts_with` / `ends_with` in the two scans below, which lowered all 1.4 M names
+/// of the archive for every manufacturer of a compile (EMPIRICAL: 36 ms of an Idris M compile).  An ASCII name is compared in
+/// place; any other name is lowered as before.
+fn within(name: &str, prefix: &str, suffix: &str) -> bool {
+    if !name.is_ascii() {
+        let l = name.to_lowercase();
+        return l.starts_with(prefix) && l.ends_with(suffix);
+    }
+    let n = name.as_bytes();
+    n.len() >= prefix.len() && n.len() >= suffix.len() && n[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes()) && n[n.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
+}
+
 /// Background textures of the manufacturer's ModularKitStyles folders (`CODE` and `CODE_ENV`), door panel one first, ENV next.
 fn kit_files(p4k: &P4k, code: &str) -> Vec<String> {
     let c = code.to_lowercase();
     let mut out: Vec<String> = vec![];
     for e in &p4k.entries {
+        if !within(&e.name, KIT, ".dds") {
+            continue; // before lowering the name: this runs over every entry of the archive
+        }
         let low = e.name.to_lowercase();
-        if low.starts_with(KIT) && low.ends_with(".dds") {
-            let folder = low[KIT.len()..].split('/').next().unwrap_or("").to_string();
-            if folder == c || folder == format!("{}_env", c) {
-                out.push(e.name.to_string());
-            }
+        let folder = low[KIT.len()..].split('/').next().unwrap_or("").to_string();
+        if folder == c || folder == format!("{}_env", c) {
+            out.push(e.name.to_string());
         }
     }
     out.sort_by_cached_key(|n| {
@@ -155,10 +170,7 @@ pub fn maker_accent(p4k: &P4k, code: &str) -> String {
         let parts: Vec<&p4k::Entry> = p4k
             .entries
             .iter()
-            .filter(|e| {
-                let l = e.name.to_lowercase();
-                l.starts_with(&pre) && l.ends_with(".svg")
-            })
+            .filter(|e| within(&e.name, &pre, ".svg"))
             .collect();
         let bg: Vec<&p4k::Entry> = parts.iter().copied().filter(|e| e.name.to_lowercase().contains("background")).collect();
         for sel in [bg, parts] {
@@ -208,5 +220,28 @@ impl<'a> PanelStyle<'a> {
             }
         }
         (String::new(), String::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn within_equals_lowering_the_name() {
+        let (pre, suf) = ("data/ui/textures/modularkitstyles/", ".dds");
+        for name in [
+            "Data/UI/Textures/ModularKitStyles/AEGS/bg.DDS",
+            "data/ui/textures/modularkitstyles/x.dds",
+            "Data/UI/Textures/ModularKitStyles/x.dds.1",
+            "Data/UI/Textures/Other/x.dds",
+            ".dds",
+            "Data/UI/Textures/Modular\u{212A}itStyles/x.dds", // the Kelvin sign lowers to 'k'
+            "Data/UI/Textures/ModularKitStyles/\u{c9}t\u{e9}.DDS",
+        ] {
+            let l = name.to_lowercase();
+            assert_eq!(within(name, pre, suf), l.starts_with(pre) && l.ends_with(suf), "{}", name);
+        }
+        assert!(within("Data/UI/Textures/Modular\u{212A}itStyles/x.dds", pre, suf));
     }
 }

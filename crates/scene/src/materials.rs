@@ -49,6 +49,27 @@ pub fn rnd(x: f64, nd: usize) -> f64 {
     if !x.is_finite() {
         return x;
     }
+    // Without the text round trip when the answer is certain.  With y = x * 10^nd (|y| < 1e9, so its rounding error is below 1e-7)
+    // and k the integer nearest to y: if y is more than 0.01 away from a half, the exact product rounds to k too, so the decimal
+    // text is k / 10^nd, and parsing it gives the double nearest to that quotient, which is what the division of the two exactly
+    // representable numbers gives.  The sign of a negative value that rounds to zero is kept by both.  Everything else (ties,
+    // large values, many digits) takes the text path.  It matters: lights, volumes and matrices go through here by the thousand
+    // (EMPIRICAL: 3% of an Idris M compile was `format!` in this function for the lights alone).
+    const P10: [f64; 10] = [1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9];
+    if nd < P10.len() {
+        let y = x * P10[nd];
+        if y.abs() < 1e9 {
+            let k = y.round();
+            if (y - k).abs() < 0.49 {
+                return k / P10[nd];
+            }
+        }
+    }
+    rnd_text(x, nd)
+}
+
+/// `rnd` through the decimal text: `{:.nd}` rounds the exact value (half to even on an exact tie), parsing gives the nearest double.
+fn rnd_text(x: f64, nd: usize) -> f64 {
     format!("{:.*}", nd, x).parse().unwrap_or(x)
 }
 
@@ -2022,6 +2043,40 @@ mod tests {
         assert_eq!(rnd(-0.00001, 4), -0.0);
         assert_eq!(rnd(2.5, 0), 2.0);
         assert_eq!(rnd(1.0, 3), 1.0);
+    }
+
+    #[test]
+    fn rounding_without_text_equals_the_text_path() {
+        // a xorshift sweep over magnitudes and digit counts, plus values at and next to ties; bit patterns compared (-0.0 vs 0.0)
+        let mut s = 0x9E3779B97F4A7C15u64;
+        let mut next = || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s
+        };
+        let mut n = 0;
+        for i in 0..400_000u32 {
+            let u = (next() >> 11) as f64 / (1u64 << 53) as f64; // [0, 1)
+            let mag = 10f64.powi((i % 19) as i32 - 9);
+            let x = (u - 0.5) * 2.0 * mag;
+            for nd in [0usize, 2, 3, 4, 5, 9] {
+                assert_eq!(rnd(x, nd).to_bits(), rnd_text(x, nd).to_bits(), "{} {}", x, nd);
+                n += 1;
+            }
+        }
+        for k in -2000i32..2000 {
+            for nd in [0usize, 1, 3, 4] {
+                let tie = (k as f64 + 0.5) / 10f64.powi(nd as i32);
+                for x in [tie, f64::from_bits(tie.to_bits() + 1), f64::from_bits(tie.to_bits() - 1), k as f64 / 10f64.powi(nd as i32), -0.0, 0.0] {
+                    assert_eq!(rnd(x, nd).to_bits(), rnd_text(x, nd).to_bits(), "{} {}", x, nd);
+                    n += 1;
+                }
+            }
+        }
+        assert!(n > 2_000_000);
+        assert_eq!(rnd(1e300, 3), 1e300);
+        assert_eq!(rnd(123456789012.3456, 2).to_bits(), rnd_text(123456789012.3456, 2).to_bits());
     }
 
     #[test]
