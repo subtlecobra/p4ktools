@@ -427,8 +427,41 @@ pub fn build_scene(p4k: &P4k, entry: &Entry, opts: &Options, materials: &mut Mat
 }
 
 /// `build_scene` for a geometry named `name` in `src`: an archive entry or a virtual file of the overlay (a designer brush, the
-/// bytes-based entry point the zone compile needs).
+/// bytes-based entry point the zone compile needs).  `prepare_scene` then `Prepared::finish` on the one registry.
 pub fn build_scene_named(src: &GeoSource, name: &str, opts: &Options, materials: &mut MatRegistry) -> Result<(Info, Vec<Part>), String> {
+    prepare_scene(src, name, opts, materials.items)?.finish(opts, materials)
+}
+
+/// A render node's mesh before its material is known (`Prepared`).  `part` is None for the group whose vertex indices were out of
+/// range: the build fails with `Prepared::render_err`, but only after the group's material was resolved (the ids a failed build handed
+/// out stay handed out, as before the split).
+struct RenderGroup {
+    sub: u32,
+    /// the node's name / props say collision proxy (proxy_match / props_say_proxy); a NoDraw material makes it one too
+    name_proxy: bool,
+    part: Option<Part>,
+}
+
+/// Everything of a scene build that does not touch the material registry: reading and parsing the files, decoding the mesh and
+/// moving its vertices, the collision shapes.  This is the bulk of the time of a build (archive reads, decompression, the vertex
+/// loops), so the zone server does it on the request's own thread and only `finish` takes the registry (materials resolved in the
+/// same order as the single-step build, so the ids handed out are the same).
+pub struct Prepared {
+    info: Info,
+    mtl_path: Option<String>,
+    render: Vec<RenderGroup>,
+    render_err: Option<String>,
+    drew: bool,
+    /// (collision part, per-triangle sub-material bytes) in file order; split by surface in `finish`
+    coll: Vec<(Part, Option<Vec<u8>>)>,
+    /// notes of the collision pass, appended after the render notes (the order is part of the blob header)
+    coll_notes: Vec<String>,
+    errs: Vec<String>,
+    counts: BTreeMap<String, usize>,
+}
+
+/// The registry-free half of `build_scene_named`.  `items`: the item-record material source (`MatRegistry::items`).
+pub fn prepare_scene(src: &GeoSource, name: &str, opts: &Options, items: Option<&dyn ItemMaterialSource>) -> Result<Prepared, String> {
     let p4k = src.p4k;
     let e2s = |e: p4k_formats::Error| e.to_string();
     let data = src.read(name).ok_or_else(|| format!("KeyError: {}", name))??;
@@ -440,7 +473,7 @@ pub fn build_scene_named(src: &GeoSource, name: &str, opts: &Options, materials:
         mtl_note = None;
     } else {
         let stored = material_path(&data).map_err(e2s)?;
-        (mtl_path, mtl_note) = resolve_material_path(p4k, name, stored.as_deref(), materials.items);
+        (mtl_path, mtl_note) = resolve_material_path(p4k, name, stored.as_deref(), items);
         if let (None, Some(base_name)) = (&mtl_path, lod_base(name)) {
             if let Some(Ok(bd)) = src.read(&base_name) {
                 // EMPIRICAL (toilet_roll_a_lod1..3, the Idris hangar): a _lodN file has no material chunk at all, the engine draws
@@ -448,7 +481,7 @@ pub fn build_scene_named(src: &GeoSource, name: &str, opts: &Options, materials:
                 // as untextured pale panels as soon as the viewer picked a LOD (view-dependent, since LODs are picked by distance /
                 // triangle density).
                 if let Ok(mp) = material_path(&bd) {
-                    (mtl_path, mtl_note) = resolve_material_path(p4k, &base_name, mp.as_deref(), materials.items);
+                    (mtl_path, mtl_note) = resolve_material_path(p4k, &base_name, mp.as_deref(), items);
                 }
             }
         }
@@ -479,37 +512,27 @@ pub fn build_scene_named(src: &GeoSource, name: &str, opts: &Options, materials:
         notes: mtl_note.into_iter().collect(),
         ..Default::default()
     };
-    let mut parts: Vec<Part> = vec![];
+    let (mut render, mut render_err, mut drew) = (vec![], None, false);
     if opts.with_render && !meshes.is_empty() {
-        parts.extend(render_parts(&meshes[0], &nodes, mtl_path.as_deref(), materials, &mut info, opts.with_frames)?);
+        (render, render_err) = render_groups(&meshes[0], &nodes, &mut info, opts.with_frames)?;
+        drew = true;
         if meshes.len() > 1 {
             info.notes.push(format!("{} meshes in the mesh file, only the first is drawn", meshes.len()));
-        }
-        if let Some(max) = opts.max_render_tris {
-            if max > 0 && info.render_tris.unwrap_or(0) > max {
-                let (mut keep, mut budget) = (vec![], 0usize);
-                for pt in parts {
-                    if pt.kind == "proxy" || budget + pt.tris.len() <= max {
-                        budget += pt.tris.len();
-                        keep.push(pt);
-                    }
-                }
-                info.notes.push(format!("render meshes truncated to {} tris", budget));
-                parts = keep;
-            }
         }
     } else if opts.with_render && meshes.is_empty() {
         info.notes.push("no mesh companion file found (stub / lod-less cgf?)".into());
     }
 
     let mut errs = vec![];
+    let mut coll_notes = vec![];
+    let mut coll = vec![];
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     if opts.with_collision {
         let proxied: HashSet<u16> = cgf.physics.iter().filter(|(e, g, _)| g.is_some() && e.group != ivo::PHYS_FIELD).map(|(e, _, _)| e.node).collect();
         let clustered: HashSet<u16> = cgf.physics.iter().filter(|(e, g, _)| g.is_some() && e.group == ivo::PHYS_CLUSTER).map(|(e, _, _)| e.node).collect();
         for (e, g, err) in &cgf.physics {
             if e.group == ivo::PHYS_FIELD && g.is_some() && proxied.contains(&e.node) {
-                info.notes.push("distance-field hull skipped: node has regular collision geometry".into());
+                coll_notes.push("distance-field hull skipped: node has regular collision geometry".into());
                 continue;
             }
             let Some(g) = g else {
@@ -540,13 +563,60 @@ pub fn build_scene_named(src: &GeoSource, name: &str, opts: &Options, materials:
                 sid: g.surface_idx,
                 ..Default::default()
             };
-            parts.extend(split_by_surface(part, g.mat.as_ref(), mtl_path.as_deref(), materials));
+            coll.push((part, g.mat.clone()));
             *counts.entry(g.kind_name()).or_default() += 1;
         }
     }
-    info.collision_counts = counts;
-    info.errors = errs;
-    Ok((info, parts))
+    Ok(Prepared { info, mtl_path, render, render_err, drew, coll, coll_notes, errs, counts })
+}
+
+impl Prepared {
+    /// The registry half: resolves the render groups' materials (in group order, then the collision parts' surfaces), applies the
+    /// triangle budget and returns the scene.  The registry calls and their order are those of the former single-step build.
+    pub fn finish(self, opts: &Options, materials: &mut MatRegistry) -> Result<(Info, Vec<Part>), String> {
+        let Prepared { mut info, mtl_path, render, render_err, drew, coll, coll_notes, errs, counts } = self;
+        let mut parts: Vec<Part> = vec![];
+        if drew {
+            for g in render {
+                let gmat = match &mtl_path {
+                    Some(mp) => materials.resolve(mp, g.sub as i64),
+                    None => -1,
+                };
+                let Some(mut part) = g.part else { return Err(render_err.unwrap_or_default()) };
+                let proxy = materials.is_nodraw(gmat) || g.name_proxy;
+                part.kind = if proxy { "proxy" } else { "render" }.to_string();
+                if gmat >= 0 {
+                    part.mat = Some(gmat);
+                }
+                if let (true, Some(mp)) = (proxy, &mtl_path) {
+                    if !materials.player_collides(mp, g.sub as i64) {
+                        part.cls = Some(SURFACE_CLASS.into()); // e.g. NoDraw 'shield_proxy' faces with a shield surface (see split_by_surface)
+                    }
+                }
+                parts.push(part);
+            }
+            if let Some(max) = opts.max_render_tris {
+                if max > 0 && info.render_tris.unwrap_or(0) > max {
+                    let (mut keep, mut budget) = (vec![], 0usize);
+                    for pt in parts {
+                        if pt.kind == "proxy" || budget + pt.tris.len() <= max {
+                            budget += pt.tris.len();
+                            keep.push(pt);
+                        }
+                    }
+                    info.notes.push(format!("render meshes truncated to {} tris", budget));
+                    parts = keep;
+                }
+            }
+        }
+        info.notes.extend(coll_notes);
+        for (part, tri_mats) in coll {
+            parts.extend(split_by_surface(part, tri_mats.as_ref(), mtl_path.as_deref(), materials));
+        }
+        info.collision_counts = counts;
+        info.errors = errs;
+        Ok((info, parts))
+    }
 }
 
 fn moves(w: &[f64; 12]) -> bool {
@@ -603,7 +673,8 @@ pub fn vertex_matrices(m: &ivo::Mesh, nodes: &[Node], pos: &[V3], idx: &[u16]) -
 }
 
 /// Render meshes grouped by (owning node, sub-material); vertices are moved into the object's space.
-fn render_parts(m: &ivo::Mesh, nodes: &[Node], mtl_path: Option<&str>, materials: &mut MatRegistry, info: &mut Info, with_frames: bool) -> Result<Vec<Part>, String> {
+/// No registry: the materials are resolved by `Prepared::finish`.  An index error ends the list with a part-less group and its message.
+fn render_groups(m: &ivo::Mesh, nodes: &[Node], info: &mut Info, with_frames: bool) -> Result<(Vec<RenderGroup>, Option<String>), String> {
     let e2s = |e: p4k_formats::Error| e.to_string();
     let pos = m.positions().map_err(e2s)?;
     let uvs = m.uvs().map_err(e2s)?;
@@ -615,22 +686,19 @@ fn render_parts(m: &ivo::Mesh, nodes: &[Node], mtl_path: Option<&str>, materials
     for (si, s) in m.subsets.iter().enumerate() {
         groups.entry((s.mat_id >> 16, s.mat_id & 0xFFFF)).or_default().push((si, smats[si]));
     }
-    let mut parts = vec![];
+    let mut parts: Vec<RenderGroup> = vec![];
+    let mut err: Option<String> = None;
     let mut ntri = 0usize;
     for ((ni, sub), subs) in &groups {
         let node = nodes.get(*ni as usize);
-        let gmat = match mtl_path {
-            Some(mp) => materials.resolve(mp, *sub as i64),
-            None => -1,
-        };
-        let nodraw = materials.is_nodraw(gmat);
-        let proxy = nodraw || node.map_or(false, |n| proxy_match(&n.name) || props_say_proxy(&n.props));
+        let name_proxy = node.map_or(false, |n| proxy_match(&n.name) || props_say_proxy(&n.props));
         let same = subs.iter().all(|(_, w)| *w == subs[0].1);
         let mut dense: Vec<u32> = if same { vec![u32::MAX; pos.len()] } else { vec![] };
         let mut sparse: HashMap<(i64, usize), u32> = HashMap::new();
         let (mut verts, mut uv, mut vc, mut tris): (Vec<V3>, Vec<[f64; 2]>, Vec<[u8; 4]>, Vec<[u32; 3]>) = (vec![], vec![], vec![], vec![]);
         let (mut nrm, mut tan): (Vec<V3>, Vec<[f64; 4]>) = (vec![], vec![]);
         // helper nodes do not move their vertices; subsets stored in object space neither (vertex_matrices)
+        let mut fill = || -> Result<(), String> {
         for (j, (si, world)) in subs.iter().enumerate() {
             let s = &m.subsets[*si];
             let a = (s.first_index as usize).min(idx.len());
@@ -642,7 +710,7 @@ fn render_parts(m: &ivo::Mesh, nodes: &[Node], mtl_path: Option<&str>, materials
                     // absolute for small meshes, subset-relative for big ones
                     let vi = base + *idx.get(ii).ok_or("IndexError: tuple index out of range")? as i64;
                     if vi < 0 || vi as usize >= pos.len() {
-                        return Err("IndexError: tuple index out of range".into());
+                        return Err("IndexError: tuple index out of range".to_string());
                     }
                     let vu = vi as usize;
                     let existing = if same { dense[vu] } else { sparse.get(&(vi, j)).copied().unwrap_or(u32::MAX) };
@@ -669,10 +737,17 @@ fn render_parts(m: &ivo::Mesh, nodes: &[Node], mtl_path: Option<&str>, materials
                 tris.push(tri);
             }
         }
+            Ok(())
+        };
+        if let Err(e) = fill() {
+            parts.push(RenderGroup { sub: *sub, name_proxy, part: None });
+            err = Some(e);
+            break;
+        }
         ntri += tris.len();
         let mut part = Part {
             name: node.map_or("mesh".to_string(), |n| n.name.clone()),
-            kind: if proxy { "proxy" } else { "render" }.to_string(),
+            kind: "render".to_string(), // `Prepared::finish` decides render / proxy once the material is known
             node: *ni as i64,
             verts,
             tris,
@@ -684,20 +759,12 @@ fn render_parts(m: &ivo::Mesh, nodes: &[Node], mtl_path: Option<&str>, materials
             part.nrm = nrm; // the file's own tangent frame (ivo::FrameReader), moved with the vertices
             part.tan = tan;
         }
-        if gmat >= 0 {
-            part.mat = Some(gmat);
-        }
-        if let (true, Some(mp)) = (proxy, mtl_path) {
-            if !materials.player_collides(mp, *sub as i64) {
-                part.cls = Some(SURFACE_CLASS.into()); // e.g. NoDraw 'shield_proxy' faces with a shield surface (see split_by_surface)
-            }
-        }
-        parts.push(part);
+        parts.push(RenderGroup { sub: *sub, name_proxy, part: Some(part) });
     }
     info.render_tris = Some(ntri);
     info.render_verts = Some(m.n_verts);
     info.render_subsets = Some(m.subsets.len());
-    Ok(parts)
+    Ok((parts, err))
 }
 
 #[cfg(test)]

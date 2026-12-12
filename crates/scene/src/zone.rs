@@ -37,7 +37,7 @@ use rayon::prelude::*;
 use serde_json::{json, Map, Value};
 
 use crate::codec::{Reader, Writer};
-use crate::builder::{self, build_scene_named, companion_exts, lod_base, material_path, normalise_material_name, resolve_material_path, GeoSource, Options};
+use crate::builder::{self, prepare_scene, companion_exts, lod_base, material_path, normalise_material_name, resolve_material_path, GeoSource, Options};
 use crate::elevator;
 use crate::interact::{Catalog, Desc, Dg};
 use crate::itemmaterials::ItemMaterials;
@@ -439,6 +439,21 @@ struct Link {
 }
 
 type GKey = (String, Option<String>, Option<SubSpec>);
+/// (geometry id, livery build?, material override) of one blob build
+type BuildKey = (usize, bool, Option<String>);
+
+/// Adds the time since its creation to a counter when dropped.
+struct HoldTimer<'t>(&'t std::sync::atomic::AtomicU64, std::time::Instant);
+impl Drop for HoldTimer<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_add(self.1.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Locks `m`, taking the guard back from a thread that panicked while holding it (a failed build must not make every later request fail).
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// Add the car container of every elevator (`elevator`) to `out` at its starting stop; each of its records carries the car index
 /// so the compile can index its instances.  The car's decals, lights and volumes are dropped (they come from static feeds and would
@@ -518,7 +533,13 @@ pub struct Zone<'a> {
     livery_gids: Vec<usize>,
     geo_cache: Mutex<HashMap<usize, Arc<GeoBlobs>>>,
     liv_cache: Mutex<HashMap<(usize, Option<String>), Arc<Vec<u8>>>>,
-    tex_lock: Mutex<()>,
+    /// Builds in progress, one slot per (geometry, material override, livery): a second request for the same blob waits on the slot of
+    /// the first and finds it cached instead of building it again; different blobs build in parallel (see `blobs`).
+    building: Mutex<HashMap<BuildKey, Arc<Mutex<()>>>>,
+    /// Geometries in the order their registry phase ran (the order that decided the material / texture ids); see `build_order`.
+    reg_order: Mutex<Vec<usize>>,
+    /// nanoseconds the registry phases of the builds waited for the registry / held it (`registry_phase_ns`)
+    reg_ns: [std::sync::atomic::AtomicU64; 2],
     instance_count: usize,
 }
 
@@ -1277,7 +1298,9 @@ impl<'a> Zone<'a> {
             livery_gids,
             geo_cache: Mutex::new(HashMap::new()),
             liv_cache: Mutex::new(HashMap::new()),
-            tex_lock: Mutex::new(()),
+            building: Mutex::new(HashMap::new()),
+            reg_order: Mutex::new(vec![]),
+            reg_ns: Default::default(),
             instance_count: n_inst,
         })
     }
@@ -1353,31 +1376,29 @@ impl<'a> Zone<'a> {
 
     /// Number of materials / textures the registry has handed out so far.
     pub fn registry_sizes(&self) -> (usize, usize) {
-        let r = self.registry.lock().unwrap();
+        let r = self.reg();
         (r.materials.len(), r.textures.len())
     }
 
     /// Runs `f` on the registry (read only); used by the disk cache to fingerprint the ids handed out so far.
     pub fn with_registry<R>(&self, f: impl FnOnce(&MatRegistry) -> R) -> R {
-        f(&self.registry.lock().unwrap())
+        f(&self.reg())
     }
 
     /// The registry's id-bearing state (`MatRegistry::state_json`), taken between two geometry builds.
     pub fn registry_state(&self) -> Value {
-        let _g = self.tex_lock.lock().unwrap();
-        self.registry.lock().unwrap().state_json()
+        self.reg().state_json()
     }
 
     /// Adopts a stored registry state that extends the live one (`MatRegistry::adopt_state`); `Err` leaves the registry untouched.
     /// Builds are held off meanwhile, so no blob is made against a half-adopted registry.
     pub fn registry_adopt(&self, st: &Value) -> Result<(), String> {
-        let _g = self.tex_lock.lock().unwrap();
-        self.registry.lock().unwrap().adopt_state(st)
+        self.reg().adopt_state(st)
     }
 
     /// The registry's texture entry `tid` (`{path, chan, wear}`), if any.
     pub fn texture_entry(&self, tid: usize) -> Option<Value> {
-        self.registry.lock().unwrap().textures.get(tid).cloned()
+        self.reg().textures.get(tid).cloned()
     }
 
     /// JSON of one tint palette (`ItemMaterials::palette`), or None.  The palette's stencil map becomes a registry texture (append
@@ -1385,7 +1406,7 @@ impl<'a> Zone<'a> {
     pub fn palette(&self, path: &str) -> Option<Vec<u8>> {
         let mut pal = self.items?.palette(path)?;
         if let Some(tex) = pal.get("decal").and_then(|d| d.get("tex")).and_then(Value::as_str).map(str::to_string) {
-            let tid = self.registry.lock().unwrap().texture(&tex, "");
+            let tid = self.reg().texture(&tex, "");
             pal["decal"]["tid"] = json!(tid);
         }
         serde_json::to_vec(&pal).ok()
@@ -1409,20 +1430,54 @@ impl<'a> Zone<'a> {
     }
 
     // ------------------------------------------------------------------ geometry
+    /// The zone's material registry (a thread that panicked in it does not lock the others out).
+    fn reg(&self) -> std::sync::MutexGuard<'_, MatRegistry<'a>> {
+        lock(&self.registry)
+    }
+
+    /// Geometries in the order their registry phase ran (`build_geometry`).  The registry hands out material and texture ids in that
+    /// order, so building the same geometries one after the other in this order in a fresh zone gives byte-identical blobs: the check
+    /// of the parallel builds (tests, `editorsc-rs zone --threads --check`).
+    pub fn build_order(&self) -> Vec<usize> {
+        lock(&self.reg_order).clone()
+    }
+
+    /// (time the builds' registry phases waited for the registry, time they held it), in seconds, summed over all builds so far.
+    pub fn registry_phase_secs(&self) -> (f64, f64) {
+        let l = |i: usize| self.reg_ns[i].load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e9;
+        (l(0), l(1))
+    }
+
+    /// Runs `build` for `key` once: concurrent callers of one key wait for the first and take its result from `cached`; callers of
+    /// different keys run in parallel.
+    fn build_once<T>(&self, key: BuildKey, cached: impl Fn() -> Option<T>, build: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let slot = lock(&self.building).entry(key.clone()).or_default().clone();
+        let r = {
+            let _g = lock(&slot);
+            match cached() {
+                Some(v) => Ok(v),
+                None => build(),
+            }
+        };
+        // forget the slot (a waiter keeps its own Arc, finds the cached result and returns); a failed build is retried by the next caller
+        lock(&self.building).remove(&key);
+        r
+    }
+
     /// Mesh blob and collision blob of geometry `gid`, built on the first request (the registry hands out material and texture ids in
-    /// request order, so the blobs are only meaningful together with this zone).
+    /// the order the builds reach it, so the blobs are only meaningful together with this zone).  Builds of different geometries run
+    /// in parallel on the callers' threads: only the registry phase of each (`build_geometry`) is serialised.
     pub fn blobs(&self, gid: usize) -> Result<Arc<GeoBlobs>, String> {
-        if let Some(b) = self.geo_cache.lock().unwrap().get(&gid) {
-            return Ok(b.clone());
+        let hit = || lock(&self.geo_cache).get(&gid).cloned();
+        if let Some(b) = hit() {
+            return Ok(b);
         }
         let mtl = self.geom(gid).ok_or("no such geometry")?.mtl;
-        let _g = self.tex_lock.lock().unwrap(); // builds are serialised on the registry
-        if let Some(b) = self.geo_cache.lock().unwrap().get(&gid) {
-            return Ok(b.clone());
-        }
-        let b = Arc::new(self.build_geometry(gid, mtl.as_deref())?);
-        self.geo_cache.lock().unwrap().insert(gid, b.clone());
-        Ok(b)
+        self.build_once((gid, false, None), hit, || {
+            let b = Arc::new(self.build_geometry(gid, mtl.as_deref())?);
+            lock(&self.geo_cache).insert(gid, b.clone());
+            Ok(b)
+        })
     }
 
     pub fn geometry(&self, gid: usize) -> Result<Arc<GeoBlobs>, String> {
@@ -1441,9 +1496,25 @@ impl<'a> Zone<'a> {
     fn build_geometry(&self, gid: usize, mtl: Option<&str>) -> Result<GeoBlobs, String> {
         let ge = self.geom(gid).ok_or("no such geometry")?;
         let (name, sub) = (ge.name, ge.sub);
-        let mut reg = self.registry.lock().unwrap();
         let opts = Options { max_render_tris: Some(ZONE_RENDER_TRIS), mtl_override: mtl.map(str::to_string), ..Options::default() };
-        let (info, mut parts) = match build_scene_named(&self.src(), &name, &opts, &mut reg) {
+        // the files and the mesh without the registry (the bulk of the time: archive reads, decompression, the vertex loops) ...
+        let items: Option<&dyn crate::items::ItemMaterialSource> = self.items.map(|i| i as &dyn crate::items::ItemMaterialSource);
+        let built = prepare_scene(&self.src(), &name, &opts, items).and_then(|prep| {
+            // ... then the registry for the materials, and a copy of the material records the blob needs, so that encoding is lock free
+            let t0 = std::time::Instant::now();
+            let mut reg = self.reg();
+            let t1 = std::time::Instant::now();
+            let _hold = HoldTimer(&self.reg_ns[1], t1);
+            self.reg_ns[0].fetch_add((t1 - t0).as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+            let (info, parts) = prep.finish(&opts, &mut reg)?;
+            lock(&self.reg_order).push(gid);
+            let mut used: HashMap<i64, Value> = HashMap::new();
+            for m in parts.iter().filter_map(|p| p.mat).filter(|m| *m >= 0) {
+                used.entry(m).or_insert_with(|| reg.materials[m as usize].clone());
+            }
+            Ok((info, parts, used))
+        });
+        let (info, mut parts, used) = match built {
             Ok(x) => x,
             Err(e) if e.starts_with("not an #ivo file") => {
                 // Legacy 'CrCh' brushes (see ivo::NotIvo) cannot be read: answer with an empty mesh and no collision, a deliberate and
@@ -1462,7 +1533,7 @@ impl<'a> Zone<'a> {
         let mut by_mat: BTreeMap<i64, Vec<&builder::Part>> = BTreeMap::new();
         for pt in &parts {
             let m = pt.mat.unwrap_or(-1);
-            let hide = m >= 0 && reg.materials[m as usize].get("hide").map_or(false, truthy); // materials.is_rtt_text
+            let hide = m >= 0 && used[&m].get("hide").map_or(false, truthy); // materials.is_rtt_text
             if pt.kind == "render" && !hide {
                 by_mat.entry(m).or_default().push(pt);
             }
@@ -1484,7 +1555,7 @@ impl<'a> Zone<'a> {
             dash_role = Some("panel".to_string());
         }
         for (mid, pts) in &by_mat {
-            let screen = dash_role.is_some() && *mid >= 0 && reg.materials[*mid as usize].get("rtt").and_then(Value::as_str) == Some("screen");
+            let screen = dash_role.is_some() && *mid >= 0 && used[mid].get("rtt").and_then(Value::as_str) == Some("screen");
             // a seat dashboard's screens share one material: one range per screen node, so each is its own MFD
             let mut groups: Vec<(Option<&str>, Vec<&builder::Part>)> = vec![];
             for pt in pts {
@@ -1549,7 +1620,7 @@ impl<'a> Zone<'a> {
             ranges.push(Value::Array(rg));
             }
             if *mid >= 0 {
-                let m = &reg.materials[*mid as usize];
+                let m = &used[mid];
                 let mut o = Map::new();
                 for k in ["color", "emissive", "opacity", "alpha_test", "tex"] {
                     o.insert(k.into(), m[k].clone());
@@ -1658,7 +1729,7 @@ impl<'a> Zone<'a> {
             w.str(n);
             w.bytes(&self.overlay.get(n).unwrap().data);
         }
-        w.value(&self.registry.lock().unwrap().state_json());
+        w.value(&self.reg().state_json());
         w.buf
     }
 
@@ -1727,7 +1798,9 @@ impl<'a> Zone<'a> {
             livery_gids,
             geo_cache: Mutex::new(HashMap::new()),
             liv_cache: Mutex::new(HashMap::new()),
-            tex_lock: Mutex::new(()),
+            building: Mutex::new(HashMap::new()),
+            reg_order: Mutex::new(vec![]),
+            reg_ns: Default::default(),
             instance_count,
         })
     }
@@ -1823,13 +1896,13 @@ impl<'a> Zone<'a> {
         if ov == self.geom(gid).and_then(|g| g.mtl) {
             return Ok(Some(Arc::new(self.geometry(gid)?.mesh.clone())));
         }
-        let _g = self.tex_lock.lock().unwrap();
         let key = (gid, ov.clone());
-        if let Some(b) = self.liv_cache.lock().unwrap().get(&key) {
-            return Ok(Some(b.clone()));
-        }
-        let b = Arc::new(self.build_geometry(gid, ov.as_deref())?.mesh);
-        self.liv_cache.lock().unwrap().insert(key, b.clone());
+        let hit = || lock(&self.liv_cache).get(&key).cloned();
+        let b = self.build_once((gid, true, ov.clone()), hit, || {
+            let b = Arc::new(self.build_geometry(gid, ov.as_deref())?.mesh);
+            lock(&self.liv_cache).insert(key.clone(), b.clone());
+            Ok(b)
+        })?;
         Ok(Some(b))
     }
 }
@@ -2188,5 +2261,56 @@ mod tests {
     fn status_json_matches_python_separators() {
         let job = ZoneJob { state: Mutex::new(("compiling".into(), "bounding spheres".into(), None)), zone: OnceLock::new(), aux: OnceLock::new() };
         assert_eq!(String::from_utf8(job.status_json()).unwrap(), r#"{"state": "compiling", "phase": "bounding spheres", "error": null}"#);
+    }
+
+    /// Parallel blob builds (the server's request threads) give what building the same geometries one after the other gives, in the
+    /// order their registry phases ran: same bytes, same registry.  Needs the real archive (`$P4K_PATH`); skips without it.
+    #[test]
+    fn parallel_builds_equal_a_sequential_replay() {
+        let Ok(path) = std::env::var("P4K_PATH") else { return };
+        let Ok(p4k) = P4k::open(&path) else { return };
+        let p4k: &'static P4k = Box::leak(Box::new(p4k));
+        let name = "Data/ObjectContainers/PU/Wreckage/Space/spacewreck03.socpak";
+        if p4k.get(name).is_none() {
+            return;
+        }
+        let spec = || ZoneSpec { entry: Some(name.to_string()), ..Default::default() };
+        let job = ZoneJob::run_blocking(p4k, None, spec());
+        let z = job.zone().expect("zone compiled");
+        let n = z.geom_count().min(60);
+        assert!(n > 5, "a handful of geometries");
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        // 6 threads, and every geometry asked for by two of them at nearly the same time (the same blob must come out once)
+        std::thread::scope(|sc| {
+            for _ in 0..6 {
+                sc.spawn(|| loop {
+                    let k = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if k >= 2 * n {
+                        break;
+                    }
+                    let _ = z.geometry(k / 2);
+                });
+            }
+        });
+        let order = z.build_order();
+        let mut once = order.clone();
+        once.sort();
+        once.dedup();
+        assert_eq!(order.len(), once.len(), "each geometry is built once");
+        let job2 = ZoneJob::run_blocking(p4k, None, spec());
+        let z2 = job2.zone().expect("zone compiled");
+        for g in &order {
+            let (a, b) = (z.geometry(*g), z2.geometry(*g));
+            match (a, b) {
+                (Ok(a), Ok(b)) => assert!(a.mesh == b.mesh && a.col == b.col, "geometry {} differs from the sequential replay", g),
+                (Err(a), Err(b)) => assert_eq!(a, b),
+                _ => panic!("geometry {}: one build failed", g),
+            }
+        }
+        assert_eq!(z.registry_state(), z2.registry_state());
+        // the registry answers for every texture id the blobs name, and a repeated request returns the cached blob
+        let (_, nt) = z.registry_sizes();
+        assert!((0..nt).all(|t| z.texture_entry(t).is_some()));
+        assert!(Arc::ptr_eq(&z.geometry(order[0]).unwrap(), &z.geometry(order[0]).unwrap()));
     }
 }
