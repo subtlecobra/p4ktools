@@ -149,6 +149,11 @@ pub struct Joint {
 }
 
 impl Joint {
+    /// A joint for tests in other modules (`tagged` is private).
+    #[cfg(test)]
+    pub fn for_test(n: &str, tab: Option<Vec<[f64; 3]>>) -> Joint {
+        Joint { n: n.into(), ax: "yaw", speed: 1.0, lo: None, hi: None, rel: None, tab, tagged: false }
+    }
     pub fn to_json(&self) -> Value {
         json!({"n": self.n, "ax": self.ax, "speed": self.speed, "lo": self.lo, "hi": self.hi, "rel": self.rel,
                "tab": self.tab.as_ref().map(|t| t.iter().map(|r| json!([r[0], r[1], r[2]])).collect::<Vec<_>>())})

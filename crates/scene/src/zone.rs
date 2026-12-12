@@ -1061,7 +1061,7 @@ impl<'a> Zone<'a> {
             ov_names.sort_unstable();
             ov_names.dedup();
             let (mut doors, mut seats): (Vec<&str>, Vec<(&str, &Arc<Desc>)>) = (vec![], vec![]);
-            // one seat per cache key, the first in record order: the key does not tell every description apart (`Catalog::seat_key`)
+            // one seat per cache key (`Catalog::seat_key`)
             let mut seen_seat: HashSet<String> = HashSet::new();
             for (r, t) in out.iter().zip(&tags) {
                 match t {

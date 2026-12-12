@@ -1571,9 +1571,9 @@ impl<'a> Catalog<'a> {
         (sit, stand)
     }
 
-    /// The key `seat_groups` caches its answer under.  It names a turret's joints but not their limits, so two turret classes that
-    /// share a model, a database and joint names share ONE answer: the first asked (EMPIRICAL, Idris M: two such turrets differ in a
-    /// joint's limit table).  Whoever asks ahead of the compile's own loop must therefore ask in the loop's order, once per key.
+    /// The key `seat_groups` caches its answer under: everything the answer is computed from, including a turret's whole joint list
+    /// (axis, speed, limits, limit table).  Until 2026-12-12 it named the joints only, so two turret classes sharing a model, a database
+    /// and joint names shared the first-asked answer (EMPIRICAL, Idris M: two such turrets differ in a joint's limit table).
     pub fn seat_key(geo_name: &str, desc: &Desc) -> String {
         format!(
             "{}|{}|{}|{}|{}|{:?}|{:?}",
@@ -1583,7 +1583,7 @@ impl<'a> Catalog<'a> {
             desc.trans,
             desc.ctl,
             desc.ent,
-            desc.turret.as_ref().map(|s| s.joints.iter().map(|j| j.n.clone()).collect::<Vec<_>>())
+            desc.turret.as_ref().map(|s| &s.joints)
         )
     }
 
@@ -1734,6 +1734,20 @@ fn _r3(v: V3) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two turrets with the same model and joint names but different limit tables must not share a cached answer.
+    #[test]
+    fn seat_key_tells_joint_limits_apart() {
+        let d = |tab| Desc {
+            kind: "turret",
+            turret: Some(TurretSpec { style: String::new(), joints: vec![crate::station::Joint::for_test("yaw_joint", tab)], gyro: false, remote: false, fire_angle: None, recenter: false }),
+            ..Default::default()
+        };
+        let (a, b) = (d(Some(vec![[0.0, -10.0, 60.0]])), d(Some(vec![[0.0, -5.0, 80.0]])));
+        assert_ne!(Catalog::seat_key("turret.cga", &a), Catalog::seat_key("turret.cga", &b));
+        assert_eq!(Catalog::seat_key("turret.cga", &a), Catalog::seat_key("turret.cga", &a.clone()));
+        assert_ne!(Catalog::seat_key("turret.cga", &a), Catalog::seat_key("other.cga", &a));
+    }
 
     /// Real archive (skipped without `$P4K_PATH`): searching the stand-in built from `Dcb::find_structs` finds the objects, in the
     /// order, that searching the whole decoded component finds.  Every class with an SActorUsableParams (what `Catalog::record`
