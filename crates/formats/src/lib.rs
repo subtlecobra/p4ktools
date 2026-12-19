@@ -16,6 +16,7 @@ pub mod gfx;
 pub mod ivo;
 pub mod mtl;
 pub mod plainxml;
+pub mod planetheight;
 pub mod png;
 pub mod shcb;
 pub mod skeleton;

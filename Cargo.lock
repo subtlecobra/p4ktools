@@ -159,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "p4k"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "memmap2",
@@ -169,7 +169,7 @@ dependencies = [
 
 [[package]]
 name = "p4k-formats"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "indexmap",
@@ -179,7 +179,7 @@ dependencies = [
 
 [[package]]
 name = "p4k-scene"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64",
  "indexmap",
