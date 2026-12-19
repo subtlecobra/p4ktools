@@ -12,7 +12,7 @@
 //! This loads eagerly in `load`: opening Game2.dcb and building the index takes well under a second.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use p4k_formats::dcb::{guid_str, Dcb, Obj, Record, Value, REC_SZ};
@@ -84,7 +84,7 @@ impl ItemMaterials {
     /// again from that file. Falls back to `load` when the file cannot be written or mapped.
     pub fn load_in(p4k: &P4k, dir: &Path) -> Result<ItemMaterials> {
         let Some(ent) = p4k.get(DCB_PATH) else { return Ok(Self::from_pairs(vec![])) };
-        let file = dir.join(format!("{}-{:x}-{:x}.{}", SPILL_STEM, ent.offset, ent.size, SPILL_EXTENSION));
+        let file = Self::spill_path(ent, dir);
         let mapped = Self::map_spill(&file, ent.size).or_else(|| {
             let data = p4k.read(ent).ok()?;
             let part = file.with_extension(format!("{}{}", std::process::id(), SPILL_PART_EXTENSION));
@@ -95,6 +95,16 @@ impl ItemMaterials {
         });
         let Some(map) = mapped else { return Self::load(p4k) };
         Self::from_dcb(Dcb::open_shared(Arc::new(map))?)
+    }
+
+    /// The file of `dir` that `load_in` keeps the DataCore file of `ent` in.
+    pub fn spill_path(ent: &p4k::Entry, dir: &Path) -> PathBuf {
+        dir.join(format!("{}-{:x}-{:x}.{}", SPILL_STEM, ent.offset, ent.size, SPILL_EXTENSION))
+    }
+
+    /// The file `load_in` would map for this archive, when the archive has a DataCore file.
+    pub fn spill_file(p4k: &P4k, dir: &Path) -> Option<PathBuf> {
+        p4k.get(DCB_PATH).map(|ent| Self::spill_path(ent, dir))
     }
 
     fn map_spill(file: &Path, size: u64) -> Option<memmap2::Mmap> {
