@@ -12,7 +12,8 @@
 //! This loads eagerly in `load`: opening Game2.dcb and building the index takes well under a second.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use p4k_formats::dcb::{guid_str, Dcb, Obj, Record, Value, REC_SZ};
 use p4k_formats::{Error, Result};
@@ -22,6 +23,9 @@ use serde_json::{json, Value as Json};
 use crate::items::ItemMaterialSource;
 
 pub const DCB_PATH: &str = "Data/Game2.dcb";
+const SPILL_STEM: &str = "datacore";
+const SPILL_EXTENSION: &str = "dcb";
+const SPILL_PART_EXTENSION: &str = ".part";
 const PAL_ROOT: &str = "libs/foundry/records/tintpalettes/";
 
 /// Lowercase, forward slashes, no leading '/' and no leading 'data/'.
@@ -72,7 +76,37 @@ impl ItemMaterials {
     pub fn load(p4k: &P4k) -> Result<ItemMaterials> {
         let Some(ent) = p4k.get(DCB_PATH) else { return Ok(Self::from_pairs(vec![])) };
         let data = p4k.read(ent).map_err(|e| Error::msg(e.to_string()))?;
-        let d = Dcb::open(data)?;
+        Self::from_dcb(Dcb::open(data)?)
+    }
+
+    /// Like `load`, but keeps the DataCore file in a file of `dir` (named after the entry it came from, written when missing)
+    /// and maps it, so that its pages are not part of the heap: the system takes them back when memory is wanted and reads them
+    /// again from that file. Falls back to `load` when the file cannot be written or mapped.
+    pub fn load_in(p4k: &P4k, dir: &Path) -> Result<ItemMaterials> {
+        let Some(ent) = p4k.get(DCB_PATH) else { return Ok(Self::from_pairs(vec![])) };
+        let file = dir.join(format!("{}-{:x}-{:x}.{}", SPILL_STEM, ent.offset, ent.size, SPILL_EXTENSION));
+        let mapped = Self::map_spill(&file, ent.size).or_else(|| {
+            let data = p4k.read(ent).ok()?;
+            let part = file.with_extension(format!("{}{}", std::process::id(), SPILL_PART_EXTENSION));
+            std::fs::create_dir_all(dir).ok()?;
+            std::fs::write(&part, &data).ok()?;
+            std::fs::rename(&part, &file).ok()?;
+            Self::map_spill(&file, ent.size)
+        });
+        let Some(map) = mapped else { return Self::load(p4k) };
+        Self::from_dcb(Dcb::open_shared(Arc::new(map))?)
+    }
+
+    fn map_spill(file: &Path, size: u64) -> Option<memmap2::Mmap> {
+        let f = std::fs::File::open(file).ok()?;
+        if f.metadata().ok()?.len() != size {
+            return None;
+        }
+        // SAFETY: the file is only ever replaced by renaming a complete one over it, never written in place.
+        unsafe { memmap2::Mmap::map(&f) }.ok()
+    }
+
+    fn from_dcb(d: Dcb) -> Result<ItemMaterials> {
         let by_geo = build_index(d.geometry_pairs()?.into_iter().map(|(_, _, g, m)| (g, m)));
         Ok(ItemMaterials { dcb: Some(d), by_geo, class_geo: Mutex::new(HashMap::new()), guid_idx: OnceLock::new(), pal_files: OnceLock::new(), shared: Default::default() })
     }

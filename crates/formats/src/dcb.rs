@@ -12,7 +12,8 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::sync::{Mutex, OnceLock};
+use std::ops::Deref;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::json;
 
@@ -301,8 +302,25 @@ pub enum WalkKind {
     Classes,
 }
 
+/// The bytes of a DataCore file: owned, or shared with a holder that keeps them elsewhere (a mapped file, whose pages the
+/// system can take back and read again).
+enum Backing {
+    Owned(Vec<u8>),
+    Shared(Arc<dyn AsRef<[u8]> + Send + Sync>),
+}
+
+impl Deref for Backing {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            Backing::Owned(v) => v,
+            Backing::Shared(a) => (**a).as_ref(),
+        }
+    }
+}
+
 pub struct Dcb {
-    m: Vec<u8>,
+    m: Backing,
     pub version: u32,
     pub n_struct: usize,
     pub n_prop: usize,
@@ -340,6 +358,15 @@ pub struct Dcb {
 impl Dcb {
     /// Parse the header and the definition tables of a version 8 DataCore file.
     pub fn open(buf: Vec<u8>) -> Result<Dcb> {
+        Self::open_backing(Backing::Owned(buf))
+    }
+
+    /// Like `open`, over bytes that stay with their holder (for example a mapped file): the reader keeps none of its own.
+    pub fn open_shared(buf: Arc<dyn AsRef<[u8]> + Send + Sync>) -> Result<Dcb> {
+        Self::open_backing(Backing::Shared(buf))
+    }
+
+    fn open_backing(buf: Backing) -> Result<Dcb> {
         let h: Vec<u32> = (0..30).map(|i| u32_at(&buf, 4 * i)).collect::<Result<_>>()?;
         if h[1] != 8 {
             return Err(Error::msg(format!("ValueError: only version 8 is implemented, file has {}", h[1])));
