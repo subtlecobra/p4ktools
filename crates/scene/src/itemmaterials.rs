@@ -28,6 +28,18 @@ const SPILL_EXTENSION: &str = "dcb";
 const SPILL_PART_EXTENSION: &str = ".part";
 const PAL_ROOT: &str = "libs/foundry/records/tintpalettes/";
 
+/// Removes the DataCore files an earlier version of the game left in `dir` (hundreds of MB each). A process that still maps one
+/// keeps its pages: removing the name does not touch them.
+fn remove_old_spills(dir: &Path, keep: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for path in entries.flatten().map(|e| e.path()).filter(|p| p != keep) {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        if name.starts_with(&format!("{SPILL_STEM}-")) && name.ends_with(&format!(".{SPILL_EXTENSION}")) {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
 /// Lowercase, forward slashes, no leading '/' and no leading 'data/'.
 pub fn key(path: &str) -> String {
     let p = path.replace('\\', "/");
@@ -91,6 +103,7 @@ impl ItemMaterials {
             std::fs::create_dir_all(dir).ok()?;
             std::fs::write(&part, &data).ok()?;
             std::fs::rename(&part, &file).ok()?;
+            remove_old_spills(dir, &file);
             Self::map_spill(&file, ent.size)
         });
         let Some(map) = mapped else { return Self::load(p4k) };
@@ -99,7 +112,7 @@ impl ItemMaterials {
 
     /// The file of `dir` that `load_in` keeps the DataCore file of `ent` in.
     pub fn spill_path(ent: &p4k::Entry, dir: &Path) -> PathBuf {
-        dir.join(format!("{}-{:x}-{:x}.{}", SPILL_STEM, ent.offset, ent.size, SPILL_EXTENSION))
+        dir.join(format!("{}-{:x}-{:x}-{:x}.{}", SPILL_STEM, ent.offset, ent.size, ent.comp_size, SPILL_EXTENSION))
     }
 
     /// The file `load_in` would map for this archive, when the archive has a DataCore file.
@@ -331,6 +344,18 @@ impl ItemMaterialSource for ItemMaterials {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_datacore_file_takes_the_place_of_the_old_ones_only() {
+        let dir = std::env::temp_dir().join(format!("itemmaterials-spill-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let names = ["datacore-1-2-3.dcb", "datacore-4-5-6.dcb", "datacore-notes.txt", "other-1-2-3.dcb"];
+        names.iter().for_each(|n| std::fs::write(dir.join(n), b"x").unwrap());
+        remove_old_spills(&dir, &dir.join(names[1]));
+        let left: Vec<bool> = names.iter().map(|n| dir.join(n).exists()).collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(left, [false, true, true, true]);
+    }
 
     #[test]
     fn candidates_commonest_first() {
