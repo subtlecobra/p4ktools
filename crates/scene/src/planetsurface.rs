@@ -68,6 +68,34 @@ pub fn lut_colour_rgba(splat: &[u8], lut: &[[u8; 4]]) -> Vec<u8> {
     out
 }
 
+/// The bits of a `groundTexIDLUT` value that name the ground layer (the rest are flags). CONFIRMED by the planet terrain shader's use of `value & 31`.
+pub const GROUND_LAYER_MASK: u8 = 31;
+
+/// `groundTexIDLUT`: 128 x 128 values, row-major, each naming a ground layer in its low five bits (`GROUND_LAYER_MASK`). The table is indexed by the
+/// climate map's two channels (`row = G >> 1`, `col = R >> 1`, the order the colour tables use; INFERRED). None when the definition has no such table.
+pub fn ground_ids(def: &Value) -> Option<Vec<u8>> {
+    let a = def["data"]["groundTexIDLUT"].as_array()?;
+    let flat: Vec<u8> = if a.iter().all(|v| v.is_array()) {
+        a.iter().filter_map(Value::as_array).flatten().map(|v| v.as_u64().unwrap_or(0).min(255) as u8).collect()
+    } else {
+        a.iter().map(|v| v.as_u64().unwrap_or(0).min(255) as u8).collect()
+    };
+    (flat.len() == LUT_SIDE * LUT_SIDE).then_some(flat)
+}
+
+/// The texture names of the ground layers (`General.textureLayers.groundLayers[].textureName`), in layer order; layer 0 is the bedrock's.
+pub fn ground_layer_textures(def: &Value) -> Vec<String> {
+    def["data"]["General"]["textureLayers"]["groundLayers"]
+        .as_array()
+        .map(|a| a.iter().map(|l| l["textureName"].as_str().unwrap_or("").to_owned()).collect())
+        .unwrap_or_default()
+}
+
+/// `fBedrockSlopeCutoff`: where `1 - normal.up` passes it the ground turns to bedrock (the engine's reading, taken from the planet terrain shader).
+pub fn bedrock_slope_cutoff(def: &Value) -> Option<f64> {
+    def["data"]["General"]["tSphere"]["fBedrockSlopeCutoff"].as_f64()
+}
+
 /// The ecosystem class of each texel (high nibble of the splat B channel).
 pub fn classes(splat: &[u8]) -> Vec<u8> {
     splat.chunks_exact(4).map(|t| t[2] >> 4).collect()
@@ -247,6 +275,23 @@ pub fn ecosystem_legend(def: &Value, classes: &[u8], ecos: &HashMap<String, Eco>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ground_ids_read_flat_or_in_rows() {
+        let n = LUT_SIDE * LUT_SIDE;
+        let flat = json!({"data": {"groundTexIDLUT": vec![66; n]}});
+        assert_eq!(ground_ids(&flat).map(|v| v.len()), Some(n));
+        let rows = json!({"data": {"groundTexIDLUT": vec![vec![97; LUT_SIDE]; LUT_SIDE]}});
+        assert_eq!(ground_ids(&rows).map(|v| v[0] & GROUND_LAYER_MASK), Some(1));
+        assert!(ground_ids(&json!({"data": {"groundTexIDLUT": [1, 2]}})).is_none());
+    }
+
+    #[test]
+    fn ground_layers_and_cutoff_come_from_general() {
+        let d = json!({"data": {"General": {"tSphere": {"fBedrockSlopeCutoff": 0.3}, "textureLayers": {"groundLayers": [{"textureName": "a.dds"}, {"textureName": "b.dds"}]}}}});
+        assert_eq!(ground_layer_textures(&d), vec!["a.dds", "b.dds"]);
+        assert_eq!(bedrock_slope_cutoff(&d), Some(0.3));
+    }
+
     use super::*;
 
     fn def() -> Value {
