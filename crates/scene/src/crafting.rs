@@ -283,6 +283,11 @@ pub fn records_by_struct(items: &ItemMaterials) -> HashMap<String, Vec<usize>> {
     m
 }
 
+/// Levels of a referencing record `pool_sources` decodes.  EMPIRICAL (Data.p4k of 2026-12-19, the 62 records that reference a pool): every
+/// `blueprintPool` sits at depth 4 or less.  Keep this low: the weak pointers of `ContractGenerator.FTL_CareerBoard` lead back into the record, so
+/// it unfolds to 3,888 structs at depth 12 and 100,377 at depth 20; at 40 (the earlier value) the decode passed 50 GB and the kernel killed the server.
+const SOURCE_DEPTH: usize = 12;
+
 /// Reads the crafting records out of the DataCore with `guid_record` to resolve references.
 pub struct Reader<'a> {
     pub items: &'a ItemMaterials,
@@ -515,7 +520,7 @@ impl<'a> Reader<'a> {
             };
             for &ri in rec_ids {
                 let Ok(rec) = d.record(ri) else { continue };
-                let data = match d.record_data(&rec, 40) {
+                let data = match d.record_data(&rec, SOURCE_DEPTH) {
                     Ok(x) => x,
                     Err(e) => {
                         eprintln!("DBG pool_sources {}: {:?}", rec.name, e);
@@ -922,3 +927,28 @@ impl<'a> Crafting<'a> {
 
 #[allow(dead_code)]
 fn _unused(_: BTreeMap<u8, u8>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Real archive: the sources of the reward pools are found without unfolding the cyclic records (see `SOURCE_DEPTH`; before the limit
+    /// this test would use up the memory instead of failing).  Skips without the archive.
+    #[test]
+    fn real_archive_pool_sources_stay_small() {
+        let Ok(path) = std::env::var("P4K_PATH") else { return };
+        let Ok(p4k) = p4k::P4k::open(std::path::Path::new(&path)) else { return };
+        let Ok(items) = ItemMaterials::load(&p4k) else { return };
+        let Some(d) = items.datacore() else { return };
+        let stats = ItemStats::new(&items, &p4k);
+        let nav = DcbNav::new(d);
+        let back = crate::dcbnav::scan_references(&nav);
+        let rd = Reader::new(&items, &stats);
+        let srcs: Vec<(usize, Vec<usize>)> =
+            rd.records("BlueprintPoolRecord").iter().map(|&i| (i, back.get(&i).map(|v| v.iter().map(|&x| x as usize).collect()).unwrap_or_default())).collect();
+        let referenced = srcs.iter().filter(|x| !x.1.is_empty()).count();
+        let out = rd.pool_sources(&srcs);
+        let found = out.values().filter(|v| !arr(v).is_empty()).count();
+        assert!(referenced > 0 && found * 10 >= referenced * 9, "{found} of {referenced} referenced pools have a source");
+    }
+}
