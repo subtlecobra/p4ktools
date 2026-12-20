@@ -552,6 +552,20 @@ pub struct MatRegistry<'a> {
     surfaces: Option<HashMap<String, Surface>>,
 }
 
+/// The picture a sub-material is coloured by.  Organic (planet rock / cave shells / asteroids, 2,506 sub-materials): TexSlot1 is the BlendMap (a `_blend` data map: red / green /
+/// dark weights that bias the layers' heights, CONFIRMED in OrganicZPassPS: `BlendMap` t9 read as `.xyz` height bias), never a colour: drawn as one it comes out red / green.
+/// TexSlot11 is the macro overlay diffuse.  Hair is coloured by its own parameters.
+fn colour_texture(s: &Sub, hair: bool) -> Option<&str> {
+    if hair {
+        None
+    } else if s.shader == "Organic" {
+        s.texture("TexSlot11")
+    } else {
+        s.diffuse_tex.as_deref()
+    }
+}
+
+
 type Sub = SubMaterial;
 
 impl<'a> MatRegistry<'a> {
@@ -808,13 +822,7 @@ impl<'a> MatRegistry<'a> {
     fn describe(&mut self, s: &Sub) -> Value {
         let hair = hairpbr_params(s);
         self.prefetch(s, hair.is_some());
-        let tex = match &s.diffuse_tex {
-            Some(d) if hair.is_none() => self.texture(d, ""),
-            // Organic (planet rock / cave shells, 2,432 sub-materials): no TexSlot1 diffuse; TexSlot11 is the macro diffuse of the cave-shell generation (EMPIRICAL: rock01.mtl
-            // wall / floor / ceiling).  How the game mixes it with the three MatLayers is not confirmed, see docs/cave_rendering.md.
-            None if hair.is_none() && s.shader == "Organic" => s.texture("TexSlot11").map_or(-1, |d| self.texture(d, "")),
-            _ => -1,
-        };
+        let tex = colour_texture(s, hair.is_some()).map_or(-1, |d| self.texture(d, ""));
         let sh = s.shader.as_str();
         let mut mat = Map::new();
         mat.insert("name".into(), json!(s.name));
@@ -2180,6 +2188,21 @@ mod tests {
         l.shader = "LayerBlend_V2".into();
         l.gen_mask = "%IRIDESCENCE".into();
         assert!(!undrawn_features(&l, &mut |_, _| None).contains(&"lb-iridescence".to_string()));
+    }
+
+    #[test]
+    fn organic_is_coloured_by_the_macro_diffuse_never_the_blend_map() {
+        let mut o = mtl_stub();
+        o.shader = "Organic".into();
+        o.diffuse_tex = Some("rock/made_up_blend.dds".into());
+        o.textures = vec![("TexSlot1".into(), "rock/made_up_blend.dds".into())];
+        assert_eq!(colour_texture(&o, false), None);
+        o.textures.push(("TexSlot11".into(), "rock/made_up_diff.dds".into()));
+        assert_eq!(colour_texture(&o, false), Some("rock/made_up_diff.dds"));
+        let mut h = mtl_stub();
+        h.diffuse_tex = Some("plain_diff.dds".into());
+        assert_eq!(colour_texture(&h, false), Some("plain_diff.dds"));
+        assert_eq!(colour_texture(&h, true), None);
     }
 
     fn mtl_stub() -> SubMaterial {
