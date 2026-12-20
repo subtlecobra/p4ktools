@@ -290,8 +290,8 @@ pub fn local_matrix(q: [f64; 4], p: V3) -> Mat {
     quat_scale_pos_matrix([q[3], q[0], q[1], q[2]], [1.0; 3], p)
 }
 
-/// Python's `math.dist` for three coordinates: the sum of squares is carried in double-double and the square root is corrected, so the
-/// result is the correctly rounded norm like CPython's (a plain `sqrt(sum)` differs in the last bit and flips 4-decimal roundings).
+/// Distance of two points: the sum of squares is carried in double-double and the square root is corrected, so the
+/// result is the correctly rounded norm (a plain `sqrt(sum)` differs in the last bit and flips 4-decimal roundings).
 fn dist(a: V3, b: V3) -> f64 {
     let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
     let (mut hi, mut lo) = (0.0f64, 0.0f64);
@@ -637,10 +637,10 @@ fn turn_reach(nodes: &[Node], idxs: &[usize], parent: &HashMap<usize, usize>, tj
     best
 }
 
-/// Iteration order of a CPython `set` of small ints after adding `keys` one by one (hash(i) == i, open addressing with 9 linear probes,
-/// perturbed re-probing, 4x growth at 3/5 fill; Objects/setobject.c, EMPIRICAL: the joint order of the door models, which follows the
-/// original Python implementation, depends on it).
-pub fn py_set_order(keys: &[usize]) -> Vec<usize> {
+/// Iteration order of a hash set of small integers after adding `keys` one by one (hash(i) == i, open addressing with 9 linear probes,
+/// perturbed re-probing, 4x growth at 3/5 fill). The joint order of the door models is defined by it, so changing it
+/// would reorder the joints of every door.
+pub fn probe_order(keys: &[usize]) -> Vec<usize> {
     fn insert_clean(table: &mut [Option<usize>], key: usize) {
         let mask = table.len() - 1;
         let (mut i, mut perturb) = (key & mask, key);
@@ -770,7 +770,7 @@ pub fn split_door(nodes: &[Node], open_clip: Option<&Clip>, close_clip: Option<&
             i = parent.get(&x).copied();
         }
     }
-    let mut jn: Vec<usize> = py_set_order(&need);
+    let mut jn: Vec<usize> = probe_order(&need);
     jn.sort_by_key(|&i| depth(i)); // stable: ties keep the set's iteration order
     let jidx: HashMap<usize, usize> = jn.iter().enumerate().map(|(k, &b)| (b, k)).collect();
     let mut joints: Vec<DJoint> = vec![];
@@ -1803,10 +1803,10 @@ mod tests {
     }
 
     #[test]
-    fn python_set_order() {
-        // expected values printed by CPython 3.14: list(set) after the same adds
-        assert_eq!(py_set_order(&[20, 3, 15, 9, 40, 7, 33, 12, 1, 25, 18, 64, 5, 100, 8]), vec![64, 33, 1, 3, 100, 5, 7, 40, 9, 8, 12, 15, 18, 20, 25]);
-        assert_eq!(py_set_order(&[3, 1, 2]), vec![1, 2, 3]);
+    fn probe_order_is_stable() {
+        // recorded orders: the joint numbers of the door models depend on them
+        assert_eq!(probe_order(&[20, 3, 15, 9, 40, 7, 33, 12, 1, 25, 18, 64, 5, 100, 8]), vec![64, 33, 1, 3, 100, 5, 7, 40, 9, 8, 12, 15, 18, 20, 25]);
+        assert_eq!(probe_order(&[3, 1, 2]), vec![1, 2, 3]);
     }
 
     #[test]

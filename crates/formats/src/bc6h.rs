@@ -160,7 +160,7 @@ pub fn decode_block_half(blk: &[u8], signed: bool, out: &mut [[u16; 3]; 16]) {
     decode_block_half_flag(blk, signed, out);
 }
 
-/// `decode_block_half`; returns true when a signed block has a negative endpoint (used by the Pillow comparison test, see there).
+/// `decode_block_half`; returns true when a signed block has a negative endpoint (used by the comparison test, see there).
 fn decode_block_half_flag(blk: &[u8], signed: bool, out: &mut [[u16; 3]; 16]) -> bool {
     let mut wrapped = false;
     let Some(mode) = block_mode(blk) else {
@@ -452,16 +452,16 @@ mod tests {
         }
     }
 
-    /// Cross-check with an independent decoder (Pillow 12.3 `BcnDecode`, which outputs `floor(clamp(value, 0, 1) * 255)`, EMPIRICAL from
+    /// Cross-check with an independent decoder (one that outputs `floor(clamp(value, 0, 1) * 255)`, EMPIRICAL from
     /// solid blocks): `P4K_BC6H_REF=<dir with blocks.bin (2000 random blocks per mode, mode bits forced), pil_u.bin, pil_s.bin>`.
     /// Skips without the directory.  Compares every texel; values over 1 or under 0 saturate in both, which hides little because about
     /// half of all random 16-bit endpoint values lie in [0, 1).  Unsigned (DXGI 95): all 28,000 blocks of the 14 modes agree to within
     /// one level (in fact exactly).  Signed (DXGI 96): blocks whose endpoints are all >= 0 agree in every mode; blocks with a negative
-    /// endpoint are skipped because Pillow disagrees with the D3D / bcdec arithmetic implemented here for a minority of their texels
-    /// (tiny positive results next to a negative endpoint come out as 255 in Pillow, only in the transformed modes).  Those texels are
+    /// endpoint are skipped because that decoder disagrees with the D3D / bcdec arithmetic implemented here for a minority of their texels
+    /// (tiny positive results next to a negative endpoint come out as 255 there, only in the transformed modes).  Those texels are
     /// UNVERIFIED against a second decoder; the arithmetic is the spec's (sign-extend, transform with wrap, unquantise sign-magnitude).
     #[test]
-    fn matches_pillow_on_random_blocks() {
+    fn matches_the_reference_on_random_blocks() {
         let Ok(dir) = std::env::var("P4K_BC6H_REF") else { return };
         let blocks = std::fs::read(format!("{}/blocks.bin", dir)).unwrap();
         for (signed, name) in [(false, "pil_u.bin"), (true, "pil_s.bin")] {
@@ -488,11 +488,11 @@ mod tests {
                         if w > 0 && w < 255 {
                             informative[mode] += 1;
                         }
-                        // Pillow's float -> 8 bit step differs from a plain truncation by one level at some boundaries
+                        // the reference's float -> 8 bit step differs from a plain truncation by one level at some boundaries
                         if (got as i32 - w as i32).abs() > 1 {
                             bad[mode] += 1;
                             if bad[mode] < 3 {
-                                eprintln!("mode {} blk {} texel {} c {}: ours {} (half {:04x}) pillow {}", mode + 1, bi, t, c, got, h[t][c], w);
+                                eprintln!("mode {} blk {} texel {} c {}: ours {} (half {:04x}) reference {}", mode + 1, bi, t, c, got, h[t][c], w);
                             }
                         }
                     }

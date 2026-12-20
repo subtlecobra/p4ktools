@@ -7,7 +7,7 @@ use crate::cryxml::{self, Element};
 use crate::error::*;
 
 /// An attribute string as a float (surrounding whitespace allowed); None when it does not parse.
-pub fn py_float(s: &str) -> Option<f64> {
+pub fn float_text(s: &str) -> Option<f64> {
     let t = s.trim();
     match t.to_ascii_lowercase().as_str() {
         "inf" | "+inf" | "infinity" | "+infinity" => return Some(f64::INFINITY),
@@ -23,7 +23,7 @@ pub fn py_float(s: &str) -> Option<f64> {
 
 fn floats<const N: usize>(s: Option<&str>, default: [f64; N]) -> [f64; N] {
     let Some(s) = s else { return default };
-    let v: Option<Vec<f64>> = s.split(',').map(py_float).collect();
+    let v: Option<Vec<f64>> = s.split(',').map(float_text).collect();
     match v {
         Some(v) if v.len() == N => {
             let mut out = [0.0; N];
@@ -35,7 +35,7 @@ fn floats<const N: usize>(s: Option<&str>, default: [f64; N]) -> [f64; N] {
 }
 
 fn float(s: Option<&str>, default: f64) -> f64 {
-    s.and_then(py_float).unwrap_or(default)
+    s.and_then(float_text).unwrap_or(default)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -146,7 +146,7 @@ impl SubMaterial {
 fn strict_float(m: &Element, key: &str, default: f64) -> Result<f64> {
     match m.get(key) {
         None | Some("") => Ok(default),
-        Some(s) => py_float(s).ok_or_else(|| Error::msg(format!("ValueError: could not convert string to float: '{}'", s))),
+        Some(s) => float_text(s).ok_or_else(|| Error::msg(format!("ValueError: could not convert string to float: '{}'", s))),
     }
 }
 
@@ -223,7 +223,7 @@ pub fn parse_mtl(data: &[u8]) -> Result<Vec<SubMaterial>> {
             shininess: strict_float(m, "Shininess", 0.0)?,
             alpha_test: strict_float(m, "AlphaTest", 0.0)?,
             glow: float(m.get("Glow"), 0.0),
-            glow_amount: m.get("GlowAmount").and_then(py_float),
+            glow_amount: m.get("GlowAmount").and_then(float_text),
             diffuse_tex,
         });
     }

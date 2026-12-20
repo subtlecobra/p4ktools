@@ -274,7 +274,7 @@ impl Atl {
             .collect()
     }
 
-    /// JSON of the index (the parity tests compare it; `common` is sorted).
+    /// JSON of the index (`common` is sorted).
     pub fn to_json(&self) -> Value {
         let trig: serde_json::Map<String, Value> = self
             .triggers

@@ -7,7 +7,7 @@ pub mod builder;
 pub mod carry;
 pub mod carryplace;
 pub mod character;
-pub mod pycompact;
+pub mod compactjson;
 pub mod contracts;
 pub mod codec;
 pub mod crafting;

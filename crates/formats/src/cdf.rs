@@ -13,12 +13,12 @@
 use serde_json::{json, Value};
 
 use crate::error::*;
-use crate::mtl::py_float;
+use crate::mtl::float_text;
 use crate::xmlq::{self, attr};
 
 /// n comma separated floats, else the default.
 pub fn floats(s: Option<&str>, n: usize) -> Option<Vec<f64>> {
-    let v: Option<Vec<f64>> = s?.split(',').map(py_float).collect();
+    let v: Option<Vec<f64>> = s?.split(',').map(float_text).collect();
     v.filter(|v| v.len() == n)
 }
 

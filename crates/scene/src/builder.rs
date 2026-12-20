@@ -160,7 +160,7 @@ fn proxy_match(s: &str) -> bool {
     false
 }
 
-/// Python `str.splitlines()` (line breaks: \n \r \r\n \v \f \x1c-\x1e \x85    ).
+/// Splits a text at every Unicode line break (\n \r \r\n \v \f \x1c-\x1e \x85    ).
 fn splitlines(s: &str) -> Vec<&str> {
     let mut out = vec![];
     let mut start = 0;
@@ -819,7 +819,7 @@ mod tests {
     }
 
     #[test]
-    fn splitlines_matches_python() {
+    fn splitlines_breaks() {
         assert_eq!(splitlines("a\r\nb\rc\n"), vec!["a", "b", "c"]);
         assert_eq!(splitlines(""), Vec::<&str>::new());
         assert_eq!(splitlines("a\n\nb"), vec!["a", "", "b"]);

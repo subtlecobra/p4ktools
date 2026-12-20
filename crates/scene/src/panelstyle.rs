@@ -20,7 +20,7 @@ use crate::textures::DdsTexture;
 
 const KIT: &str = "data/ui/textures/modularkitstyles/";
 
-/// RGB to HSV, all in 0..1 (the same formula as Python's `colorsys.rgb_to_hsv`).
+/// RGB to HSV, all in 0..1.
 pub fn rgb_to_hsv(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
     let maxc = r.max(g).max(b);
     let minc = r.min(g).min(b);
@@ -43,7 +43,7 @@ pub fn rgb_to_hsv(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
     ((h / 6.0).rem_euclid(1.0), s, v)
 }
 
-/// HSV to RGB, all in 0..1 (the same formula as Python's `colorsys.hsv_to_rgb`).
+/// HSV to RGB, all in 0..1.
 pub fn hsv_to_rgb(h: f64, s: f64, v: f64) -> (f64, f64, f64) {
     if s == 0.0 {
         return (v, v, v);

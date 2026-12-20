@@ -118,7 +118,7 @@ pub fn difficulty_score(diff: &Value, weights: &Value) -> Option<f64> {
         wsum += w;
     }
     if wsum != 0.0 {
-        Some(pyround(tot / wsum, 2))
+        Some(round_dp(tot / wsum, 2))
     } else {
         None
     }
@@ -241,7 +241,7 @@ pub fn ship_groups(src: &dyn SpawnSource, p: &Value, layer: &str) -> Vec<Value> 
     if struct_of(&v) != "MissionPropertyValue_ShipSpawnDescriptions" {
         return vec![];
     }
-    let var = pystr(g(p, "missionVariableName"));
+    let var = label_text(g(p, "missionVariableName"));
     let mut out = vec![];
     for gd in src.dicts(g(&v, "spawnDescriptions")) {
         if struct_of(&gd) != "SpawnDescription_ShipGroup" {
@@ -766,7 +766,7 @@ impl<'a> Reader<'a> {
                                 uniq.push(x);
                             }
                         }
-                        set_token(tokens, &tok, uniq.iter().map(|x| pystr(x)).collect::<Vec<_>>().join(" / "));
+                        set_token(tokens, &tok, uniq.iter().map(|x| label_text(x)).collect::<Vec<_>>().join(" / "));
                         if tok == "ScripAmount" {
                             row["scrip"] = vals[0].clone();
                         }
@@ -909,7 +909,7 @@ impl<'a> Reader<'a> {
 
     fn contract(&self, c: &Value, h: &Value, rec: &p4k_formats::dcb::Record, key: &str) -> Value {
         let tpl = self.template(g(c, "template"));
-        let cid = if truthy(g(c, "id")) { g(c, "id").clone() } else { json!(format!("{}/{}", rec.name, pystr(g(c, "debugName")))) };
+        let cid = if truthy(g(c, "id")) { g(c, "id").clone() } else { json!(format!("{}/{}", rec.name, label_text(g(c, "debugName")))) };
         let mut row = Self::new_row(cid, "generator", &rec.name);
         row["generator"] = json!(rec.name.split_once('.').map_or(rec.name.as_str(), |x| x.1));
         row["handler"] = g(h, "debugName").clone();
@@ -984,7 +984,7 @@ impl<'a> Reader<'a> {
         let mut merged: Vec<((String, String), Value, &str)> = vec![];
         for (name, layer) in [("template", &tpl["props"]), ("handler", g(hp, "propertyOverrides")), ("contract", g(cp, "propertyOverrides"))] {
             for p in self.dicts(layer) {
-                let k = (pystr(g(&p, "missionVariableName")), pystr(g(&p, "extendedTextToken")));
+                let k = (label_text(g(&p, "missionVariableName")), label_text(g(&p, "extendedTextToken")));
                 match merged.iter_mut().find(|(n, _, _)| *n == k) {
                     Some(slot) => {
                         slot.1 = p.into_owned();
@@ -1067,7 +1067,7 @@ impl<'a> Reader<'a> {
         row["cooldown"] = if truthy(g(&b, "hasPersonalCooldown")) { g(&b, "personalCooldownTime").clone() } else { Value::Null };
         row["buy_in"] = if truthy(g(&b, "missionBuyInAmount")) { g(&b, "missionBuyInAmount").clone() } else { json!(0) };
         let dl = g(g(&b, "missionDeadline"), "missionCompletionTime");
-        row["time"] = if truthy(dl) && truthy(g(g(&b, "missionDeadline"), "missionAutoEnd")) { json!(pyround(f(dl) / 60.0, 1)) } else { Value::Null };
+        row["time"] = if truthy(dl) && truthy(g(g(&b, "missionDeadline"), "missionAutoEnd")) { json!(round_dp(f(dl) / 60.0, 1)) } else { Value::Null };
         if let Some(gr) = self.rdata(g(&b, "missionGiverRecord"), 1) {
             let sh = self.short(g(&b, "missionGiverRecord")).unwrap_or_default();
             row["giver"] = json!({"id": sh, "label": self.text(g(&gr, "displayName")).unwrap_or_else(|| pretty(&sh))});
@@ -1121,7 +1121,7 @@ impl<'a> Reader<'a> {
         if truthy(g(&b, "availableDateSchedule")) {
             let sch = self.dicts(g(&b, "availableDateSchedule"));
             if let Some(sc) = sch.first() {
-                let dt = |se: &str, k: &str| pystr(g(g(g(sc, se), "date"), k));
+                let dt = |se: &str, k: &str| label_text(g(g(g(sc, se), "date"), k));
                 row["event"] = json!(format!(
                     "{} {} - {} {}{}",
                     dt("start", "day"),
@@ -1195,13 +1195,13 @@ pub fn link_rows(rows: &mut [Value]) {
     let mut by_tag: HashMap<String, Vec<String>> = HashMap::new();
     let mut by_id: HashMap<String, usize> = HashMap::new();
     for (i, r) in rows.iter().enumerate() {
-        by_id.insert(pystr(&r["id"]), i);
+        by_id.insert(label_text(&r["id"]), i);
         for t in arr(&r["rewards"]["tags"]) {
-            by_tag.entry(s(t).to_string()).or_default().push(pystr(&r["id"]));
+            by_tag.entry(s(t).to_string()).or_default().push(label_text(&r["id"]));
         }
     }
     for r in rows.iter_mut() {
-        let id = pystr(&r["id"]);
+        let id = label_text(&r["id"]);
         let mut prov: Vec<String> = vec![];
         for tr in arr(&r["tag_req"]) {
             for t in arr(&tr["tags"]) {
@@ -1229,9 +1229,9 @@ pub fn link_rows(rows: &mut [Value]) {
     }
     let mut unlocks: Vec<Vec<String>> = vec![vec![]; rows.len()];
     for r in rows.iter() {
-        let id = pystr(&r["id"]);
+        let id = label_text(&r["id"]);
         for x in arr(&r["requires"]).iter().chain(arr(&r["after"]).iter()) {
-            if let Some(&j) = by_id.get(&pystr(x)) {
+            if let Some(&j) = by_id.get(&label_text(x)) {
                 unlocks[j].push(id.clone());
             }
         }
@@ -1374,7 +1374,7 @@ pub fn ship_index(rows: &[Value], queries: &BTreeMap<String, Value>) -> BTreeMap
             }
         }
         for (cls, ex) in exact {
-            out.entry(cls).or_default().push((pystr(&r["id"]), ex));
+            out.entry(cls).or_default().push((label_text(&r["id"]), ex));
         }
     }
     out
@@ -1419,7 +1419,7 @@ pub fn spawn_chances(rows: &[Value], queries: &BTreeMap<String, Value>, wanted: 
             }
         }
         if miss < 1.0 {
-            out.insert(pystr(&r["id"]), 1.0 - miss);
+            out.insert(label_text(&r["id"]), 1.0 - miss);
         }
     }
     out
@@ -1457,7 +1457,7 @@ pub fn blueprint_links(row: &Value) -> Vec<(String, &'static str)> {
 pub fn summary_row(r: &Value) -> Value {
     let rw = &r["rewards"];
     let uec = &rw["uec"];
-    let mut haul: Vec<String> = arr(&r["haul"]).iter().map(|h| pystr(&h["name"])).collect();
+    let mut haul: Vec<String> = arr(&r["haul"]).iter().map(|h| label_text(&h["name"])).collect();
     haul.sort();
     haul.dedup();
     haul.truncate(6);
@@ -1502,7 +1502,7 @@ impl Contracts {
     pub fn new(data: Value) -> Self {
         let (mut by_id, mut by_bp, mut by_res): (HashMap<String, usize>, HashMap<String, Vec<(String, &'static str)>>, HashMap<String, Vec<String>>) = Default::default();
         for (i, r) in arr(&data["rows"]).iter().enumerate() {
-            let id = pystr(&r["id"]);
+            let id = label_text(&r["id"]);
             by_id.insert(id.clone(), i);
             for (b, how) in blueprint_links(r) {
                 by_bp.entry(b).or_default().push((id.clone(), how));

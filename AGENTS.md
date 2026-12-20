@@ -8,7 +8,7 @@ other projects can depend on it by path. See `README.md` for the overview and `T
 - `crates/p4k`: archive reader (zip64, stored/deflate/zstd, AES-CBC entries, lookups). Contains the `unsafe` code (mmap, crypto).
 - `crates/formats` (`p4k-formats`): byte-in, struct-out format parsers. **Never touches the archive.**
 - `crates/scene` (`p4k-scene`): builds scenes and catalogues from the archive using the other two.
-- `tools/gen_spirv_table.py`: regenerates `crates/formats/src/spirv/table.rs` (generated, committed; don't hand-edit).
+- `cargo run -p p4k-formats --example gen_spirv_table`: regenerates `crates/formats/src/spirv/table.rs` (generated, committed; don't hand-edit).
 
 Dependency direction is one way: `scene -> formats / p4k`. Don't add `formats -> p4k` or any reverse edge.
 

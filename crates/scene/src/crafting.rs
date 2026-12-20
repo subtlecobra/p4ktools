@@ -544,7 +544,7 @@ impl<'a> Reader<'a> {
             let mut seen = HashSet::new();
             let mut uniq = vec![];
             for sv in v {
-                let mut key: Vec<(String, String)> = sv.as_object().unwrap().iter().map(|(a, b)| (a.clone(), pystr(b))).collect();
+                let mut key: Vec<(String, String)> = sv.as_object().unwrap().iter().map(|(a, b)| (a.clone(), label_text(b))).collect();
                 key.sort();
                 if seen.insert(key) {
                     uniq.push(sv);

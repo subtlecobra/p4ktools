@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 
 use crate::cryxml::{self, Element};
 use crate::error::*;
-use crate::mtl::py_float;
+use crate::mtl::float_text;
 use crate::plainxml;
 
 pub const GEOM_EXT: [&str; 2] = [".cgf", ".cga"];
@@ -134,7 +134,7 @@ impl<'a> SocZip<'a> {
 
 /// Exactly N comma separated floats, else None.
 fn floats<const N: usize>(s: Option<&str>) -> Option<[f64; N]> {
-    let v: Option<Vec<f64>> = s?.split(',').map(py_float).collect();
+    let v: Option<Vec<f64>> = s?.split(',').map(float_text).collect();
     let v = v?;
     if v.len() != N {
         return None;
@@ -150,7 +150,7 @@ fn floats_or<const N: usize>(s: Option<&str>, default: [f64; N]) -> [f64; N] {
 
 /// Float of an attribute, None when absent or malformed.
 fn fl(el: &Element, name: &str) -> Option<f64> {
-    el.get(name).and_then(py_float)
+    el.get(name).and_then(float_text)
 }
 
 fn fl_or(el: &Element, name: &str, default: f64) -> f64 {
@@ -378,7 +378,7 @@ pub fn volume_info(root: &Element) -> Option<Value> {
             }
             if cls != "AreaBox" && seg.get("Type") == Some("Shape") {
                 let pts = points(seg.find("Points"), "Pos", None);
-                let height = get_t(seg, "Height").and_then(py_float).unwrap_or(0.0);
+                let height = get_t(seg, "Height").and_then(float_text).unwrap_or(0.0);
                 return if pts.len() >= 3 {
                     Some(json!({"kind": if cls == "AreaShape" { "areashape" } else { "navarea" }, "pts": pts, "height": height, "local": local}))
                 } else {
@@ -502,7 +502,7 @@ pub fn ladder_info(root: &Element) -> Option<Value> {
         }
         _ => Value::Null,
     };
-    let f = |k: &str| get_t(el, k).and_then(py_float);
+    let f = |k: &str| get_t(el, k).and_then(float_text);
     Some(json!({"height": f("height"), "approach_top": f("approachAngleAtTop"), "box": bx}))
 }
 
@@ -842,6 +842,29 @@ pub fn read_render_nodes(chunk: &[u8]) -> (Vec<Entity>, Vec<String>) {
         notes.push(format!("render node chunk truncated: {}", e));
     }
     (ents, notes)
+}
+
+/// How many nodes of each `(type, header version)` a chunk 0x10 (version 1) holds, for surveys: every type is counted, drawn or not.  The last
+/// value is the type that stopped the walk (no size known for it), if any.
+pub fn render_node_types(chunk: &[u8]) -> Result<(std::collections::BTreeMap<(u32, u32), usize>, Option<u32>)> {
+    let mut pos = 4 + u32_at(chunk, 0)? as usize * 0x15C;
+    pos += 4 + 256 * u32_at(chunk, pos)? as usize;
+    let packed = u32_at(chunk, pos)? as usize;
+    pos += 4 + 256 * ((packed & 0xFFFF) + (packed >> 16));
+    let version = u32_at(chunk, pos)?;
+    let size = u32_at(chunk, pos + 28)? as usize;
+    pos += 0x20;
+    let end = (pos + size).min(chunk.len());
+    let mut out = std::collections::BTreeMap::new();
+    while pos < end {
+        let t = u32_at(chunk, pos)?;
+        *out.entry((t, version)).or_default() += 1;
+        match node_size(chunk, pos, t, version)? {
+            Some(n) => pos += n,
+            None => return Ok((out, Some(t))),
+        }
+    }
+    Ok((out, None))
 }
 
 // ------------------------------------------------------------------------------------------------------------------- containers

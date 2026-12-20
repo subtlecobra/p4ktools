@@ -266,7 +266,7 @@ pub fn decode(fmt: &str, data: &[u8], w: usize, h: usize) -> Result<Vec<u8>> {
                 let ys = if bc5 { bc4s_values(&blk[8..]) } else { xs };
                 for i in 0..16 {
                     let (x, y) = (xs[i], ys[i]);
-                    let q = |v: f64| py_round((v * 0.5 + 0.5) * 255.0) as u8;
+                    let q = |v: f64| round_dp((v * 0.5 + 0.5) * 255.0) as u8;
                     px[i] = if bc5 {
                         let z = f64::max(0.0, 1.0 - x * x - y * y).powf(0.5);
                         [q(x), q(y), q(z), 255]

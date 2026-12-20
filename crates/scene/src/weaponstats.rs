@@ -121,7 +121,7 @@ pub fn classify_damage(dmg: &[(String, f64)]) -> Value {
     types.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(idx(a.0).cmp(&idx(b.0))));
     let mut values = Map::new();
     for (t, v) in &types {
-        values.insert((*t).into(), json!(pyround(*v, 3)));
+        values.insert((*t).into(), json!(round_dp(*v, 3)));
     }
     json!({"types": types.iter().map(|(t, _)| *t).collect::<Vec<_>>(), "dominant": types.first().map_or("unknown", |t| t.0), "values": values})
 }
@@ -238,7 +238,7 @@ impl<'a> WeaponStats<'a> {
         for (path, label, kind) in MOD_LABELS {
             if let Some(v) = lookup(&flat, path) {
                 if !is_neutral(path, v) {
-                    out.push(json!({"path": path, "label": label, "value": pyround(v, 4), "kind": kind}));
+                    out.push(json!({"path": path, "label": label, "value": round_dp(v, 4), "kind": kind}));
                 }
             }
         }
@@ -393,8 +393,8 @@ impl<'a> WeaponStats<'a> {
                     let nm = if truthy(g(&act, "name")) { g(&act, "name").clone() } else { json!(kind) };
                     stages.push(json!({"name": nm, "kind": kind, "rate_scaled": row[1].is_some()}));
                 }
-                let r4 = |x: Option<f64>| x.map(|x| pyround(x, 4));
-                curve.push([Some(pyround(h, 4)), r4(row[0]), r4(row[1]), r4(row[2]), r4(row[3]), Some((stages.len() - 1) as f64)]);
+                let r4 = |x: Option<f64>| x.map(|x| round_dp(x, 4));
+                curve.push([Some(round_dp(h, 4)), r4(row[0]), r4(row[1]), r4(row[2]), r4(row[3]), Some((stages.len() - 1) as f64)]);
             }
         }
         let mut dps_set: Vec<u64> = curve.iter().map(|r| r[3].unwrap_or(f64::NAN).to_bits()).collect();
@@ -415,13 +415,13 @@ impl<'a> WeaponStats<'a> {
                 }
             }
             if !t_switch_set && a[5] != b[5] {
-                t_switch = t.map(|x| pyround(x, 3));
+                t_switch = t.map(|x| round_dp(x, 3));
                 t_switch_set = t_switch.is_some();
             }
         }
         let mut stats_o = Map::new();
         for (k, v) in &hs {
-            stats_o.insert(k.clone(), json!(pyround(*v, 4)));
+            stats_o.insert(k.clone(), json!(round_dp(*v, 4)));
         }
         let curve_j: Vec<Value> = curve.iter().map(|r| Value::Array(r.iter().enumerate().map(|(i, x)| if i == 5 { json!(x.unwrap() as i64) } else { jopt(*x) }).collect())).collect();
         Some(json!({
@@ -429,7 +429,7 @@ impl<'a> WeaponStats<'a> {
             "ship": ship, "min_temperature": jopt(num(g(sh, "minTemperature"))), "fix_time": jopt(num(g(sh, "overheatFixTime"))),
             "temp_after_fix": jopt(num(g(sh, "temperatureAfterOverheatFix"))), "thresholds": cuts[1..cuts.len() - 1].to_vec(),
             "stats": stats_o, "stages": stages, "curve": curve_j,
-            "t_overheat": jopt(t.map(|x| pyround(x, 3))), "t_switch": jopt(t_switch)
+            "t_overheat": jopt(t.map(|x| round_dp(x, 3))), "t_switch": jopt(t_switch)
         }))
     }
 
@@ -477,14 +477,14 @@ impl<'a> WeaponStats<'a> {
         let mut curve = vec![];
         for (x, c) in pts {
             let (a, r) = at(c);
-            curve.push(json!([pyround(x, 4), pyround(a, 4), pyround(r, 3), pyround(a * r / 60.0, 3)]));
+            curve.push(json!([round_dp(x, 4), round_dp(a, 4), round_dp(r, 3), round_dp(a * r / 60.0, 3)]));
         }
         let mut mmod = Map::new();
         for (k, v) in &modv {
-            mmod.insert(k.clone(), json!(pyround(*v, 4)));
+            mmod.insert(k.clone(), json!(round_dp(*v, 4)));
         }
         Some(json!({
-            "kind": "charge", "charge_time": pyround(num(g(outer, "chargeTime")).unwrap_or(0.0) * fc("chargeTimeMultiplier"), 4),
+            "kind": "charge", "charge_time": round_dp(num(g(outer, "chargeTime")).unwrap_or(0.0) * fc("chargeTimeMultiplier"), 4),
             "overcharge_time": jopt(num(g(outer, "overchargeTime"))), "overcharged_time": jopt(num(g(outer, "overchargedTime"))),
             "cooldown": jopt(num(g(outer, "cooldownTime"))), "interpolate": interp, "gated": gated, "auto_charge": truthy(g(outer, "chargeAutomatically")),
             "fire_on_full": truthy(g(outer, "fireAutomaticallyOnFullCharge")), "max_modifier": mmod, "curve": curve
@@ -531,7 +531,7 @@ impl<'a> WeaponStats<'a> {
                         let gated = truthy(&m["gated"]);
                         let cyc = if gated { 0.0 } else { f(&m["charge_time"]) + num(&m["cooldown"]).unwrap_or(0.0) };
                         let last = c.last().unwrap();
-                        let alt = if cyc > 0.0 { json!(pyround(f(&last[1]) / cyc, 3)) } else { last[3].clone() };
+                        let alt = if cyc > 0.0 { json!(round_dp(f(&last[1]) / cyc, 3)) } else { last[3].clone() };
                         let dmax = if f(&c[0][3]) >= f(&alt) { c[0][3].clone() } else { alt };
                         let o = m.as_object_mut().unwrap();
                         o.insert("mode".into(), if truthy(g(fa, "name")) { g(fa, "name").clone() } else { json!("") });
@@ -643,7 +643,7 @@ impl<'a> WeaponStats<'a> {
         if truthy(data) {
             let m = g(g(comp(data, "SEntityPhysicsControllerParams"), "PhysType"), "Mass");
             if num(m).map_or(false, |x| x != 0.0) {
-                out.insert("mass".into(), json!(pyround(f(m), 3)));
+                out.insert("mass".into(), json!(round_dp(f(m), 3)));
             }
         }
         if !truthy(wc) {
@@ -660,7 +660,7 @@ impl<'a> WeaponStats<'a> {
             let pellets = if truthy(g(launch, "pelletCount")) { f(g(launch, "pelletCount")) } else { 1.0 };
             let mult = if g(launch, "damageMultiplier").is_null() { 1.0 } else { f(g(launch, "damageMultiplier")) };
             if let Some(rate) = num(g(fa, "fireRate")) {
-                out.insert("rate".into(), json!(pyround((rate + fc("fireRate")) * fc("fireRateMultiplier"), 3)));
+                out.insert("rate".into(), json!(round_dp((rate + fc("fireRate")) * fc("fireRateMultiplier"), 3)));
             }
             if !per_hit.is_empty() {
                 // a Parallel first action (Tripledown: three barrels, `weaponActions`) fires all its children on one pull: the pull's alpha is their sum
@@ -703,28 +703,28 @@ impl<'a> WeaponStats<'a> {
                     None => pellets * mult,
                     }
                 };
-                let alpha = pyround(dsum(&per_hit) * par * fc("damageMultiplier"), 4);
+                let alpha = round_dp(dsum(&per_hit) * par * fc("damageMultiplier"), 4);
                 out.insert("alpha".into(), json!(alpha));
                 if let Some(r) = out.get("rate").map(f).filter(|r| *r != 0.0) {
-                    out.insert("dps".into(), json!(pyround(alpha * r / 60.0, 3)));
+                    out.insert("dps".into(), json!(round_dp(alpha * r / 60.0, 3)));
                 }
             }
             let sp = g(launch, "spreadParams");
             if truthy(sp) {
                 let add = fc("spreadModifier.additiveModifier");
-                out.insert("spread_min".into(), json!(pyround(f(g(sp, "min")) * fc("spreadModifier.minMultiplier") + add, 4)));
-                out.insert("spread_max".into(), json!(pyround(f(g(sp, "max")) * fc("spreadModifier.maxMultiplier") + add, 4)));
+                out.insert("spread_min".into(), json!(round_dp(f(g(sp, "min")) * fc("spreadModifier.minMultiplier") + add, 4)));
+                out.insert("spread_max".into(), json!(round_dp(f(g(sp, "max")) * fc("spreadModifier.maxMultiplier") + add, 4)));
             }
             if num(g(launch, "ammoCost")).is_some() {
                 out.insert("ammo_cost".into(), g(launch, "ammoCost").clone());
             }
             if num(g(fa, "heatPerShot")).map_or(false, |x| x != 0.0) {
-                out.insert("heat".into(), json!(pyround(f(g(fa, "heatPerShot")) * fc("heatGenerationMultiplier"), 4)));
+                out.insert("heat".into(), json!(round_dp(f(g(fa, "heatPerShot")) * fc("heatGenerationMultiplier"), 4)));
             }
             let rec = if truthy(g(fa, "recoil")) { st.rref(g(fa, "recoil"), 8) } else { None }.unwrap_or(Value::Null);
             let kick = g(g(g(g(&rec, "weaponProceduralHandsRecoil"), "curveRecoil"), "positionCurves"), "yMaxValue");
             if num(kick).map_or(false, |x| x != 0.0) {
-                out.insert("recoil_mm".into(), json!(pyround(f(kick).abs() * 1000.0 * fc("recoilModifier.curveRecoil.positionModifiers.yMaxValueModifier"), 3)));
+                out.insert("recoil_mm".into(), json!(round_dp(f(kick).abs() * 1000.0 * fc("recoilModifier.curveRecoil.positionModifiers.yMaxValueModifier"), 3)));
             }
             let at = s(g(g(comp(data, "SAttachableComponentParams"), "AttachDef"), "Type"));
             if truthy(&rec) && truthy(g(fa, "recoil")) && at == "WeaponPersonal" {
@@ -739,9 +739,9 @@ impl<'a> WeaponStats<'a> {
         let detail = if fps { self.recoil_detail(cls, classes, Some(data)) } else { None };
         let pitch = detail.as_ref().and_then(|d| arr(g(d, "rows")).iter().find(|r| s(g(r, "id")) == "aim_pitch"));
         if pitch.map_or(false, |p| truthy(g(p, "base"))) {
-            out.insert("aim_recoil_deg".into(), json!(pyround(f(g(pitch.unwrap(), "value")), 4)));
+            out.insert("aim_recoil_deg".into(), json!(round_dp(f(g(pitch.unwrap(), "value")), 4)));
         } else if fps || classes.iter().any(|c| lookup(&self.modifier(c), AIM_PITCH).is_some()) || pm != 1.0 {
-            out.insert("aim_recoil".into(), json!(pyround(pm, 4)));
+            out.insert("aim_recoil".into(), json!(round_dp(pm, 4)));
         }
         if detail.is_some() && fps {
             out.insert("recoil_kick".into(), json!(1.0));
@@ -753,26 +753,26 @@ impl<'a> WeaponStats<'a> {
             }
         }
         if fps || zoom != 1.0 {
-            out.insert("zoom".into(), json!(pyround(zoom, 3)));
+            out.insert("zoom".into(), json!(round_dp(zoom, 3)));
         }
         if truthy(&ammo) {
             let speed = num(g(&ammo, "speed"));
             let life = num(g(&ammo, "lifetime"));
             if let Some(sp) = speed.filter(|x| *x != 0.0) {
-                let v = pyround(sp * fc("projectileSpeedMultiplier"), 3);
+                let v = round_dp(sp * fc("projectileSpeedMultiplier"), 3);
                 out.insert("speed".into(), json!(v));
                 if let Some(l) = life.filter(|x| *x != 0.0) {
-                    out.insert("range".into(), json!(pyround(v * l, 2)));
+                    out.insert("range".into(), json!(round_dp(v * l, 2)));
                 }
             }
             let drop = g(proj, "damageDropParams");
             let start = damage(g(drop, "damageDropMinDistance"));
             let per_m = damage(g(drop, "damageDropPerMeter"));
             if !start.is_empty() {
-                out.insert("falloff_start".into(), json!(pyround(start.iter().map(|x| x.1).fold(f64::NEG_INFINITY, f64::max), 3)));
+                out.insert("falloff_start".into(), json!(round_dp(start.iter().map(|x| x.1).fold(f64::NEG_INFINITY, f64::max), 3)));
             }
             if !per_m.is_empty() {
-                out.insert("falloff_per_m".into(), json!(pyround(per_m.iter().map(|x| x.1).fold(f64::NEG_INFINITY, f64::max), 5)));
+                out.insert("falloff_per_m".into(), json!(round_dp(per_m.iter().map(|x| x.1).fold(f64::NEG_INFINITY, f64::max), 5)));
             }
         }
         if truthy(&cont) && truthy(g(&cont, "maxAmmoCount")) {
@@ -897,7 +897,7 @@ impl<'a> WeaponStats<'a> {
                 Some(slot) => slot.1 = slot.1 || base != 0.0,
                 None => groups.push((group, base != 0.0)),
             }
-            rows.push(json!({"id": rid, "group": group, "label": label, "unit": unit, "prop": prop, "base": pyround(base, 5), "value": pyround(val, 5)}));
+            rows.push(json!({"id": rid, "group": group, "label": label, "unit": unit, "prop": prop, "base": round_dp(base, 5), "value": round_dp(val, 5)}));
         }
         let on = |gname: &str| groups.iter().find(|(k, _)| *k == gname).map_or(false, |x| x.1);
         let rows: Vec<Value> = rows.into_iter().filter(|r| on(s(g(r, "group")))).collect();
@@ -935,7 +935,7 @@ impl<'a> WeaponStats<'a> {
         secs.extend(section(
             "Item",
             vec![
-                if num(phys).map_or(false, |x| x != 0.0) { Some(row2("Mass", json!(pyround(f(phys), 3)), "kg")) } else { None },
+                if num(phys).map_or(false, |x| x != 0.0) { Some(row2("Mass", json!(round_dp(f(phys), 3)), "kg")) } else { None },
                 Some(row1("Health", if truthy(health) { g(health, "Health").clone() } else { Value::Null })),
             ],
         ));

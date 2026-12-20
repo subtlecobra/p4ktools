@@ -19,14 +19,14 @@ use std::collections::HashSet;
 use serde_json::{json, Map, Value};
 
 use crate::cryxml::Element;
-use crate::mtl::py_float;
+use crate::mtl::float_text;
 use crate::xmlq::{find, findall, iter};
 
 pub const DEFAULT_ACCEL: f64 = 10.0;
 pub const NO_SPLINE: &str = "FFFFFFFFFFFFFFFF";
 
 fn floats(s: Option<&str>, n: usize) -> Option<Vec<f64>> {
-    let v: Option<Vec<f64>> = s?.split(',').map(py_float).collect();
+    let v: Option<Vec<f64>> = s?.split(',').map(float_text).collect();
     v.filter(|v| v.len() == n)
 }
 
@@ -74,7 +74,7 @@ pub fn manager_info(root: &Element) -> Option<Value> {
         let ci = p.find("carriageInterior");
         interior = ci.and_then(|c| c.get("path")).filter(|s| !s.is_empty()).map(str::to_string);
         if let Some(a) = p.get("carriageAcceleration").filter(|s| !s.is_empty()) {
-            if let Some(v) = py_float(a) {
+            if let Some(v) = float_text(a) {
                 accel = v;
             }
         }
@@ -97,7 +97,7 @@ pub fn manager_info(root: &Element) -> Option<Value> {
             }));
         }
         for cp in iter(sc, "ControlPoint") {
-            if let Some(v) = cp.get("speed").and_then(py_float) {
+            if let Some(v) = cp.get("speed").and_then(float_text) {
                 let a = speed.filter(|s| *s != 0.0).unwrap_or(0.0);
                 speed = Some(if v > a { v } else { a });
             }

@@ -8,8 +8,8 @@
 //!   * DDS: the base file holds the header and the smallest mips, the larger mips live in `<name>.dds.N` (see `textures`).
 //!
 //! The registry produces the `materials` / `textures` arrays of the viewer's scene JSON as `serde_json::Value`s with the same
-//! keys, key order and values as the original Python implementation, which the viewer was written against; floats are rounded
-//! like Python's `round(x, n)`.  The docs below mark each statement CONFIRMED (checked against the engine), EMPIRICAL (counted
+//! keys, key order and values the viewer was written against; floats are rounded
+//! to the nearest decimal, ties to even.  The docs below mark each statement CONFIRMED (checked against the engine), EMPIRICAL (counted
 //! over the archive) or INFERRED.
 //!
 //! Two registry modes: the default embeds the textures as base64 (`with_textures`, the single-asset page: decoded
@@ -20,7 +20,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use base64::Engine;
-use p4k_formats::mtl::{self, py_float, Layer, SubMaterial, TexMod};
+use p4k_formats::mtl::{self, float_text, Layer, SubMaterial, TexMod};
 use p4k_formats::surfacetypes::{self, Surface};
 use p4k::P4k;
 use rayon::prelude::*;
@@ -44,7 +44,7 @@ pub use crate::items::ItemMaterialSource;
 // ---------------------------------------------------------------------------------------------------------------------------
 // small numeric helpers
 
-/// Rounding like Python's `round(x, nd)`: the float nearest the correctly rounded decimal (ties to even on the exact binary value).
+/// Rounds to `nd` decimals: the float nearest the correctly rounded decimal (ties to even on the exact binary value).
 pub fn rnd(x: f64, nd: usize) -> f64 {
     if !x.is_finite() {
         return x;
@@ -97,20 +97,20 @@ fn param<'a>(params: &'a [(String, String)], k: &str) -> Option<&'a str> {
 
 /// `float(params.get(k, d))` with a default for a missing or malformed value.
 pub fn num_param(params: &[(String, String)], k: &str, d: f64) -> f64 {
-    param(params, k).and_then(py_float).unwrap_or(d)
+    param(params, k).and_then(float_text).unwrap_or(d)
 }
 
 /// `float(params.get(k) or d)`: an empty or missing value gives `d`; a malformed one is an Err.
 fn por(params: &[(String, String)], k: &str, d: f64) -> Result<f64, ()> {
     match param(params, k) {
         None | Some("") => Ok(d),
-        Some(v) => py_float(v).ok_or(()),
+        Some(v) => float_text(v).ok_or(()),
     }
 }
 
 /// `"r,g,b"` as exactly three floats, else None.
 fn vec3(params: &[(String, String)], k: &str) -> Option<[f64; 3]> {
-    let v: Option<Vec<f64>> = param(params, k)?.split(',').map(py_float).collect();
+    let v: Option<Vec<f64>> = param(params, k)?.split(',').map(float_text).collect();
     let v = v?;
     if v.len() == 3 {
         Some([v[0], v[1], v[2]])
@@ -946,7 +946,7 @@ impl<'a> MatRegistry<'a> {
         // MatSpecColor.x * specularMap.x > 0.25, else class 11 (back-lit), and for class 11 the transmittance colour TransmittanceColor.xyz * sssMap.x in DiffuseRT.w / SpecularRT.zw.
         // INFERRED: sssMap is taken as 1 (its .mtl slot is not known), TransmittanceColor is used as written.  The client decides class 3 / 11 per pixel from the specular.
         if sh == "Illum" && gen_has(&s.gen_mask, "TRANSMITTANCE_LIGHTING") {
-            let tc: Vec<f64> = param(&s.params, "TransmittanceColor").map(|v| v.split(',').filter_map(py_float).collect()).unwrap_or_default();
+            let tc: Vec<f64> = param(&s.params, "TransmittanceColor").map(|v| v.split(',').filter_map(float_text).collect()).unwrap_or_default();
             if tc.len() >= 3 {
                 mat.insert("sss".into(), r4s(&[tc[0], tc[1], tc[2]]));
             }
@@ -1439,7 +1439,7 @@ impl<'a> MatRegistry<'a> {
             return None;
         }
         let p = &s.params;
-        let num = |keys: &[&str], default: f64| -> f64 { keys.iter().find_map(|k| param(p, k).and_then(py_float)).unwrap_or(default) };
+        let num = |keys: &[&str], default: f64| -> f64 { keys.iter().find_map(|k| param(p, k).and_then(float_text)).unwrap_or(default) };
         let mut out = Map::new();
         out.insert("mult".into(), json!(num(&["DecalAlphaMultiplier", "DecalAlphaMult"], 1.0)));
         out.insert("falloff".into(), json!(num(&["DecalFalloff"], 1.0)));
@@ -2036,9 +2036,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn python_rounding() {
+    fn rounding() {
         assert_eq!(rnd(0.5f64.powf(1.0 / 2.2), 4), 0.7297);
-        assert_eq!(rnd(0.03125, 4), 0.0312); // exact tie: half to even, like Python's round()
+        assert_eq!(rnd(0.03125, 4), 0.0312); // exact tie: half to even
         assert_eq!(rnd(0.15625, 4), 0.1562);
         assert_eq!(rnd(-0.00001, 4), -0.0);
         assert_eq!(rnd(2.5, 0), 2.0);

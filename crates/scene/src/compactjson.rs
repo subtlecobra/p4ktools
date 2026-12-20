@@ -1,5 +1,5 @@
-//! Python's `json.dumps(v, separators=(",", ":"))` spelling for the JSON header of binary blobs (floats as `repr`: `1e-06`, not serde's
-//! `1e-6`), so the replies stay byte-identical to the ones of the original Python implementation.  Strings are written as serde does (the headers hold ASCII names only).
+//! Compact JSON for the header of binary blobs: no spaces, and exponents of at least two digits (`1e-06`, not serde's
+//! `1e-6`), so the replies and their cache entries keep one spelling.  Strings are written as serde does (the headers hold ASCII names only).
 
 use serde_json::Value;
 
@@ -64,7 +64,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn python_float_spelling() {
+    fn float_spelling() {
         assert_eq!(compact(&json!([1e-6, 1.0, 1, 1e16, -0.5])), b"[1e-06,1.0,1,1e+16,-0.5]");
     }
 }

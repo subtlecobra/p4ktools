@@ -1,9 +1,9 @@
-//! Python-flavoured helpers over `serde_json::Value` for the DataCore-driven catalogue code.
+//! Helpers for untyped records over `serde_json::Value` for the DataCore-driven catalogue code.
 //!
-//! The catalogue modules (itemstats, weaponstats, crafting, contracts ...) were originally written in Python and walk decoded records
-//! as nested dicts with `.get(k) or {}` chains, truthiness tests and `%g` formats.  A record decoded by `Dcb::record_data` is turned into the same shape with
-//! `Value::to_json` (dicts carry `__struct__`, references are `["ref", n, guid]`), and these helpers give the same semantics:
-//! a missing key or a non-object yields `Null`, `truthy` is Python's `bool()`, `pyround` is `round(x, n)` (round half to even on the
+//! The catalogue modules (itemstats, weaponstats, crafting, contracts ...) walk decoded records
+//! as nested objects whose fields may be missing.  A record decoded by `Dcb::record_data` is turned into the same shape with
+//! `Value::to_json` (dicts carry `__struct__`, references are `["ref", n, guid]`), and these helpers define how it is read:
+//! a missing key or a non-object yields `Null`, `truthy` is false for null, false, zero and anything empty, `round_dp` rounds to n decimals (half to even on the
 //! exact binary value, which Rust's float formatting also does) and `fmt_g` is `"%.Ng" % x`.
 
 use serde_json::{json, Map, Value};
@@ -17,7 +17,7 @@ pub fn g<'a>(v: &'a Value, k: &str) -> &'a Value {
     v.get(k).unwrap_or(&NULL)
 }
 
-/// Python truthiness.
+/// False for null, false, 0, and empty strings, lists and objects.
 pub fn truthy(v: &Value) -> bool {
     match v {
         Value::Null => false,
@@ -37,7 +37,7 @@ pub fn num(v: &Value) -> Option<f64> {
     }
 }
 
-/// Number or 0.0 (Python code that only reaches arithmetic with numbers).
+/// Number or 0.0 (for fields that only hold numbers).
 pub fn f(v: &Value) -> f64 {
     match v {
         Value::Number(n) => n.as_f64().unwrap_or(0.0),
@@ -54,7 +54,7 @@ pub fn arr(v: &Value) -> &[Value] {
     v.as_array().map(Vec::as_slice).unwrap_or(&[])
 }
 
-/// A list's non-null, truthy entries (Python `[x for x in lst if x]`).
+/// A list's non-null, truthy entries.
 pub fn items(v: &Value) -> impl Iterator<Item = &Value> {
     arr(v).iter().filter(|x| truthy(x))
 }
@@ -79,15 +79,15 @@ pub fn jopt(x: Option<f64>) -> Value {
     x.map_or(Value::Null, jf)
 }
 
-/// Python `round(x, n)` for a float.
-pub fn pyround(x: f64, n: usize) -> f64 {
+/// Rounds to `n` decimals, half to even on the exact binary value.
+pub fn round_dp(x: f64, n: usize) -> f64 {
     if !x.is_finite() {
         return x;
     }
     format!("{:.*}", n, x).parse().unwrap_or(x)
 }
 
-/// A JSON number that prints like Python's `int` when `x` is integral and was an int there.
+/// A JSON number that prints without a fraction when `x` is integral.
 pub fn ji(x: i64) -> Value {
     json!(x)
 }
@@ -139,8 +139,8 @@ pub fn fmt_gs(x: f64, prec: usize) -> String {
     }
 }
 
-/// Python `str()` of a decoded value as it appears in a label (`str(1.0)` = "1.0", ints plain, strings raw).
-pub fn pystr(v: &Value) -> String {
+/// Text of a decoded value in a label: floats keep a fraction ("1.0"), integers are plain, strings raw.
+pub fn label_text(v: &Value) -> String {
     match v {
         Value::Null => "None".into(),
         Value::Bool(b) => if *b { "True" } else { "False" }.into(),
@@ -150,7 +150,7 @@ pub fn pystr(v: &Value) -> String {
             } else if let Some(u) = n.as_u64() {
                 u.to_string()
             } else {
-                pyfloat(n.as_f64().unwrap())
+                float_text(n.as_f64().unwrap())
             }
         }
         Value::String(s) => s.clone(),
@@ -158,8 +158,8 @@ pub fn pystr(v: &Value) -> String {
     }
 }
 
-/// Python `repr(float)`.
-pub fn pyfloat(x: f64) -> String {
+/// Shortest round-trip float text, always with a fraction or a two-digit exponent.
+pub fn float_text(x: f64) -> String {
     if x.is_nan() {
         return "nan".into();
     }
@@ -180,7 +180,7 @@ pub fn pyfloat(x: f64) -> String {
     format!("{}", x)
 }
 
-/// Structural JSON equality with numbers compared by value (Python `1 == 1.0`).
+/// Structural JSON equality with numbers compared by value (1 equals 1.0).
 pub fn jeq(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Number(x), Value::Number(y)) => x.as_f64() == y.as_f64(),

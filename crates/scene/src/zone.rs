@@ -253,7 +253,7 @@ pub struct ZoneSpec {
     /// vehicle commands of a ship's Controller_* entities (ships.rs `ship_commands`): added to the commands of every seat
     pub ship_cmds: Vec<Value>,
     /// switch the interaction catalog, elevator cars and screen roles off (`k=inter` / `k=elev` then stay empty, nothing is split):
-    /// the zone of the parity tests; the server never sets it
+    /// for tests; the server never sets it
     pub no_catalog: bool,
 }
 
@@ -318,7 +318,7 @@ pub struct SubSpec {
 }
 
 impl SubSpec {
-    /// Python `repr` of `("in", (n, ...))` (the compile sorts the geometries by it).
+    /// Sort key text `('in', (n, ...))` of a part (the compile sorts the geometries by it).
     fn repr(s: &Option<SubSpec>) -> String {
         match s {
             None => "None".to_string(),
@@ -485,7 +485,7 @@ fn place_cars(p4k: &P4k, out: &mut Vec<Rec>, stats: &mut Stats, isrc: Option<&dy
     cars
 }
 
-/// `(wear, dirt)` floors rounded (Python `round` semantics), None when both are zero.
+/// `(wear, dirt)` floors rounded (ties to even), None when both are zero.
 fn floors_pair(fl: [f64; 4]) -> Option<(f64, f64)> {
     (fl[0] > 0.0 || fl[1] > 0.0).then(|| (rnd(fl[0], 3), rnd(fl[1], 3)))
 }
@@ -1172,7 +1172,7 @@ impl<'a> Zone<'a> {
         pal_slots.sort_by_key(|p| slots[p]);
         let pal_slots: Vec<String> = pal_slots.into_iter().map(str::to_string).collect();
 
-        // one geometry entry per (file, material override, part): sorted by (name, override or "", Python repr of sub): "('in', ..."
+        // one geometry entry per (file, material override, part): sorted by (name, override or "", key text of sub): "('in', ..."
         // sorts before "None"
         let mut keys: Vec<GKey> = by_key.keys().cloned().collect();
         keys.sort_by(|a, b| {
@@ -1415,7 +1415,7 @@ impl<'a> Zone<'a> {
             let mk = serde_json::to_string(&vol.markers.to_json()).unwrap();
             notes.push(format!(
                 "also off by default: {} fog volumes, {} action areas, {} navigation areas, {} room connectors, {} ledges, {} cover surfaces, {} landing / hangar area boxes, {} splines, markers {}",
-                vol.fogs, vol.actions, vol.navs, vol.rconns, vol.ledges, vol.covers, vol.dboxes, vol.splines, py_dict_repr(&vol.markers)
+                vol.fogs, vol.actions, vol.navs, vol.rconns, vol.ledges, vol.covers, vol.dboxes, vol.splines, counts_text(&vol.markers)
             ));
             let _ = mk;
         }
@@ -2088,8 +2088,8 @@ fn truthy(v: &Value) -> bool {
     }
 }
 
-/// Python `repr` of a dict of counts: `{'a': 1, 'b': 2}` (empty: `{}`).
-fn py_dict_repr(c: &Counts) -> String {
+/// Text of a table of counts: `{'a': 1, 'b': 2}` (empty: `{}`).
+fn counts_text(c: &Counts) -> String {
     format!("{{{}}}", c.order.iter().map(|k| format!("'{}': {}", k, c.n[k])).collect::<Vec<_>>().join(", "))
 }
 
@@ -2305,7 +2305,7 @@ impl ZoneJob {
         self.state.lock().unwrap().clone()
     }
 
-    /// The `k=status` body: `{"state": "ready", "phase": "done", "error": null}` (Python `json.dumps` separators, for byte compatibility).
+    /// The `k=status` body: `{"state": "ready", "phase": "done", "error": null}` (with a space after the separators: the page and its tests compare the text).
     pub fn status_json(&self) -> Vec<u8> {
         let (s, p, e) = self.status();
         let q = |x: &str| serde_json::to_string(x).unwrap();
@@ -2375,8 +2375,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sub_repr_sorts_like_python() {
-        // the geometry keys sort by the Python repr of the sub tuple: "('in'..." < "('out'..." < "None"
+    fn sub_keys_sort() {
+        // the geometry keys sort by the key text of the sub tuple: "('in'..." < "('out'..." < "None"
         assert_eq!(SubSpec::repr(&None), "None");
         assert_eq!(SubSpec::repr(&Some(SubSpec { inside: true, nodes: vec![7] })), "('in', (7,))");
         assert_eq!(SubSpec::repr(&Some(SubSpec { inside: false, nodes: vec![1, 2, 3] })), "('out', (1, 2, 3))");
@@ -2424,11 +2424,11 @@ mod tests {
             c.add(k);
         }
         assert_eq!(c.sorted_desc(), vec![("a", 2), ("c", 2), ("b", 1)]);
-        assert_eq!(py_dict_repr(&c), "{'b': 1, 'a': 2, 'c': 2}");
+        assert_eq!(counts_text(&c), "{'b': 1, 'a': 2, 'c': 2}");
     }
 
     #[test]
-    fn status_json_matches_python_separators() {
+    fn status_json_separators() {
         let job = ZoneJob { state: Mutex::new(("compiling".into(), "bounding spheres".into(), None)), zone: OnceLock::new(), aux: OnceLock::new() };
         assert_eq!(String::from_utf8(job.status_json()).unwrap(), r#"{"state": "compiling", "phase": "bounding spheres", "error": null}"#);
     }

@@ -29,7 +29,7 @@ pub fn jnum(v: &Value, k: &str) -> f64 {
     }
 }
 
-/// Python truthiness of a JSON value.
+/// False for null, false, 0, and empty strings, lists and objects.
 pub fn truthy(v: Option<&Value>) -> bool {
     match v {
         None | Some(Value::Null) => false,
@@ -197,7 +197,7 @@ pub fn turret_spec(tp: &Value) -> Option<TurretSpec> {
                     .unwrap_or(&[])
                     .iter()
                     .filter(|x| x.is_object())
-                    .map(|x| [pymod(jnum(x, "TurretRotation"), 360.0), jnum(x, "LowestAngle"), jnum(x, "HighestAngle")])
+                    .map(|x| [floor_mod(jnum(x, "TurretRotation"), 360.0), jnum(x, "LowestAngle"), jnum(x, "HighestAngle")])
                     .collect();
                 tab.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
                 if !tab.is_empty() {
@@ -236,8 +236,8 @@ pub fn turret_spec(tp: &Value) -> Option<TurretSpec> {
     })
 }
 
-/// Python's float `%` (result has the sign of the divisor).
-pub fn pymod(a: f64, b: f64) -> f64 {
+/// Floored modulo (the result has the sign of the divisor).
+pub fn floor_mod(a: f64, b: f64) -> f64 {
     let r = a % b;
     if r != 0.0 && (r < 0.0) != (b < 0.0) {
         r + b
@@ -300,7 +300,7 @@ pub fn limit_at(j: &Joint, angles: &HashMap<String, f64>) -> (Option<f64>, Optio
         (Some(t), Some(r)) if !t.is_empty() => (t, r),
         _ => return (j.lo, j.hi),
     };
-    let mut r = pymod(*angles.get(rel).unwrap_or(&0.0), 360.0);
+    let mut r = floor_mod(*angles.get(rel).unwrap_or(&0.0), 360.0);
     let mut rows = tab.clone();
     rows.push([tab[0][0] + 360.0, tab[0][1], tab[0][2]]);
     if r < rows[0][0] {

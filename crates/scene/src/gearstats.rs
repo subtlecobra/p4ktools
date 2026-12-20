@@ -54,7 +54,7 @@ pub fn craft_stats() -> Vec<StatDef> {
 }
 
 fn r4(v: &Value) -> Value {
-    json!(pyround(f(v), 4))
+    json!(round_dp(f(v), 4))
 }
 
 /// `{type: {mult, thr, cap}}` of the item's damage resistance, `{}` for items without `SCItemSuitArmorParams`.
@@ -133,7 +133,7 @@ pub fn facts(stats: &ItemStats, data: &Value) -> Map<String, Value> {
     }
     let phys = g(g(comp(data, "SEntityPhysicsControllerParams"), "PhysType"), "Mass");
     if let Some(m) = num(phys) {
-        out.insert("mass".into(), json!(pyround(m, 3)));
+        out.insert("mass".into(), json!(round_dp(m, 3)));
     }
     let health = comp(data, "SHealthComponentParams");
     if truthy(health) && num(g(health, "Health")).map_or(false, |h| h != 0.0) {
@@ -154,13 +154,13 @@ pub fn facts(stats: &ItemStats, data: &Value) -> Map<String, Value> {
 pub fn signature_key(f_: &Map<String, Value>) -> String {
     let mut res: Vec<(String, f64)> = f_.get("res").and_then(Value::as_object).map(|o| o.iter().map(|(k, v)| (k.clone(), f(v))).collect()).unwrap_or_default();
     res.sort_by(|a, b| a.0.cmp(&b.0));
-    let k = |n: &str| f_.get(n).map_or("None".to_string(), pystr);
+    let k = |n: &str| f_.get(n).map_or("None".to_string(), label_text);
     format!("{:?}|{}|{}|{}|{}|{}|{}", res, k("impact"), k("tmin"), k("tmax"), k("rad"), k("cap"), k("mass"))
 }
 
 /// Damage reduction in percent of a resistance multiplier: 0.8 -> 20.0.
 pub fn reduction(mult: f64) -> f64 {
-    pyround((1.0 - mult) * 100.0, 1)
+    round_dp((1.0 - mult) * 100.0, 1)
 }
 
 fn opt_join(v: BTreeSet<String>) -> Value {
@@ -205,7 +205,7 @@ pub fn sections(stats: &ItemStats, cls: &str, data: Option<&Value>, craft: Optio
         let tail = if extra.is_empty() { String::new() } else { format!(", {}", extra.join(", ")) };
         rows.push(Some(row(
             t,
-            json!(format!("{} % reduction (x{:.2}){}", gfmt(pyround((1.0 - m) * 100.0, 1)), m, tail)),
+            json!(format!("{} % reduction (x{:.2}){}", gfmt(round_dp((1.0 - m) * 100.0, 1)), m, tail)),
             "",
             "",
             "reduction = 1 - Multiplier of the DamageResistanceEntry (the game's own description shows the same figure)",
@@ -232,11 +232,11 @@ pub fn sections(stats: &ItemStats, cls: &str, data: Option<&Value>, craft: Optio
         let mv = stats.rref(g(arm, "restrictedMoveViewPenalty"), 4).unwrap_or(Value::Null);
         for (k, label) in [("restrictedMotionPenalty", "Motion penalty"), ("restrictedViewPenalty", "View penalty")] {
             if truthy(g(&mv, k)) {
-                rws.push(row1(label, json!(pyround(f(g(&mv, k)), 3))));
+                rws.push(row1(label, json!(round_dp(f(g(&mv, k)), 3))));
             }
         }
         if num(g(arm, "integrityMilestoneToBreak")).map_or(false, |x| x != 0.0) {
-            rws.push(row("Breaks at integrity", json!(pyround(f(g(arm, "integrityMilestoneToBreak")), 3)), "", "uncertain", ""));
+            rws.push(row("Breaks at integrity", json!(round_dp(f(g(arm, "integrityMilestoneToBreak")), 3)), "", "uncertain", ""));
         }
         secs.push(Value::Object(sec));
     }
@@ -274,7 +274,7 @@ pub fn sections(stats: &ItemStats, cls: &str, data: Option<&Value>, craft: Optio
     let mut sig: Vec<Option<Value>> = vec![];
     let arm = comp(data, "SCItemSuitArmorParams");
     for sp in items(g(arm, "signatureParams")) {
-        let ty = pystr(g(sp, "signatureType"));
+        let ty = label_text(g(sp, "signatureType"));
         sig.push(Some(row(&format!("{} emission", ty), g(sp, "signatureEmission").clone(), "", "uncertain", "")));
         for (k, lab) in [("signatureReductionWeighted", "reduction (weighted)"), ("signatureReductionAbsolute", "reduction (absolute)")] {
             if truthy(g(sp, k)) {
@@ -337,7 +337,7 @@ pub fn craft_rows(stats: &ItemStats, cls: &str) -> Vec<Value> {
     let mut rows = vec![];
     if let Some(res) = fct.get("res").and_then(Value::as_object) {
         for (t, m) in res {
-            rows.push(json!({"label": format!("Damage reduction {}", t), "value": pyround((1.0 - f(m)) * 100.0, 3), "unit": "%"}));
+            rows.push(json!({"label": format!("Damage reduction {}", t), "value": round_dp((1.0 - f(m)) * 100.0, 3), "unit": "%"}));
         }
     }
     for (key, label, unit) in [("tmin", "Temperature, minimum", "\u{b0}C"), ("tmax", "Temperature, maximum", "\u{b0}C"), ("rad", "Radiation protection", "REM"), ("radrate", "Radiation scrub rate", "REM/s")] {

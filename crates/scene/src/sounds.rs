@@ -242,7 +242,7 @@ impl SoundData {
         r.done().then_some(d)
     }
 
-    /// The index, JSON-shaped (int keys as decimal strings, tuples as arrays) for the parity tests.
+    /// The index, JSON-shaped (integer keys as decimal strings).
     pub fn to_json(&self) -> Value {
         fn m(it: impl Iterator<Item = (String, Value)>) -> Value {
             Value::Object(it.collect())

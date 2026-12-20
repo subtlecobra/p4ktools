@@ -109,7 +109,7 @@ pub fn compatible(port: &Port, item: &PoolItem, host: &Tags) -> bool {
     mismatch(port, item, host).is_none()
 }
 
-fn py_int(s: Option<&str>) -> Result<i64> {
+fn parse_int(s: Option<&str>) -> Result<i64> {
     match s {
         None | Some("") => Ok(0),
         Some(s) => s.trim().parse::<i64>().map_err(|_| Error::msg(format!("ValueError: invalid literal for int(): '{}'", s))),
@@ -141,7 +141,7 @@ pub fn parse_vehicle_xml(data: &[u8]) -> Result<HashMap<String, Port>> {
             .collect();
         out.insert(
             name.to_lowercase(),
-            Port::new(name, attr_ci(ip, "flags"), py_int(get_ci(ip, "minSize"))?, py_int(get_ci(ip, "maxSize"))?, &types, attr_ci(ip, "requiredTags"), attr_ci(ip, "portTags")),
+            Port::new(name, attr_ci(ip, "flags"), parse_int(get_ci(ip, "minSize"))?, parse_int(get_ci(ip, "maxSize"))?, &types, attr_ci(ip, "requiredTags"), attr_ci(ip, "portTags")),
         );
     }
     Ok(out)

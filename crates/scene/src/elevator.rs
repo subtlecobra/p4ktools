@@ -176,8 +176,8 @@ fn on_spline(place: &Mat, pt: Option<V3>) -> Mat {
     }
 }
 
-/// Python list indexing: negative counts from the end; None when out of range.
-fn py_index(i: i64, len: usize) -> Option<usize> {
+/// List index where a negative one counts from the end; None when out of range.
+fn wrap_index(i: i64, len: usize) -> Option<usize> {
     let j = if i < 0 { i + len as i64 } else { i };
     (0 <= j && (j as usize) < len).then_some(j as usize)
 }
@@ -196,12 +196,12 @@ fn spline_point(manager_m: &Mat, info: &Value, d: &Dest) -> Option<V3> {
     if a >= sp.len() as i64 {
         return None;
     }
-    let s = &sp[py_index(a, sp.len())?];
+    let s = &sp[wrap_index(a, sp.len())?];
     let pts = s["pts"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     if b >= pts.len() as i64 {
         return None;
     }
-    let p = arr3(&pts[py_index(b, pts.len())?])?;
+    let p = arr3(&pts[wrap_index(b, pts.len())?])?;
     let sm = stop_matrix_of(manager_m, arr3(&s["pos"])?, arr4(&s["quat"])?);
     Some(xf(&sm, p))
 }
@@ -611,10 +611,10 @@ mod tests {
     }
 
     #[test]
-    fn python_indexing() {
-        assert_eq!(py_index(-1, 3), Some(2));
-        assert_eq!(py_index(3, 3), None);
-        assert_eq!(py_index(-4, 3), None);
+    fn negative_indexes() {
+        assert_eq!(wrap_index(-1, 3), Some(2));
+        assert_eq!(wrap_index(3, 3), None);
+        assert_eq!(wrap_index(-4, 3), None);
     }
 
     #[test]

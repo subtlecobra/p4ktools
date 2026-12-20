@@ -282,7 +282,7 @@ impl<'a> Weapons<'a> {
                     let types: Vec<(String, BTreeSet<String>)> = arr(g(p, "Types"))
                         .iter()
                         .filter(|t| truthy(t))
-                        .map(|t| (s(g(t, "Type")).to_string(), arr(g(t, "SubTypes")).iter().filter(|x| truthy(x)).map(|x| pystr(x).to_lowercase()).collect()))
+                        .map(|t| (s(g(t, "Type")).to_string(), arr(g(t, "SubTypes")).iter().filter(|x| truthy(x)).map(|x| label_text(x).to_lowercase()).collect()))
                         .filter(|(t, _): &(String, BTreeSet<String>)| !t.is_empty())
                         .collect();
                     let flags: BTreeSet<String> = s(g(p, "Flags")).split_whitespace().map(|t| t.trim_start_matches('$').to_lowercase()).filter(|t| !t.is_empty()).collect();
@@ -305,7 +305,7 @@ impl<'a> Weapons<'a> {
     pub fn entry_class(&self, e: &Value) -> String {
         let n = g(e, "entityClassName");
         if truthy(n) {
-            return pystr(n);
+            return label_text(n);
         }
         if let Some(name) = self.stats.rname(g(e, "entityClassReference")) {
             return name.strip_prefix(RECORD).map(str::to_owned).unwrap_or_default();
@@ -529,7 +529,7 @@ impl<'a> Weapons<'a> {
         let i = self.items.guid_record(rr[2].as_str()?)?;
         let mut key = self.pal_rev().get(&i)?.clone();
         if truthy(g(palette, "ChildPath")) {
-            key = format!("{}|{}", key, pystr(g(palette, "ChildPath")).to_lowercase());
+            key = format!("{}|{}", key, label_text(g(palette, "ChildPath")).to_lowercase());
         }
         Some(key)
     }

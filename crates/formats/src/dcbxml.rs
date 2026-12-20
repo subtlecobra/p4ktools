@@ -68,8 +68,8 @@ fn fmt_g(v: f64, p: usize) -> String {
     }
 }
 
-/// Shortest round-trip float text, as Python's `repr(float)` prints it.
-fn py_repr(v: f64) -> String {
+/// Shortest round-trip float text: always with a fraction or an exponent of at least two digits (`1.0`, `1e-05`, `1e+16`).
+fn sub_key(v: f64) -> String {
     let e = format!("{:e}", v);
     let (mant, exp) = e.split_once('e').unwrap();
     let exp: i32 = exp.parse().unwrap();
@@ -106,7 +106,7 @@ pub fn fmt_float(v: f64, single: bool) -> String {
         return if v > 0.0 { "inf".into() } else { "-inf".into() };
     }
     if !single {
-        return py_repr(v);
+        return sub_key(v);
     }
     for p in 6..10 {
         let s = fmt_g(v, p);
@@ -191,7 +191,7 @@ impl<'a> Writer<'a> {
             (_, Value::UInt(u)) => u.to_string(),
             (_, Value::Bool(b)) => (if *b { "True" } else { "False" }).into(),
             (_, Value::Str(s)) | (_, Value::Guid(s)) => s.clone(),
-            (_, Value::Float(f)) => py_repr(*f),
+            (_, Value::Float(f)) => sub_key(*f),
             _ => String::new(),
         }
     }
@@ -346,7 +346,7 @@ mod tests {
     }
 
     #[test]
-    fn float_text_matches_python() {
+    fn float_text_spelling() {
         assert_eq!(fmt_float(0.5, true), "0.5");
         assert_eq!(fmt_float(0.1f32 as f64, true), "0.1");
         assert_eq!(fmt_float(1e-5f32 as f64, true), "1e-05");

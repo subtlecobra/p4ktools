@@ -39,7 +39,7 @@ pub fn attr<'a>(e: &'a Element, key: &str) -> &'a str {
     e.get(key).unwrap_or("")
 }
 
-/// Split on NUL bytes like Python's `bytes.split(b"\0", maxsplit)`: at most `maxsplit + 1` pieces.
+/// Split on NUL bytes: at most `maxsplit + 1` pieces.
 pub fn split_nul(b: &[u8], maxsplit: usize) -> Vec<&[u8]> {
     b.splitn(maxsplit.saturating_add(1), |&c| c == 0).collect()
 }

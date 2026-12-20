@@ -356,9 +356,9 @@ pub fn lie_feed(nodes: &[Node], bed: &BedInfo, matrix: &[f64; 12], exit_: V3) ->
     Some(out)
 }
 
-/// Python `round(x, n)`: the correctly rounded decimal of the binary value (ties to even on the exact expansion), as a float again.
+/// The correctly rounded decimal of the binary value (ties to even on the exact expansion), as a float again.
 /// Scaling (`x * 10^n`) is exact enough away from a tie; within 1e-6 of one the decimal expansion decides (EMPIRICAL: a door's reach of
-/// 1.10725 + 1 ulp rounds to 1.1073 in Python and to 1.1072 by scaling).
+/// 1.10725 + 1 ulp rounds to 1.1073 here and to 1.1072 by scaling).
 pub fn round_n(v: f64, n: i32) -> f64 {
     let f = 10f64.powi(n);
     let x = v * f;
@@ -463,8 +463,8 @@ mod round_tests {
     use super::round_n;
 
     #[test]
-    fn python_round_on_ties() {
-        // CPython 3.14: round(1.10725, 4) == 1.1073, round(0.12345, 4) == 0.1235, round(2.675, 2) == 2.67 (binary value below the tie)
+    fn round_on_ties() {
+        // 1.10725 -> 1.1073, 0.12345 -> 0.1235, 2.675 -> 2.67 (binary value below the tie)
         assert_eq!(round_n(1.10725, 4), 1.1073);
         assert_eq!(round_n(0.12345, 4), 0.1235);
         assert_eq!(round_n(2.675, 2), 2.67);

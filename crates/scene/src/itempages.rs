@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use p4k_formats::error::py_round;
+use p4k_formats::error::round_dp;
 use serde_json::{json, Map, Value};
 
 use crate::dynv::{arr, g, jf, row, s, section, truthy};
@@ -32,7 +32,7 @@ fn swatches(ctx: &Ctx, palette: &Value) -> Value {
         .iter()
         .map(|e| {
             let t = arr(g(e, "t"));
-            format!("#{:02x}{:02x}{:02x}", py_round(t[0].as_f64().unwrap_or(0.0) * 255.0), py_round(t[1].as_f64().unwrap_or(0.0) * 255.0), py_round(t[2].as_f64().unwrap_or(0.0) * 255.0))
+            format!("#{:02x}{:02x}{:02x}", round_dp(t[0].as_f64().unwrap_or(0.0) * 255.0), round_dp(t[1].as_f64().unwrap_or(0.0) * 255.0), round_dp(t[2].as_f64().unwrap_or(0.0) * 255.0))
         })
         .collect::<Vec<_>>())
 }

@@ -327,7 +327,7 @@ impl ItemMaterials {
     }
 }
 
-/// Rounding like Python's `round(x, 4)` (correctly rounded decimal of the binary value, ties to even).
+/// The correctly rounded decimal of the binary value (4 places, ties to even).
 fn round4(x: f64) -> f64 {
     format!("{:.4}", x).parse().unwrap_or(x)
 }
@@ -409,7 +409,7 @@ mod tests {
     }
 
     #[test]
-    fn round_matches_python() {
+    fn round_on_ties() {
         assert_eq!(round4(0.5), 0.5);
         assert_eq!(round4(100.0 / 255.0), 0.3922);
     }

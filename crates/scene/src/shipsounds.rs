@@ -187,7 +187,7 @@ fn is_tuple(v: &Dv) -> bool {
     matches!(v, Dv::Strong(..) | Dv::Weak(..) | Dv::Ref(..) | Dv::ClassRef(..))
 }
 
-/// `round(x, 3)` (correctly rounded, half to even on the exact binary value, as Python's `round`).
+/// Rounds to 3 decimals (correctly rounded, half to even on the exact binary value).
 pub fn round3(x: f64) -> f64 {
     format!("{:.3}", x).parse().unwrap_or(x)
 }

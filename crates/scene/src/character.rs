@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use p4k_formats::dba::{self, Clip, Dba};
-use p4k_formats::error::py_round;
+use p4k_formats::error::round_dp;
 use p4k_formats::ivo::{self, FrameReader, IvoFile};
 use p4k_formats::mtl;
 use p4k_formats::skeleton::{self, Bone};
@@ -214,7 +214,7 @@ pub const DEFAULT_POSES: [(&str, &[&str]); 14] = [
     ("jump", &["nw_neutral_jump_idle", "nw_neutral_jump_loop"]),
 ];
 
-/// `round(x, nd)` with Python's semantics: the correctly rounded decimal of the binary value (ties to even), as a float again.
+/// The correctly rounded decimal of the binary value (ties to even), as a float again.
 pub fn round_nd(x: f64, nd: usize) -> f64 {
     if !x.is_finite() {
         return x;
@@ -410,7 +410,7 @@ impl<'a> Character<'a> {
                 pairs.truncate(4);
                 let tot: u32 = pairs.iter().map(|p| p.0).sum();
                 let tot = if tot == 0 { 1 } else { tot };
-                let mut ws: Vec<i64> = pairs.iter().map(|(w, _)| py_round(*w as f64 * 255.0 / tot as f64)).collect();
+                let mut ws: Vec<i64> = pairs.iter().map(|(w, _)| round_dp(*w as f64 * 255.0 / tot as f64)).collect();
                 while ws.len() < 4 {
                     ws.push(0);
                 }
@@ -429,7 +429,7 @@ impl<'a> Character<'a> {
                     let s: u32 = pairs.iter().filter(|(_, i)| head.contains(&m.mesh_to_full[local[*i as usize]])).map(|p| p.0).sum();
                     s as f64 * 255.0 / tot as f64
                 };
-                m.headw.push(py_round(hw).min(255) as u8);
+                m.headw.push(round_dp(hw).min(255) as u8);
             }
             let tris = mesh.indices()?;
             let nrm: Vec<[f64; 3]> = match FrameReader::new(mesh) {
@@ -505,7 +505,7 @@ impl<'a> Character<'a> {
                       "rest": flat(rest), "bind": flat(bind)},
             "poses": poses,
         });
-        let mut hj = crate::pycompact::compact(&head);
+        let mut hj = crate::compactjson::compact(&head);
         hj.extend(std::iter::repeat(b' ').take(hj.len().wrapping_neg() & 3));
         let mut out = (hj.len() as u32).to_le_bytes().to_vec();
         out.extend(hj);
@@ -721,7 +721,7 @@ impl<'a> Character<'a> {
         if root.len() == 3 * n {
             head.insert("root".into(), json!(root));
         }
-        let mut hj = crate::pycompact::compact(&Value::Object(head));
+        let mut hj = crate::compactjson::compact(&Value::Object(head));
         hj.extend(std::iter::repeat(b' ').take(hj.len().wrapping_neg() & 3));
         let mut out = (hj.len() as u32).to_le_bytes().to_vec();
         out.extend(hj);

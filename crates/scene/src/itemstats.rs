@@ -129,7 +129,7 @@ pub struct ItemStats<'a> {
     cache: Mutex<HashMap<String, Value>>,
 }
 
-/// Splits at the line breaks of Python's `str.splitlines` (the localisation text uses that rule).
+/// Splits at every Unicode line break (the localisation text needs that rule).
 fn splitlines(s: &str) -> Vec<&str> {
     // streaming over the chars (the earlier version collected every char with its offset first: 16 bytes per input char, ~1 s for the
     // 10 MB localisation table); same line breaks and the same "\r\n is one break" rule
@@ -421,7 +421,7 @@ impl<'a> ItemStats<'a> {
                 _ => {
                     let c = first_truthy(&[g(outer, "name"), g(fa, "name")]);
                     if truthy(c) {
-                        pystr(c)
+                        label_text(c)
                     } else {
                         kind.clone()
                     }
@@ -611,7 +611,7 @@ impl<'a> ItemStats<'a> {
                     let v = if amt.get("standardResourceUnits").is_some() { g(amt, "standardResourceUnits") } else { g(amt, "units") };
                     if truthy(v) {
                         rows.push(Some(row2(
-                            &format!("{} {} ({})", if kind == "generation" { "Generates" } else { "Consumes" }, pystr(g(x, "resource")), pystr(g(st, "name"))),
+                            &format!("{} {} ({})", if kind == "generation" { "Generates" } else { "Consumes" }, label_text(g(x, "resource")), label_text(g(st, "name"))),
                             v.clone(),
                             if amt.get("standardResourceUnits").is_some() { "units/s" } else { "power segments" },
                         )));
@@ -622,7 +622,7 @@ impl<'a> ItemStats<'a> {
             for (k, label) in [("EMSignature", "EM signature"), ("IRSignature", "IR signature")] {
                 let ns = g(g(sig, k), "nominalSignature");
                 if truthy(ns) {
-                    rows.push(Some(row1(&format!("{} ({})", label, pystr(g(st, "name"))), ns.clone())));
+                    rows.push(Some(row1(&format!("{} ({})", label, label_text(g(st, "name"))), ns.clone())));
                 }
             }
         }
@@ -718,7 +718,7 @@ pub fn distortion_section(data: &Value) -> Vec<Option<Value>> {
         rows.push(Some(row("Decay rate", jopt(rate), "per s", "uncertain", "INFERRED unit: distortion damage removed per second")));
         if let (Some(m), Some(r)) = (max, rate) {
             if r > 0.0 {
-                rows.push(Some(row("Time to recover from the limit", json!(pyround(m / r + delay.unwrap_or(0.0), 2)), "s", "derived", "delay + limit / decay rate")));
+                rows.push(Some(row("Time to recover from the limit", json!(round_dp(m / r + delay.unwrap_or(0.0), 2)), "s", "derived", "delay + limit / decay rate")));
             }
         }
         rows.push(Some(row1("Warning ratio", g(d, "WarningRatio").clone())));

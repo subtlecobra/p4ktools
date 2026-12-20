@@ -13,7 +13,7 @@
 //! are output as they are.
 //!
 //! EMPIRICAL: the 2- and 3-subset partition shapes and the anchor texel tables below were extracted from an independent decoder
-//! (Pillow 12.3 `BcnDecode`) by decoding one synthetic block per partition (endpoints black/white, so the subset of every texel
+//! by decoding one synthetic block per partition (endpoints black/white, so the subset of every texel
 //! and the texel that lost its MSB show up in the output); the anchor tables agree with the published ones.  The whole decoder was
 //! also compared texel for texel with that decoder on random blocks of every mode.  The unit tests
 //! below use hand-built blocks with hand-computed texels.
@@ -464,8 +464,8 @@ mod tests {
         assert_eq!(crate::png::decode_png_rgba(&png).unwrap(), (6, 5, px));
     }
 
-    /// Compares every texel with Pillow's BC7 decoder on random blocks of all modes (except the reserved one: Pillow returns opaque black, the spec transparent black).  The reference files come from
-    /// `$P4K_BC7_REF/blocks.bin` (16 bytes per block) and `rgba.bin` (Pillow's RGBA of the 4-block-wide image); skipped without.
+    /// Compares every texel with an independent BC7 decoder on random blocks of all modes (except the reserved one: it returns opaque black, the spec transparent black).  The reference files come from
+    /// `$P4K_BC7_REF/blocks.bin` (16 bytes per block) and `rgba.bin` (its RGBA of the 4-block-wide image); skipped without.
     #[test]
     fn matches_reference_decoder_on_random_blocks() {
         let Ok(dir) = std::env::var("P4K_BC7_REF") else { return };

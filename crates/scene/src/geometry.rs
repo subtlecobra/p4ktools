@@ -1,7 +1,7 @@
 //! Tessellation of the engine's analytic physics shapes (box, sphere, cylinder, capsule) into triangles.
 //!
 //! All functions return (vertices, triangles) with vertices as [x, y, z] and triangles as index triples.  The arithmetic keeps the
-//! evaluation order of the original Python implementation so the f64 results match bit for bit where the platform libm agrees.
+//! evaluation order fixed on purpose: the f64 results, and with them the cached scenes, stay the same bit for bit.
 
 use std::f64::consts::PI;
 

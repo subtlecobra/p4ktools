@@ -85,7 +85,7 @@ pub fn half(h: u16) -> f64 {
     }
 }
 
-/// Python's `round()` on a float: ties go to the even integer.
-pub fn py_round(x: f64) -> i64 {
+/// Rounds to an integer, ties to the even one.
+pub fn round_dp(x: f64) -> i64 {
     x.round_ties_even() as i64
 }

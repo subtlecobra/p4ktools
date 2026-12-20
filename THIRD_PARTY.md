@@ -4,11 +4,11 @@ No third-party code is vendored. The following outside sources were used as refe
 
 * `crates/formats/src/spirv/table.rs` is generated from the Khronos SPIR-V machine-readable grammar (SPIR-V 1.6 rev 4,
   KhronosGroup/SPIRV-Headers, MIT licence, notice below). It holds the opcode and enumerant names and operand kinds.
-* `crates/formats/src/cryxml.rs` (CryXmlB reader) is a port of a Python reader that was vendored from the scdatatools project
+* `crates/formats/src/cryxml.rs` (CryXmlB reader) is a port of the reader that was vendored from the scdatatools project
   (gitlab.com/scmodding/frameworks/scdatatools, MIT licence, notice below). The layout references named there: Lumberyard `XMLBinaryHeaders.h` /
   `XMLBinaryReader.cpp`, and unp4k's `CryXmlSerializer.cs` (dolkensp/unp4k).
 * `crates/formats/src/bc6h.rs` and `bc7.rs` follow the public BPTC layout (Khronos Data Format specification); BC6H's mode
-  and partition tables were transcribed from the `bcdec` decoder (iOrange/bcdec). Tests cross-check against Pillow's decoder
+  and partition tables were transcribed from the `bcdec` decoder (iOrange/bcdec). Tests cross-check against an independent decoder
   using reference files that are not part of this repository.
 * `crates/formats/src/wwise.rs` rebuilds Vorbis packets in the form described by ww2ogg (hcs64/ww2ogg); the codebooks are read
   from the user's own game executable (`crates/scene/src/wwise_codebooks.rs`), not bundled.

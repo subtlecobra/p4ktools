@@ -23,7 +23,7 @@ impl<'a> ArchiveIndex<'a> {
         &self.p4k.entries[self.order[i] as usize].name
     }
 
-    /// First position whose name is >= `key` (like Python's bisect_left).
+    /// First position whose name is >= `key`.
     fn bisect_left(&self, key: &str) -> usize {
         self.order.partition_point(|&i| &*self.p4k.entries[i as usize].name < key)
     }

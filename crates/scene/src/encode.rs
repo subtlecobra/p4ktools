@@ -5,16 +5,16 @@ use serde_json::{json, Map, Value};
 
 use crate::builder::{Info, Part};
 use crate::materials::MatRegistry;
-use p4k_formats::error::py_round;
+use p4k_formats::error::round_dp;
 
 fn b64(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-/// Unit-vector components (-1..1) as int8 snorm (v * 127, rounded half to even like Python's round, clamped to +-127).
+/// Unit-vector components (-1..1) as int8 snorm (v * 127, rounded half to even, clamped to +-127).
 pub fn snorm8(vals: &[f64], out: &mut Vec<u8>) {
     for &c in vals {
-        out.push(py_round(c * 127.0).clamp(-127, 127) as i8 as u8);
+        out.push(round_dp(c * 127.0).clamp(-127, 127) as i8 as u8);
     }
 }
 
