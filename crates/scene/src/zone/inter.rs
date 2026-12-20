@@ -363,6 +363,8 @@ pub(super) fn compile_interactables(ctx: &mut Ctx, tagged: &[Tagged], ladders_in
         it.insert("k".into(), json!(d.kind));
         it.insert("cls".into(), json!(tag.cls));
         it.insert("label".into(), json!(nice));
+        // The port (a loadout item) or the name (a container entity) the fixture has, to tell two of one class apart.
+        it.insert("port".into(), json!(tag.name.clone().unwrap_or_default()));
         it.insert("p".into(), rv(&sp.pos, 3));
         it.insert("r".into(), r(d.radius, 2));
         it.insert("eye".into(), rv(&sp.eye, 3));
