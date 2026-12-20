@@ -256,9 +256,65 @@ pub fn texture_png(p4k: &P4k, path: &str, max: usize) -> Option<Vec<u8>> {
     crate::planet::map_png(p4k, &name, max)
 }
 
+/// Smallest side of a level kept in a raw block-compressed chain: the viewer's graphics API wants whole blocks.
+pub const RAW_MIN_SIDE: usize = 4;
+/// The block formats served as they are (the GPU decodes them, so their high dynamic range and mip chain stay).
+pub const RAW_FORMATS: [&str; 4] = ["bc6h", "bc6hs", "bc7", "bc3"];
+
+/// A texture as the game stores it: the compressed blocks of each mip from the largest one up to `max` pixels a side down to
+/// the last whole-block level.
+pub struct RawTexture {
+    pub format: &'static str,
+    pub width: usize,
+    pub height: usize,
+    /// The levels one after another, largest first.
+    pub bytes: Vec<u8>,
+    /// The byte size of each level.
+    pub sizes: Vec<usize>,
+}
+
+impl RawTexture {
+    pub fn to_json(&self) -> Value {
+        json!({"format": self.format, "w": self.width, "h": self.height, "sizes": self.sizes})
+    }
+}
+
+/// The block data of a texture of one of `RAW_FORMATS`, or None for another format or one with no stored level.
+pub fn texture_raw(p4k: &P4k, path: &str, max: usize) -> Option<RawTexture> {
+    let name = p4k.find_path(path, TEXTURE_EXTENSION)?.name.to_string();
+    let tex = DdsTexture::new(p4k, p4k.get(&name)?, false).ok()?;
+    if !RAW_FORMATS.contains(&tex.format.name) || tex.faces > 1 {
+        return None;
+    }
+    let first = (0..tex.mips).find(|&i| tex.available(i) && tex.dims[i].0.max(tex.dims[i].1) <= max)?;
+    let (width, height) = tex.dims[first];
+    let mut bytes = Vec::new();
+    let mut sizes = Vec::new();
+    for i in first..tex.mips {
+        let (w, h) = tex.dims[i];
+        if w.min(h) < RAW_MIN_SIDE || !tex.available(i) {
+            break;
+        }
+        let Some(level) = tex.level(i) else { break };
+        sizes.push(level.len());
+        bytes.extend(level);
+    }
+    (!sizes.is_empty()).then_some(RawTexture { format: tex.format.name, width, height, bytes, sizes })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_raw_texture_describes_its_levels() {
+        let t = RawTexture { format: "bc6h", width: 8, height: 8, bytes: vec![0; 80], sizes: vec![64, 16] };
+        let j = t.to_json();
+        assert_eq!(j["format"], "bc6h");
+        assert_eq!(j["w"], 8);
+        assert_eq!(j["sizes"], json!([64, 16]));
+        assert!(RAW_FORMATS.contains(&"bc6h") && !RAW_FORMATS.contains(&"rgba8"));
+    }
 
     #[test]
     fn a_texture_name_becomes_its_dds_path() {
