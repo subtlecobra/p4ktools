@@ -1,0 +1,287 @@
+//! The skybox of a star system: the nebula and star field brushes of `<system>_skybox.socpak`, read from the archive for a viewer to draw.
+//!
+//! The container has no `.soc`: its `.ale` is a CrChF file whose chunk type 0x10 is the same render-node table as a `.soc`
+//! (decoded by `read_render_nodes`), about forty brushes `objects/space/2d/skybox/<system>/...cgf`. The brushes sit at a radius of about
+//! 1e12 m, so only their directions matter. Their materials use the `DistanceNebula`, `Particleimposter` and `Starfield` shaders,
+//! which are not evaluated here: the diffuse texture (`TexSlot1`) is given for the viewer to draw additively (a viewer choice).
+//! The `Starfield` material of the system (`pu_starfield_<system>.mtl`) is given as its parameters and its density-mask cube map.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use p4k::P4k;
+use p4k_formats::dds;
+use p4k_formats::mtl;
+use p4k_formats::png::png_rgba;
+use p4k_formats::socpak::{read_render_nodes, SocZip};
+use serde_json::{json, Map, Value};
+
+use crate::builder::{self, Options};
+use crate::materials::MatRegistry;
+use crate::textures::DdsTexture;
+
+const SYSTEM_FOLDER: &str = "data/objectcontainers/pu/system/";
+const CONTAINER_NEEDLE: &str = "skybox";
+const CONTAINER_EXTENSION: &str = ".socpak";
+const LAYOUT_EXTENSION: &str = ".ale";
+const LAYOUT_MAGIC: &[u8] = b"CrChF";
+const CHUNK_TABLE_COUNT_AT: usize = 8;
+const CHUNK_TABLE_AT: usize = 12;
+const CHUNK_ENTRY_BYTES: usize = 16;
+const CHUNK_SIZE_AT: usize = 8;
+const CHUNK_OFFSET_AT: usize = 12;
+const CHUNK_RENDER_NODES: u16 = 0x10;
+/// The most chunks of the layout file that are looked at.
+const MAX_CHUNKS: usize = 64;
+const STARFIELD_FOLDER: &str = "Data/Materials/starfield/pu/pu_starfield_";
+const MATERIAL_EXTENSION: &str = ".mtl";
+const TEXTURE_EXTENSION: &str = ".dds";
+const SLOT_DIFFUSE: &str = "TexSlot1";
+const SLOT_STARFIELD_CUBE: &str = "TexSlot9";
+/// Triangles a brush mesh is cut to.
+const MAX_RENDER_TRIS: usize = 60_000;
+/// The side in pixels a cube face is read at when the caller names no other.
+pub const CUBE_FACE_PX: usize = 256;
+/// The side in pixels a texture is read at when the caller names no other.
+pub const TEXTURE_PX: usize = 1024;
+const CUBE_FACES: usize = 6;
+const VERTEX_FLOATS: usize = 5;
+
+/// A brush of the skybox container.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SkyNode {
+    /// The geometry file, as the container names it.
+    pub geometry: String,
+    /// Row-major 3 x 4 placement in the system's frame.
+    pub matrix: [f64; 12],
+    /// The material file the brush overrides its geometry's with; empty for none.
+    pub material: String,
+    pub name: String,
+}
+
+impl SkyNode {
+    pub fn to_json(&self) -> Value {
+        json!({"geom": self.geometry, "m": self.matrix, "mtl": self.material, "name": self.name})
+    }
+}
+
+/// One index range of a brush mesh with the material it is drawn in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SkyPart {
+    pub first: u32,
+    pub count: u32,
+    pub shader: String,
+    pub diffuse: [f64; 3],
+    /// The archive path of the diffuse texture (`.dds`), empty when the material names none.
+    pub texture: String,
+    pub glow: f64,
+    pub opacity: f64,
+    pub name: String,
+}
+
+impl SkyPart {
+    pub fn to_json(&self) -> Value {
+        json!({"first": self.first, "count": self.count, "shader": self.shader, "diffuse": self.diffuse, "texture": self.texture, "glow": self.glow, "opacity": self.opacity, "name": self.name})
+    }
+}
+
+/// A brush mesh: `u32` vertex count, `u32` index count, per vertex three `f32` of position and two of texture coordinate, then the `u32` indices.
+#[derive(Debug)]
+pub struct SkyMesh {
+    pub bytes: Vec<u8>,
+    pub parts: Vec<SkyPart>,
+}
+
+fn u32_at(d: &[u8], o: usize) -> Option<usize> {
+    d.get(o..o.checked_add(4)?).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+}
+
+fn u16_at(d: &[u8], o: usize) -> Option<u16> {
+    d.get(o..o.checked_add(2)?).map(|b| u16::from_le_bytes([b[0], b[1]]))
+}
+
+/// The `.dds` archive path a material names a texture by (`.tif` or `.dds`, either slash).
+pub fn texture_path(file: &str) -> String {
+    let f = file.replace('\\', "/");
+    format!("{}{}", f.rsplit_once('.').map_or(f.as_str(), |x| x.0), TEXTURE_EXTENSION)
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The brushes of `system`'s skybox container (`system` is the lower case key, `stanton`).
+pub fn nodes(p4k: &P4k, system: &str) -> Result<Vec<SkyNode>, String> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Vec<SkyNode>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(v) = lock(cache).get(system) {
+        return Ok(v.clone());
+    }
+    let dir = format!("{SYSTEM_FOLDER}{system}/");
+    let entry = p4k
+        .find(CONTAINER_NEEDLE, &[CONTAINER_EXTENSION])
+        .find(|e| e.name.to_lowercase().starts_with(&dir))
+        .ok_or_else(|| format!("no skybox container for {system}"))?;
+    let data = p4k.read(entry).map_err(|e| e.to_string())?;
+    let zip = SocZip::open(&data).map_err(|e| e.to_string())?;
+    let member = zip.namelist().find(|n| n.to_lowercase().ends_with(LAYOUT_EXTENSION)).map(String::from).ok_or("no layout member")?;
+    let d = zip.read(&member).map_err(|e| e.to_string())?;
+    if d.get(..LAYOUT_MAGIC.len()) != Some(LAYOUT_MAGIC) {
+        return Err("not a CrChF file".into());
+    }
+    let (count, table) = (u32_at(&d, CHUNK_TABLE_COUNT_AT).ok_or("short")?, u32_at(&d, CHUNK_TABLE_AT).ok_or("short")?);
+    let mut out = vec![];
+    for i in 0..count.min(MAX_CHUNKS) {
+        let t = table + i * CHUNK_ENTRY_BYTES;
+        let (Some(kind), Some(size), Some(off)) = (u16_at(&d, t), u32_at(&d, t + CHUNK_SIZE_AT), u32_at(&d, t + CHUNK_OFFSET_AT)) else { continue };
+        if kind != CHUNK_RENDER_NODES {
+            continue;
+        }
+        let Some(chunk) = d.get(off..off.saturating_add(size)) else { continue };
+        let (entities, _) = read_render_nodes(chunk);
+        for e in entities {
+            if let Some(geometry) = e.geometry {
+                out.push(SkyNode { geometry, matrix: e.matrix, material: e.mtl.unwrap_or_default(), name: e.name });
+            }
+        }
+    }
+    lock(cache).insert(system.to_string(), out.clone());
+    Ok(out)
+}
+
+/// The mesh of one brush geometry with its materials; `material` overrides the geometry's own (empty for none). Kept after the first read.
+pub fn mesh(p4k: &P4k, path: &str, material: &str) -> Option<Arc<SkyMesh>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<Arc<SkyMesh>>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let key = format!("{path}|{material}");
+    if let Some(v) = lock(cache).get(&key) {
+        return v.clone();
+    }
+    let built = build(p4k, path, material).map(Arc::new);
+    lock(cache).insert(key, built.clone());
+    built
+}
+
+fn build(p4k: &P4k, path: &str, material: &str) -> Option<SkyMesh> {
+    let ext = path.rfind('.').map_or(".cgf", |i| &path[i..]);
+    let entry = p4k.find_path(path, ext)?;
+    let opts = Options { with_render: true, with_collision: false, max_render_tris: Some(MAX_RENDER_TRIS), mtl_override: (!material.is_empty()).then(|| material.to_string()), with_frames: false };
+    let mut registry = MatRegistry::new(p4k);
+    let (_info, parts) = builder::build_scene(p4k, entry, &opts, &mut registry).ok()?;
+    let keys = registry.mat_keys();
+    let mut files: HashMap<String, Vec<mtl::SubMaterial>> = HashMap::new();
+    let (mut vb, mut ib) = (Vec::<u8>::new(), Vec::<u8>::new());
+    let (mut nv, mut ni) = (0u32, 0u32);
+    let mut out = vec![];
+    for p in parts.iter().filter(|p| p.kind == "render" && !p.verts.is_empty()) {
+        let (base, first) = (nv, ni);
+        vb.reserve(p.verts.len() * VERTEX_FLOATS * 4);
+        for (i, v) in p.verts.iter().enumerate() {
+            let uv = p.uv.get(i).copied().unwrap_or([0.0, 0.0]);
+            for f in [v[0] as f32, v[1] as f32, v[2] as f32, uv[0] as f32, uv[1] as f32] {
+                vb.extend(f.to_le_bytes());
+            }
+            nv += 1;
+        }
+        for t in &p.tris {
+            if t.iter().any(|&i| i as usize >= p.verts.len()) {
+                continue;
+            }
+            for i in t {
+                ib.extend((base + i).to_le_bytes());
+                ni += 1;
+            }
+        }
+        if ni == first {
+            continue;
+        }
+        let mut part = SkyPart { first, count: ni - first, shader: String::new(), diffuse: [1.0; 3], texture: String::new(), glow: 0.0, opacity: 1.0, name: String::new() };
+        if let Some((file, index)) = p.mat.and_then(|m| keys.get(&m)) {
+            let list = files.entry(file.clone()).or_insert_with(|| {
+                p4k.find_path(&format!("{}{MATERIAL_EXTENSION}", file.trim_end_matches(MATERIAL_EXTENSION)), MATERIAL_EXTENSION)
+                    .and_then(|e| p4k.read(e).ok())
+                    .and_then(|b| mtl::parse_mtl(&b).ok())
+                    .unwrap_or_default()
+            });
+            if let Some(sm) = list.get((*index).max(0) as usize) {
+                part.shader = sm.shader.clone();
+                part.diffuse = sm.diffuse;
+                part.opacity = sm.opacity;
+                part.glow = sm.glow;
+                part.name = sm.name.clone();
+                if let Some((_, f)) = sm.textures.iter().find(|(k, _)| k == SLOT_DIFFUSE) {
+                    part.texture = texture_path(f);
+                }
+            }
+        }
+        out.push(part);
+    }
+    if ni == 0 {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(8 + vb.len() + ib.len());
+    bytes.extend(nv.to_le_bytes());
+    bytes.extend(ni.to_le_bytes());
+    bytes.extend(vb);
+    bytes.extend(ib);
+    Some(SkyMesh { bytes, parts: out })
+}
+
+/// `{shader, params: {name: "value"}, cube, masks}` of the system's `Starfield` material: its public parameters, the archive path of its
+/// density-mask cube map (`TexSlot9`) and of its mask texture (`TexSlot1`). `None` when the system has no such material.
+pub fn starfield(p4k: &P4k, system: &str) -> Option<Value> {
+    let entry = p4k.find_path(&format!("{STARFIELD_FOLDER}{system}{MATERIAL_EXTENSION}"), MATERIAL_EXTENSION)?;
+    let subs = mtl::parse_mtl(&p4k.read(entry).ok()?).ok()?;
+    let m = subs.first()?;
+    let params: Map<String, Value> = m.params.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+    let slot = |name: &str| m.textures.iter().find(|(k, _)| k == name).map(|(_, f)| texture_path(f));
+    Some(json!({"shader": m.shader, "params": params, "cube": slot(SLOT_STARFIELD_CUBE), "masks": slot(SLOT_DIFFUSE)}))
+}
+
+/// One face of a cube map as PNG, at the largest level up to `max` pixels a side. `None` when the file is no cube map or cannot be decoded.
+pub fn cube_face_png(p4k: &P4k, path: &str, face: usize, max: usize) -> Option<Vec<u8>> {
+    let tex = DdsTexture::new(p4k, p4k.find_path(path, TEXTURE_EXTENSION)?, false).ok()?;
+    if tex.faces < CUBE_FACES || face >= tex.faces {
+        return None;
+    }
+    let i = (0..tex.mips).find(|&i| tex.available(i) && tex.dims[i].0.max(tex.dims[i].1) <= max).or_else(|| (0..tex.mips).rev().find(|&i| tex.available(i)))?;
+    let (w, h) = tex.dims[i];
+    let rgba = dds::decode(tex.format.name, &tex.level_slice(i, face)?, w, h).ok()?;
+    Some(png_rgba(w as u32, h as u32, &rgba))
+}
+
+/// A texture of the skybox (or of anything else under `.dds`) as PNG, up to `max` pixels a side.
+pub fn texture_png(p4k: &P4k, path: &str, max: usize) -> Option<Vec<u8>> {
+    let name = p4k.find_path(path, TEXTURE_EXTENSION)?.name.to_string();
+    crate::planet::map_png(p4k, &name, max)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_texture_name_becomes_its_dds_path() {
+        assert_eq!(texture_path("textures\\sky\\Neb_01.tif"), "textures/sky/Neb_01.dds");
+        assert_eq!(texture_path("a/b.dds"), "a/b.dds");
+        assert_eq!(texture_path("a/b"), "a/b.dds");
+    }
+
+    #[test]
+    fn little_endian_reads_stop_at_the_end() {
+        let d = [1u8, 0, 0, 0, 2, 0];
+        assert_eq!(u32_at(&d, 0), Some(1));
+        assert_eq!(u32_at(&d, 3), None);
+        assert_eq!(u16_at(&d, 4), Some(2));
+        assert_eq!(u16_at(&d, 5), None);
+        assert_eq!(u32_at(&d, usize::MAX), None);
+    }
+
+    #[test]
+    fn parts_and_nodes_have_the_names_the_viewer_reads() {
+        let node = SkyNode { geometry: "a.cgf".into(), matrix: [0.0; 12], material: String::new(), name: "n".into() };
+        assert_eq!(node.to_json()["geom"], "a.cgf");
+        let part = SkyPart { first: 3, count: 6, shader: "s".into(), diffuse: [1.0; 3], texture: "t.dds".into(), glow: 0.5, opacity: 1.0, name: "p".into() };
+        assert_eq!(part.to_json()["count"], 6);
+    }
+}

@@ -50,6 +50,7 @@ pub mod planetbase;
 pub mod planetsurface;
 pub mod planetsky;
 pub mod ships;
+pub mod skybox;
 pub mod shipsys;
 pub mod shops;
 pub mod shopsidx;
