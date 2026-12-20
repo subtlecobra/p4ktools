@@ -259,7 +259,7 @@ pub fn texture_png(p4k: &P4k, path: &str, max: usize) -> Option<Vec<u8>> {
 /// Smallest side of a level kept in a raw block-compressed chain: the viewer's graphics API wants whole blocks.
 pub const RAW_MIN_SIDE: usize = 4;
 /// The block formats served as they are (the GPU decodes them, so their high dynamic range and mip chain stay).
-pub const RAW_FORMATS: [&str; 4] = ["bc6h", "bc6hs", "bc7", "bc3"];
+pub const RAW_FORMATS: [&str; 5] = ["bc6h", "bc6hs", "bc7", "bc3", "rgba16f"];
 
 /// A texture as the game stores it: the compressed blocks of each mip from the largest one up to `max` pixels a side down to
 /// the last whole-block level.
@@ -271,11 +271,29 @@ pub struct RawTexture {
     pub bytes: Vec<u8>,
     /// The byte size of each level.
     pub sizes: Vec<usize>,
+    /// The size of the file's largest level, stored or not, and how many levels it has.
+    pub native: (usize, usize),
+    pub mips: usize,
 }
 
 impl RawTexture {
     pub fn to_json(&self) -> Value {
-        json!({"format": self.format, "w": self.width, "h": self.height, "sizes": self.sizes})
+        json!({"format": self.format, "w": self.width, "h": self.height, "sizes": self.sizes, "native": [self.native.0, self.native.1], "mips": self.mips})
+    }
+}
+
+/// What a texture is, in words (its format, faces, largest size and levels), for a reader who wonders why it is not served as blocks.
+pub fn texture_describe(p4k: &P4k, path: &str) -> String {
+    let Some(entry) = p4k.find_path(path, TEXTURE_EXTENSION) else { return "no such texture".into() };
+    let name = entry.name.to_string();
+    let Some(entry) = p4k.get(&name) else { return "not in the archive".into() };
+    match DdsTexture::new(p4k, entry, false) {
+        Ok(t) => format!("{} with {} face(s), {}x{} and {} levels", t.format.name, t.faces, t.width, t.height, t.mips),
+        Err(e) => {
+            let head = p4k.read(entry).unwrap_or_default();
+            let word = |at: usize| head.get(at..at + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+            format!("unreadable ({e}; pixel format flags {:#x}, fourcc {:#x}, {} bits, masks {:#x} {:#x} {:#x} {:#x})", word(80), word(84), word(88), word(92), word(96), word(100), word(104))
+        }
     }
 }
 
@@ -299,7 +317,7 @@ pub fn texture_raw(p4k: &P4k, path: &str, max: usize) -> Option<RawTexture> {
         sizes.push(level.len());
         bytes.extend(level);
     }
-    (!sizes.is_empty()).then_some(RawTexture { format: tex.format.name, width, height, bytes, sizes })
+    (!sizes.is_empty()).then_some(RawTexture { format: tex.format.name, width, height, bytes, sizes, native: (tex.width, tex.height), mips: tex.mips })
 }
 
 #[cfg(test)]
@@ -308,7 +326,7 @@ mod tests {
 
     #[test]
     fn a_raw_texture_describes_its_levels() {
-        let t = RawTexture { format: "bc6h", width: 8, height: 8, bytes: vec![0; 80], sizes: vec![64, 16] };
+        let t = RawTexture { format: "bc6h", width: 8, height: 8, bytes: vec![0; 80], sizes: vec![64, 16], native: (16, 16), mips: 5 };
         let j = t.to_json();
         assert_eq!(j["format"], "bc6h");
         assert_eq!(j["w"], 8);

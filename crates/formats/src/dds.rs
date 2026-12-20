@@ -59,6 +59,7 @@ pub fn format_info(dxgi: u32) -> Option<Format> {
         65 => fmt("a8", 1, 1, false),
         49 => fmt("rg8", 1, 2, false),
         93 => fmt("bgrx8", 1, 4, true),
+        10 => fmt("rgba16f", 1, 8, false),
         56 => fmt("r16", 1, 2, false),
         35 => fmt("rg16", 1, 4, false),
         DXGI_PRIVATE_BGR8 => fmt("bgr8", 1, 3, false),
@@ -216,7 +217,7 @@ pub fn decode_bc(fmt: &str, data: &[u8], w: usize, h: usize) -> Vec<u8> {
     }
 }
 
-/// RGBA bytes (w*h*4) for a decodable format name (DECODABLE).  BC4 and R8 are shown as grey, BC5 as R,G with B = 0, all opaque;
+/// RGBA bytes (w*h*4) for a decodable format name (DECODABLE) or `rgba16f` (decoded only where a caller asks for it, as the sky does).  BC4 and R8 are shown as grey, BC5 as R,G with B = 0, all opaque;
 /// BC4S is grey and BC5S is a tangent-space normal (x, y from the blocks, z = sqrt(1 - x^2 - y^2), each stored as
 /// (v * 0.5 + 0.5) * 255); BGRA8 is swizzled to RGBA.  Fails for anything else.
 pub fn decode(fmt: &str, data: &[u8], w: usize, h: usize) -> Result<Vec<u8>> {
@@ -229,6 +230,17 @@ pub fn decode(fmt: &str, data: &[u8], w: usize, h: usize) -> Result<Vec<u8>> {
             out[..m].copy_from_slice(&data[..m]);
             if fmt == "bgra8" {
                 out.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+            }
+            Ok(out)
+        }
+        // four half floats, tone mapped like BC6H
+        "rgba16f" => {
+            let mut out = vec![0u8; w * h * 4];
+            for (px, src) in out.chunks_exact_mut(4).zip(data.chunks_exact(8)) {
+                for c in 0..3 {
+                    px[c] = crate::bc6h::tonemap(crate::bc6h::half_to_f32(u16::from_le_bytes([src[2 * c], src[2 * c + 1]])));
+                }
+                px[3] = 255;
             }
             Ok(out)
         }
@@ -290,6 +302,10 @@ pub fn decode(fmt: &str, data: &[u8], w: usize, h: usize) -> Result<Vec<u8>> {
         _ => Err(Error::msg(format!("cannot decode {} here", fmt))),
     }
 }
+
+/// DXGI code of R16G16B16A16_FLOAT, and the legacy FourCC value (D3DFMT_A16B16G16R16F) the game's older nebula pictures use for it.
+pub const DXGI_RGBA16F: u32 = 10;
+const D3DFMT_RGBA16F: u32 = 113;
 
 /// Private pseudo-DXGI code for packed 24-bit B8G8R8 (no DXGI equivalent).
 pub const DXGI_PRIVATE_BGR8: u32 = 1000;
@@ -355,6 +371,8 @@ pub fn parse_header(d: &[u8]) -> Option<Header> {
             b"DXT5" => Some(DXGI_BC3),
             b"ATI1" | b"BC4U" => Some(80),
             b"ATI2" | b"BC5U" => Some(83),
+            // the old D3DFMT_A16B16G16R16F (113), stored as the four half floats of DXGI 10
+            _ if u32_at(d, 84).ok() == Some(D3DFMT_RGBA16F) => Some(DXGI_RGBA16F),
             _ => None,
         };
         if dx.is_none() && fourcc == b"\0\0\0\0" {
@@ -473,6 +491,14 @@ mod tests {
         for n in ["a8", "rg8", "bgrx8", "r16", "rg16", "bgr8", "bc6h", "bc6hs"] {
             assert!(DECODABLE.contains(&n), "{}", n);
         }
+        // half floats: the legacy FourCC 113 and DXGI 10, tone mapped (1.0 stays near white, 0 is black)
+        let mut half = legacy_header(0x4, 64, [0; 4], 0);
+        half[84..88].copy_from_slice(&113u32.to_le_bytes());
+        assert_eq!(parse_header(&half).unwrap().dxgi, Some(DXGI_RGBA16F));
+        let px = decode("rgba16f", &[0, 0, 0, 0x3c, 0, 0, 0, 0x3c], 1, 1).unwrap();
+        assert_eq!(px[0], 0);
+        assert!(px[1] > 240 && px[3] == 255);
+        assert_eq!(format_info(10).unwrap().bytes, 8);
         assert_eq!(format_info(49).unwrap().name, "rg8");
         assert_eq!(format_info(93).unwrap().name, "bgrx8");
         assert_eq!(format_info(95).unwrap().name, "bc6h");
