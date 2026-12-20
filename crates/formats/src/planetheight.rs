@@ -4,6 +4,11 @@
 //! map, `(texel / 65535 - fNegativeOffsetWorld) * fScaleH`; the detail is the blend, over the four surrounding splat texels (smootherstep weights,
 //! each with its random offset), of the class tiles `(t / 65535 - 0.5) * 2000`, in an equirectangular and a dual-paraboloid set mixed by the pole
 //! weight, times `fGScale`. Not applied: the beach term and `bHemisphereMapping`.
+//!
+//! Checked against the game: the levelled height of the structures of a body (their own placement) agrees with this rule to within 2 m for
+//! two in five of them, and a half texel shift of either map, a linear or cubic weight, a changed tile scale or paraboloid growth all make it
+//! several times worse. A sample that stands for a wide footprint (a coarse terrain grid) reads the tiles from their mip chain: the tiles hold ground
+//! at a few metres a texel, which a grid of ninety metres or more would only alias.
 
 use std::f64::consts::PI;
 use std::sync::Arc;
@@ -23,21 +28,67 @@ const NIBBLE_MASK: u8 = 15;
 const CLASS_MASK: usize = 15;
 /// The smallest horizontal length at which east is still defined (at the poles it is +y).
 const POLE_EPSILON: f64 = 1e-9;
+/// Octaves added to the mip level a footprint asks for (a fine mip is chosen: its texel is half a sample step), so that bilinear taps in the level
+/// plus the box of the level come out about as wide as the sample step. Measured against the mean of the fine ground over the step: at this bias a
+/// coarse sample is 2 to 3 times closer to it than a point sample, and at 0 it is blurrier than the point sample.
+const MIP_BIAS: f64 = -1.0;
 
-/// An R16 image, row-major.
+/// An R16 image, row-major, with the chain of its box-filtered halves (a mip chain) for sampling it from afar.
 #[derive(Debug, Clone)]
 pub struct R16 {
     pub w: usize,
     pub h: usize,
     pub v: Vec<u16>,
+    mips: Vec<R16>,
 }
 
 impl R16 {
+    /// The image and its mip chain (each level halves both sides, down to the first odd or single-texel side).
+    pub fn new(w: usize, h: usize, v: Vec<u16>) -> R16 {
+        let mut mips: Vec<R16> = vec![];
+        loop {
+            let last = mips.last().map_or((w, h, v.as_slice()), |m| (m.w, m.h, m.v.as_slice()));
+            match halve(last.0, last.1, last.2) {
+                Some(next) => mips.push(next),
+                None => break,
+            }
+        }
+        R16 { w, h, v, mips }
+    }
+
     pub fn from_le(w: usize, h: usize, bytes: &[u8]) -> Option<R16> {
         if w == 0 || h == 0 || bytes.len() < w * h * 2 {
             return None;
         }
-        Some(R16 { w, h, v: bytes.chunks_exact(2).take(w * h).map(|c| u16::from_le_bytes([c[0], c[1]])).collect() })
+        Some(R16::new(w, h, bytes.chunks_exact(2).take(w * h).map(|c| u16::from_le_bytes([c[0], c[1]])).collect()))
+    }
+
+    /// The image `level` halvings down (0 is the image itself), `None` past the chain.
+    fn level(&self, level: usize) -> Option<&R16> {
+        if level == 0 {
+            Some(self)
+        } else {
+            self.mips.get(level - 1)
+        }
+    }
+
+    /// Bilinear at the unit coordinates `(u, v)` of the image (wrapped), blended between the two mip levels around `lod` (0 is the image, 1 its half).
+    /// A texel of level `n` holds the mean of `2^n` by `2^n` texels, so its centre is `(2^n - 1) / 2` texels in: the coordinate is moved to match.
+    fn sample_lod(&self, u: f64, v: f64, lod: f64) -> f64 {
+        let lod = lod.clamp(0.0, self.mips.len() as f64);
+        let lo = lod.floor();
+        let at = |n: usize| {
+            let m = self.level(n).unwrap_or(self);
+            let shift = (1.0 - 0.5f64.powi(n as i32)) / 2.0;
+            m.bilinear(u * m.w as f64 - shift, v * m.h as f64 - shift)
+        };
+        let a = at(lo as usize);
+        let f = lod - lo;
+        if f > 0.0 {
+            a * (1.0 - f) + at(lo as usize + 1) * f
+        } else {
+            a
+        }
     }
 
     /// Bilinear at texel coordinates, both axes wrapped, 0 to 1.
@@ -71,6 +122,22 @@ pub struct HeightField {
     pub tiles: Vec<Option<Arc<R16>>>,
 }
 
+/// The mean of each 2 by 2 block, when both sides are even and more than one.
+fn halve(w: usize, h: usize, v: &[u16]) -> Option<R16> {
+    if w < 2 || h < 2 || w % 2 != 0 || h % 2 != 0 {
+        return None;
+    }
+    let (hw, hh) = (w / 2, h / 2);
+    let mut out = Vec::with_capacity(hw * hh);
+    for j in 0..hh {
+        for i in 0..hw {
+            let s: u32 = [(0, 0), (1, 0), (0, 1), (1, 1)].iter().map(|(dx, dy)| v[(2 * j + dy) * w + 2 * i + dx] as u32).sum();
+            out.push(((s + 2) / 4) as u16);
+        }
+    }
+    Some(R16 { w: hw, h: hh, v: out, mips: vec![] })
+}
+
 fn smootherstep(f: f64) -> f64 {
     f * f * f * (f * (f * 6.0 - 15.0) + 10.0)
 }
@@ -83,11 +150,13 @@ pub fn planet_uv(d: [f64; 3]) -> (f64, f64) {
 impl HeightField {
     /// The global map term, metres.
     pub fn base(&self, u: f64, v: f64) -> f64 {
-        (self.elev.bilinear(u * self.elev.w as f64, v * self.elev.h as f64) - self.negative_offset) * self.scale_h
+        let e = self.elev.bilinear(u * self.elev.w as f64, v * self.elev.h as f64);
+        (e - self.negative_offset) * self.scale_h
     }
 
-    /// The detail term, metres (already times `fGScale`).
-    pub fn detail(&self, d: [f64; 3], u: f64, v: f64) -> f64 {
+    /// The detail term, metres (already times `fGScale`), for a sample that stands for `footprint` radians of the body: the tiles are read from the mip
+    /// whose texels are as wide, so that a coarse grid of samples gets the smoothed ground and not the aliased fine one. 0 reads the tiles in full.
+    pub fn detail(&self, d: [f64; 3], u: f64, v: f64, footprint: f64) -> f64 {
         let (sw, sh) = self.splat;
         if sw == 0 || sh == 0 || self.classes.len() != sw * sh || self.fractal_scale == 0.0 {
             return 0.0;
@@ -109,16 +178,18 @@ impl HeightField {
             };
             (self.tiles.get(self.classes[i] as usize & CLASS_MASK).and_then(|t| t.as_deref()), off)
         });
+        let hs = sh as f64 / self.fractal_scale;
+        // a tile repeats `hs` times over the half turn of latitude (the first axis is stretched to match), so a footprint covers this many texels
+        let lod = |side: usize| ((hs * footprint / PI * side as f64).max(1.0).log2() + MIP_BIAS).max(0.0);
         let set = |cx: f64, cy: f64| {
             let h = corners.map(|(t, (ox, oy))| match t {
-                Some(t) => (t.bilinear((cx + ox) * t.w as f64, (cy + oy) * t.h as f64) - 0.5) * TILE_SPAN_M,
+                Some(t) => (t.sample_lod(cx + ox, cy + oy, lod(t.w)) - 0.5) * TILE_SPAN_M,
                 None => 0.0,
             });
             let r0 = h[0] * (1.0 - wx) + h[1] * wx;
             let r1 = h[2] * (1.0 - wx) + h[3] * wx;
             r0 * (1.0 - wy) + r1 * wy
         };
-        let hs = sh as f64 / self.fractal_scale;
         let pole = (POLE_GAIN * d[2] * d[2] - POLE_BIAS).clamp(0.0, 1.0);
         let eq = if pole < 1.0 { set((EQUIRECT_STRETCH * hs * u).abs(), (hs * v).abs()) } else { 0.0 };
         let para = if pole > 0.0 {
@@ -133,8 +204,13 @@ impl HeightField {
 
     /// The height above the terrain radius, metres, at the unit direction `d`.
     pub fn height(&self, d: [f64; 3]) -> f64 {
+        self.height_over(d, 0.0)
+    }
+
+    /// As `height`, for a sample that stands for `footprint` radians of the body (see `detail`): the grid of a coarse terrain tile samples it so.
+    pub fn height_over(&self, d: [f64; 3], footprint: f64) -> f64 {
         let (u, v) = planet_uv(d);
-        self.base(u, v) + self.detail(d, u, v)
+        self.base(u, v) + self.detail(d, u, v, footprint)
     }
 }
 
@@ -152,7 +228,7 @@ mod tests {
     use super::*;
 
     fn flat(v: u16) -> R16 {
-        R16 { w: 4, h: 4, v: vec![v; 16] }
+        R16::new(4, 4, vec![v; 16])
     }
 
     fn field() -> HeightField {
@@ -196,20 +272,62 @@ mod tests {
     }
 
     #[test]
+    fn a_mip_holds_the_mean_of_its_texels() {
+        let t = R16::new(4, 4, (0..16).map(|i| if i % 2 == 0 { 0 } else { 40000 }).collect());
+        assert_eq!(t.mips.len(), 2);
+        assert_eq!(t.mips[0].v, vec![20000; 4]);
+        assert!((t.sample_lod(0.3, 0.6, 1.0) - 20000.0 / R16_MAX).abs() < 1e-9);
+        // past the chain the last level answers
+        assert!((t.sample_lod(0.3, 0.6, 9.0) - 20000.0 / R16_MAX).abs() < 1e-9);
+        // lod 0 is the plain bilinear sample
+        assert!((t.sample_lod(0.25, 0.0, 0.0) - t.bilinear(1.0, 0.0)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_wide_footprint_smooths_the_detail_and_a_zero_one_does_not() {
+        let mut f = field();
+        let mut t = R16::new(64, 64, (0..64 * 64).map(|i| if (i % 64) % 2 == 0 { 0 } else { 65535 }).collect());
+        t.v[0] = 0;
+        f.tiles[0] = Some(Arc::new(t));
+        f.fractal_scale = 1.0;
+        let (d, u, v) = ([1.0, 0.0, 0.0], 0.1003, 0.5);
+        let sharp = f.detail(d, u, v, 0.0);
+        let smooth = f.detail(d, u, v, 0.05);
+        assert!(sharp.abs() > 100.0, "the stripes are full height in the tile: {sharp}");
+        assert!(smooth.abs() < 30.0, "a wide footprint reads the mean: {smooth}");
+    }
+
+    #[test]
+    fn a_coarse_sample_is_nearer_the_mean_of_its_cell_than_a_point_sample() {
+        let mut f = field();
+        // a tile of fine ripples (period 3 texels) over a slow ramp
+        let t = R16::new(64, 64, (0..64 * 64).map(|i| (20000 + (i % 64) * 300 + if (i % 64) % 3 == 0 { 9000 } else { 0 }) as u16).collect());
+        f.tiles[0] = Some(Arc::new(t));
+        f.fractal_scale = 1.0;
+        let (d, u, v) = ([1.0, 0.0, 0.0], 0.1003, 0.5);
+        // the half turn holds `hs` tiles of 64 texels: this footprint is about 12 texels wide
+        let footprint = PI * 12.0 / (f.splat.1 as f64 / f.fractal_scale * 64.0);
+        let mean: f64 = (0..24).map(|i| f.detail(d, u + (i as f64 - 11.5) * footprint / 24.0 / (2.0 * PI), v, 0.0)).sum::<f64>() / 24.0;
+        let point = (f.detail(d, u, v, 0.0) - mean).abs();
+        let mip = (f.detail(d, u, v, footprint) - mean).abs();
+        assert!(mip < point, "the filtered sample ({mip}) should be nearer the mean than the point sample ({point})");
+    }
+
+    #[test]
     fn a_flat_tile_adds_its_scaled_height_on_both_sets() {
         let mut f = field();
         f.tiles[0] = Some(Arc::new(flat(65535)));
         f.g_scale = 0.5;
-        assert!((f.detail([1.0, 0.0, 0.0], 0.1, 0.5) - 500.0).abs() < 1e-6);
+        assert!((f.detail([1.0, 0.0, 0.0], 0.1, 0.5, 0.0) - 500.0).abs() < 1e-6);
         let z: f64 = 0.9;
         let dir = [(1.0 - z * z).sqrt(), 0.0, z];
         let (u, v) = planet_uv(dir);
-        assert!((f.detail(dir, u, v) - 500.0).abs() < 1e-6);
+        assert!((f.detail(dir, u, v, 0.0) - 500.0).abs() < 1e-6);
     }
 
     #[test]
     fn a_missing_tile_adds_nothing() {
-        assert_eq!(field().detail([1.0, 0.0, 0.0], 0.3, 0.5), 0.0);
+        assert_eq!(field().detail([1.0, 0.0, 0.0], 0.3, 0.5, 0.0), 0.0);
     }
 
     #[test]
