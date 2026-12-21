@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use p4k_formats::adb;
 use p4k_formats::ivo::{self, Node};
-use p4k_formats::socpak::{compose, IDENT};
+use p4k_formats::socpak::{self, compose, IDENT};
 use p4k::P4k;
 use rayon::prelude::*;
 use serde_json::{json, Map, Value};
@@ -46,7 +46,7 @@ use crate::materials::{rnd, MatRegistry};
 use crate::mfd;
 use crate::overlay::Overlay;
 use crate::panelstyle::PanelStyle;
-use crate::socpak_scene::{collect_instances_cat, missing_geometry_note, no_geometry_note, prefetch_containers, prefetched_classes, summarise, Instance, Stats, Tag};
+use crate::socpak_scene::{collect_instances, collect_instances_cat, missing_geometry_note, no_geometry_note, prefetch_containers, prefetched_classes, summarise, Instance, Stats, Tag};
 
 mod inter;
 use inter::{compile_elevators, compile_interactables, door_key, Car, Ctx, Leaf, Tagged};
@@ -247,6 +247,9 @@ pub struct ZoneSpec {
     /// archive path of the exterior model (drawn at the origin)
     pub hull: Option<String>,
     pub extras: Vec<Extra>,
+    /// Containers that place `entry` among others (its parent's file, a plain zone only): the containers they place at the very same
+    /// spot as `entry` light it too, because the game places a room's shell and its lamps as sibling containers (see `companion_lights`).
+    pub lights_in: Vec<String>,
     pub livery: Option<Livery>,
     /// lines the caller wants in the info notes
     pub extra_notes: Vec<String>,
@@ -743,6 +746,119 @@ fn compile_volumes(stats: &Stats) -> VolOut {
     }
 }
 
+/// How far beyond the pieces of a room a companion's light still counts as the room's (metres): the pieces are placed by their corner.
+const COMPANION_LIGHT_MARGIN: f64 = 4.0;
+
+/// The point is within `margin` of the box around `places`.
+fn within_margin(places: &[[f64; 3]], p: [f64; 3], margin: f64) -> bool {
+    (0..3).all(|a| {
+        let lo = places.iter().map(|q| q[a]).fold(f64::MAX, f64::min);
+        let hi = places.iter().map(|q| q[a]).fold(f64::MIN, f64::max);
+        p[a] >= lo - margin && p[a] <= hi + margin
+    })
+}
+
+/// The most container files read looking for the siblings of a room.
+const COMPANION_SEARCH_FILES: usize = 400;
+/// The deepest the search goes down the containers of containers.
+const COMPANION_SEARCH_DEPTH: usize = 6;
+/// Two placements this near (metres, matrix entries) are the same place.
+const SAME_SPOT: f64 = 0.01;
+
+/// A container entity of a container file: its file (as the archive names it) and where it stands in that container.
+struct Placed {
+    file: String,
+    m: [f64; 12],
+}
+
+fn placed_in(p4k: &P4k, entry: &p4k::Entry) -> Vec<Placed> {
+    let Ok(data) = p4k.read(entry) else { return vec![] };
+    let Ok((ents, _)) = socpak::read_entities(&data, None, None) else { return vec![] };
+    ents.iter().filter_map(|e| Some(Placed { file: e.container.as_deref()?.to_lowercase().replace('\\', "/"), m: e.matrix })).collect()
+}
+
+fn same_file(a: &str, b: &str) -> bool {
+    a.trim_start_matches("data/") == b.trim_start_matches("data/")
+}
+
+/// The inverse of a placement made of a turn and a move (no scale).
+fn rigid_inverse(m: &[f64; 12]) -> [f64; 12] {
+    let mut out = [0.0; 12];
+    for i in 0..3 {
+        for j in 0..3 {
+            out[4 * i + j] = m[4 * j + i];
+        }
+        out[4 * i + 3] = -(0..3).map(|j| out[4 * i + j] * m[4 * j + 3]).sum::<f64>();
+    }
+    out
+}
+
+/// The containers among `kids` standing at the same spot as a placement of `entry`, each with the matrix that takes its inside to the
+/// inside of `entry` (the two need not be turned alike: the lamps of the medbay are turned half a round from the room);
+/// `None` when `entry` is not among them.  A floor places the same room many times, each with its lamps beside it, and a capture does not
+/// say which of them it is, so the first placement found with each container is the one: they are placed alike every time.
+fn siblings_of(kids: &[Placed], entry: &str) -> Option<Vec<(String, [f64; 12])>> {
+    let rooms: Vec<&Placed> = kids.iter().filter(|k| same_file(&k.file, entry)).collect();
+    if rooms.is_empty() {
+        return None;
+    }
+    let mut out: Vec<(String, [f64; 12])> = vec![];
+    for me in rooms {
+        let back = rigid_inverse(&me.m);
+        for k in kids.iter().filter(|k| !same_file(&k.file, entry) && (0..3).all(|a| (k.m[4 * a + 3] - me.m[4 * a + 3]).abs() <= SAME_SPOT)) {
+            if !out.iter().any(|(f, _)| *f == k.file) {
+                out.push((k.file.clone(), compose(&back, &k.m)));
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The containers that stand at the same spot as `entry` (see `siblings_of`), in the first container down from `roots` that places it.
+fn companions_of(p4k: &P4k, entry: &str, roots: &[String]) -> Vec<(String, [f64; 12])> {
+    let mut seen = HashSet::new();
+    let mut pending: Vec<(String, usize)> = roots.iter().map(|r| (r.to_lowercase().replace('\\', "/"), 0)).collect();
+    pending.reverse();
+    while let Some((name, depth)) = pending.pop() {
+        if seen.len() >= COMPANION_SEARCH_FILES || !seen.insert(name.clone()) {
+            continue;
+        }
+        let Some(file) = p4k.find_path(&name, ".socpak") else { continue };
+        let kids = placed_in(p4k, file);
+        if let Some(beside) = siblings_of(&kids, entry) {
+            return beside;
+        }
+        if depth < COMPANION_SEARCH_DEPTH {
+            pending.extend(kids.into_iter().rev().map(|k| (k.file, depth + 1)));
+        }
+    }
+    vec![]
+}
+
+/// The lights and probes of the containers that stand beside `entry` (see `companions_of`, searched from `roots`), kept when they stand within
+/// the bounds of the zone's own instances `out`.
+///
+/// EMPIRICAL: the medbay of Ruin Station (`rstop_medroom_rundown_1`) has no light entity at all, and its lamps (22 light group members)
+/// are in `rstop_medrooom_rundown_1_occu_001`, which the floor container places at the very same position, as a sibling.  The capture
+/// has the lamps' container only for other floors, so it is the archive that says which one belongs.  Only the lights are taken (the
+/// sibling's props are a place of their own), and only those inside the bounds, so that containers that all stand at their parent's
+/// origin do not light each other.
+fn companion_lights(p4k: &P4k, entry: &str, roots: &[String], out: &[Rec], max: usize, items: Option<&dyn crate::items::ItemMaterialSource>) -> Vec<(Value, String, [f64; 12])> {
+    if out.is_empty() || roots.is_empty() {
+        return vec![];
+    }
+    let places: Vec<[f64; 3]> = out.iter().map(|r| [r.m[3], r.m[7], r.m[11]]).collect();
+    let inside = |m: &[f64; 12]| within_margin(&places, [m[3], m[7], m[11]], COMPANION_LIGHT_MARGIN);
+    let mut found = vec![];
+    for (name, to_room) in companions_of(p4k, &entry.to_lowercase().replace('\\', "/"), roots) {
+        let Some(file) = p4k.find_path(&name, ".socpak") else { continue };
+        let mut scratch = Stats::with_max(max);
+        collect_instances(p4k, file, &to_room, 0, &mut vec![], &mut scratch, &HashSet::new(), None, items);
+        found.extend(scratch.lights.into_iter().filter(|(_, _, m)| inside(m)));
+    }
+    found
+}
+
 /// Light entities for the editor-style icons and gizmos (see `socpak::light_info`).  LightBox entities become boxes in the volumes
 /// feed; EnvironmentLight becomes an icon-only 'Env' light.
 fn compile_lights(stats: &Stats) -> (Vec<u8>, Counts) {
@@ -928,6 +1044,11 @@ impl<'a> Zone<'a> {
                 let entry = p4k.get(name).ok_or_else(|| format!("KeyError: {}", name))?;
                 collect_instances_cat(p4k, entry, &IDENT, 0, &mut collected, &mut stats, &HashSet::new(), spec.only_soc.as_deref(), isrc, cat);
                 out.extend(collected.drain(..).map(to_rec));
+                let near = companion_lights(p4k, name, &spec.lights_in, &out, spec.max_instances.unwrap_or(usize::MAX), isrc);
+                if !near.is_empty() {
+                    stats.notes.push(format!("{} lights and probes of the containers beside it", near.len()));
+                }
+                stats.lights.extend(near);
                 // models added to a container by the caller (the loot map's crates): plain instances of the zone, so they go through the
                 // zone's one material registry and are drawn by the viewer's own pipeline (layered shaders, MeshDecal, palettes).  Nothing
                 // interactive (no catalog tag).  The palette is the caller's (the class's own TintPaletteRef): the branding sticker of a loot
@@ -2373,6 +2494,47 @@ impl ZoneJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_companion_light_counts_only_near_the_pieces_of_the_room() {
+        let room = [[0.0, 0.0, 0.0], [10.0, 6.0, 3.0]];
+        assert!(within_margin(&room, [5.0, 3.0, 1.0], 4.0));
+        assert!(within_margin(&room, [13.9, -3.9, 0.0], 4.0));
+        assert!(!within_margin(&room, [14.1, 3.0, 1.0], 4.0));
+        assert!(!within_margin(&room, [5.0, 3.0, -4.1], 4.0));
+        assert!(!within_margin(&[], [0.0; 3], 4.0));
+    }
+
+    #[test]
+    fn the_siblings_of_a_room_stand_at_its_spot_and_come_with_the_matrix_to_its_inside() {
+        let at = |x: f64, y: f64, z: f64| [1.0, 0.0, 0.0, x, 0.0, 1.0, 0.0, y, 0.0, 0.0, 1.0, z];
+        let half_round = |x: f64, y: f64, z: f64| [-1.0, 0.0, 0.0, x, 0.0, -1.0, 0.0, y, 0.0, 0.0, 1.0, z];
+        let kid = |file: &str, m: [f64; 12]| Placed { file: file.to_owned(), m };
+        let kids = vec![
+            kid("data/x/room.socpak", at(1.0, 2.0, 3.0)),
+            kid("data/x/lamps.socpak", half_round(1.0, 2.0, 3.0)),
+            kid("data/x/lamps.socpak", half_round(1.0, 2.0, 3.0)),
+            kid("data/x/other_floor.socpak", at(1.0, 2.0, 35.0)),
+            kid("data/x/room.socpak", at(1.0, 2.0, -29.0)),
+            kid("data/x/more_lamps.socpak", at(1.0, 2.0, -29.000002)),
+        ];
+        let found = siblings_of(&kids, "x/room.socpak").unwrap();
+        assert_eq!(found.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>(), ["data/x/lamps.socpak", "data/x/more_lamps.socpak"]);
+        // a lamp one metre along the lamps' own x is one metre the other way along the room's x
+        let m = found[0].1;
+        let p = [m[0] + m[3], m[4] + m[7], m[8] + m[11]];
+        assert!((p[0] + 1.0).abs() < 1e-9 && (p[1] - 0.0).abs() < 1e-9 && (p[2] - 0.0).abs() < 1e-9);
+        assert!(siblings_of(&kids, "x/missing.socpak").is_none());
+    }
+
+    #[test]
+    fn the_inverse_of_a_placement_undoes_it() {
+        let m = [0.0, -1.0, 0.0, 5.0, 1.0, 0.0, 0.0, -2.0, 0.0, 0.0, 1.0, 7.0];
+        let id = compose(&rigid_inverse(&m), &m);
+        for (a, b) in id.iter().zip(IDENT.iter()) {
+            assert!((a - b).abs() < 1e-12);
+        }
+    }
 
     #[test]
     fn sub_keys_sort() {
