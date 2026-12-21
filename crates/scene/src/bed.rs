@@ -578,7 +578,7 @@ pub fn one_shot(ch: &Character, kind: &OneShotKind, enter: bool, stem: &str) -> 
     Some(OneShot { key, secs: cl.seconds, frames, root })
 }
 
-/// The one-shot catalogue: `{kinds: {idle_role: {idle, enter: [{role, secs, rel}], exit: [...]}}}`.  `rel` is where the person stands at the
+/// The one-shot catalogue: `{kinds: {idle_role: {enter: [{role, secs, rel}], exit: [...]}}}`.  `rel` is where the person stands at the
 /// standing end of the clip, `[x, y, z, yaw]` in the frame of the idle they settle into (the lying frame of a bed, the pelvis frame of a seat).
 pub fn clip_table(ch: &Character) -> Value {
     let mut kinds = serde_json::Map::new();
@@ -594,7 +594,7 @@ pub fn clip_table(ch: &Character) -> Value {
                 })
                 .collect()
         };
-        kinds.insert(kind.idle_role.to_string(), json!({"idle": ch.clip_by_stem(kind.idle), "enter": list(true), "exit": list(false)}));
+        kinds.insert(kind.idle_role.to_string(), json!({"enter": list(true), "exit": list(false)}));
     }
     json!({"kinds": kinds})
 }
