@@ -61,6 +61,22 @@ pub fn ocean_waves(sm: &mtl::SubMaterial, normal: Option<String>) -> Value {
     json!({"tiling": num("WaveTiling"), "intensity": num("WaveIntensityXY"), "detail_tiling": num("WaveDetailTiling"), "detail_strength": num("WaveDetailStrength"), "normal": normal})
 }
 
+/// The texture slot of the ocean material that holds its foam picture.
+pub const OCEAN_FOAM_SLOT: &str = "TexSlot3";
+
+/// The foam numbers of an ocean material: `{ global_amount, shore_amount, contact_amount, crest_amount, whiteness, uv_scale, bubbles_scale,
+/// distance_falloff, texture }` (`FoamGlobalAmount`, `FoamShoreAmount`, `ContactFoamAmount`, `FoamCrestAmount`, `FoamWhiteness`, `UVScaleFoam`,
+/// `UVScaleFoamBubbles`, `ShorelineDistanceFalloff`; a number the material does not give is `null`), and `texture`, the archive path of the foam
+/// picture the material names in `OCEAN_FOAM_SLOT` (`null` when it names none or the archive does not hold it).
+pub fn ocean_foam(sm: &mtl::SubMaterial, texture: Option<String>) -> Value {
+    let num = |k: &str| -> Value { sm.params.iter().find(|(n, _)| n == k).and_then(|(_, v)| v.trim().parse::<f64>().ok()).map_or(Value::Null, |v| json!(v)) };
+    json!({
+        "global_amount": num("FoamGlobalAmount"), "shore_amount": num("FoamShoreAmount"), "contact_amount": num("ContactFoamAmount"), "crest_amount": num("FoamCrestAmount"),
+        "whiteness": num("FoamWhiteness"), "uv_scale": num("UVScaleFoam"), "bubbles_scale": num("UVScaleFoamBubbles"), "distance_falloff": num("ShorelineDistanceFalloff"),
+        "texture": texture,
+    })
+}
+
 /// `sky_params` plus archive lookups: `ocean.colors` (the ocean material's `Diffuse`, `WaterShorelineTintColor`, `WaterSurfaceColorVariation`,
 /// linear RGB as stored) and `maps` = `{thin, gpm, types}` archive paths (`null` when absent) with `missing` naming the ones the definition
 /// names but the archive does not hold.
@@ -101,6 +117,7 @@ pub fn sky_info(p4k: &P4k, def: &Value) -> Value {
                 Some(sm) => {
                     s["ocean"]["colors"] = json!({"diffuse": sm.diffuse, "shoreline": rgb(&sm, "WaterShorelineTintColor"), "variation": rgb(&sm, "WaterSurfaceColorVariation"), "shader": sm.shader});
                     s["ocean"]["waves"] = ocean_waves(&sm, dds_path(p4k, sm.texture(OCEAN_NORMAL_SLOT).unwrap_or("")));
+                    s["ocean"]["foam"] = ocean_foam(&sm, dds_path(p4k, sm.texture(OCEAN_FOAM_SLOT).unwrap_or("")));
                 }
                 None => missing.push(format!("ocean material: {}", path)),
             }
@@ -141,11 +158,11 @@ mod tests {
             shader: "PlanetOcean".into(),
             surface: String::new(),
             gen_mask: String::new(),
-            textures: vec![(OCEAN_NORMAL_SLOT.into(), "a/b_ddn.tif".into())],
+            textures: vec![(OCEAN_NORMAL_SLOT.into(), "a/b_ddn.tif".into()), (OCEAN_FOAM_SLOT.into(), "a/foam.tif".into())],
             tiles: vec![],
             texmods: vec![],
             layers: vec![],
-            params: vec![("WaveTiling".into(), "2.5".into()), ("WaveIntensityXY".into(), "0.7".into()), ("WaveDetailTiling".into(), "oops".into())],
+            params: vec![("WaveTiling".into(), "2.5".into()), ("WaveIntensityXY".into(), "0.7".into()), ("WaveDetailTiling".into(), "oops".into()), ("FoamShoreAmount".into(), "1.5".into()), ("FoamWhiteness".into(), "0.6".into())],
             diffuse: [0.1, 0.2, 0.3],
             opacity: 1.0,
             emissive: [0.0; 3],
@@ -162,5 +179,35 @@ mod tests {
         assert_eq!(w["intensity"], 0.7);
         assert!(w["detail_tiling"].is_null() && w["detail_strength"].is_null());
         assert_eq!(w["normal"], "x.dds");
+    }
+
+    #[test]
+    fn an_ocean_material_gives_its_foam_numbers() {
+        let sm = mtl::SubMaterial {
+            name: String::new(),
+            shader: "PlanetOcean".into(),
+            surface: String::new(),
+            gen_mask: String::new(),
+            textures: vec![(OCEAN_FOAM_SLOT.into(), "a/foam.tif".into())],
+            tiles: vec![],
+            texmods: vec![],
+            layers: vec![],
+            params: vec![("FoamShoreAmount".into(), "1.5".into()), ("FoamWhiteness".into(), "0.6".into()), ("UVScaleFoam".into(), "x".into())],
+            diffuse: [0.0; 3],
+            opacity: 1.0,
+            emissive: [0.0; 3],
+            specular: [0.0; 3],
+            shininess: 0.0,
+            alpha_test: 0.0,
+            glow: 0.0,
+            glow_amount: None,
+            diffuse_tex: None,
+        };
+        assert_eq!(sm.texture(OCEAN_FOAM_SLOT), Some("a/foam.tif"));
+        let f = ocean_foam(&sm, Some("x.dds".into()));
+        assert_eq!(f["shore_amount"], 1.5);
+        assert_eq!(f["whiteness"], 0.6);
+        assert!(f["uv_scale"].is_null() && f["global_amount"].is_null());
+        assert_eq!(f["texture"], "x.dds");
     }
 }
