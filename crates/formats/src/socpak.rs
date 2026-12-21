@@ -249,11 +249,11 @@ pub fn light_info(root: &Element) -> Option<Value> {
 
 /// Parameters of one light element (a `Light` entity or a `BakedInLights/Light` member of a LightGroup); `radius0` = the radius when sizeParams has none.
 /// Beyond `light_info`'s editor fields: `intensity` (defaultState), `fogm` (fogMultiplier), `att` (attenuationTweak), `obj` / `fog` (affectsObjects / affectsFog),
-/// `spec` (specularMultiplier).  Units of `intensity` against the engine's radiance: see docs/cave_rendering.md (EMPIRICAL data, the scale is not CONFIRMED).
+/// `spec` (specularMultiplier), `shadow` / `shadowNear` / `shadowDist` (shadowParams: shadowCasting, projectorNearPlane, maxShadowCastDist; a light without shadowParams casts none).  Units of `intensity` against the engine's radiance: see docs/cave_rendering.md (EMPIRICAL data, the scale is not CONFIRMED).
 pub fn light_params(root: &Element, radius0: f64) -> Value {
     let mut out = json!({"kind": "light", "guid": root.get("EntityCryGUID"), "type": "None", "radius": radius0, "bulb": 0.0,
         "color": null, "temp": null, "intensity": 1.0, "fov": 90.0, "plane": [1.0, 1.0], "active": true, "flare": false,
-        "fogm": 1.0, "att": 1.0, "obj": true, "fog": true, "spec": 1.0});
+        "fogm": 1.0, "att": 1.0, "obj": true, "fog": true, "spec": 1.0, "shadow": false, "shadowNear": 0.0, "shadowDist": 0.0});
     let Some(comp) = find_desc(root, "EntityComponentLight") else { return out };
     out["type"] = json!(get_t(comp, "lightType").unwrap_or("None"));
     out["active"] = json!(comp.get("active") != Some("0"));
@@ -268,6 +268,11 @@ pub fn light_params(root: &Element, radius0: f64) -> Value {
         out["fogm"] = json!(fl_or(m, "fogMultiplier", 1.0));
         out["att"] = json!(fl_or(m, "attenuationTweak", 1.0));
         out["spec"] = json!(fl_or(m, "specularMultiplier", 1.0));
+    }
+    if let Some(sh) = comp.find("shadowParams") {
+        out["shadow"] = json!(sh.get("shadowCasting") == Some("1"));
+        out["shadowNear"] = json!(fl_or(sh, "projectorNearPlane", 0.0));
+        out["shadowDist"] = json!(fl_or(sh, "maxShadowCastDist", 0.0));
     }
     if let Some(st) = comp.find("defaultState") {
         out["intensity"] = json!(fl_or(st, "intensity", 1.0));

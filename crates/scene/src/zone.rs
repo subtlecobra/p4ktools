@@ -884,6 +884,7 @@ fn compile_lights(stats: &Stats) -> (Vec<u8>, Counts) {
             "i": light.get("intensity").cloned().unwrap_or(json!(1.0)), "fm": light.get("fogm").cloned().unwrap_or(json!(1.0)),
             "at": light.get("att").cloned().unwrap_or(json!(1.0)), "ob": light.get("obj").cloned().unwrap_or(json!(true)),
             "sz": light.get("size").cloned().unwrap_or(Value::Null), "pi": light.get("intensity").cloned().unwrap_or(Value::Null),
+            "sc": light["shadow"].as_bool().unwrap_or(false), "sn": light.get("shadowNear").cloned().unwrap_or(json!(0.0)), "sd": light.get("shadowDist").cloned().unwrap_or(json!(0.0)),
             "fl": light["flare"].as_bool().unwrap_or(false),
             "m": rm5(m)
         }));
