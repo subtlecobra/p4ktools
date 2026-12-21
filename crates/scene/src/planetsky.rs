@@ -50,6 +50,17 @@ pub fn sky_params(def: &Value) -> Value {
     })
 }
 
+/// The texture slot of the ocean material that holds its normal map (the material of a body that names none uses the shader's own).
+pub const OCEAN_NORMAL_SLOT: &str = "TexSlot2";
+
+/// The wave numbers of an ocean material: `{ tiling, intensity, detail_tiling, detail_strength, normal }` (`WaveTiling`, `WaveIntensityXY`,
+/// `WaveDetailTiling`, `WaveDetailStrength`; a number the material does not give is `null`), and `normal`, the archive path of the normal map
+/// the material names in `OCEAN_NORMAL_SLOT` (`null` when it names none or the archive does not hold it).
+pub fn ocean_waves(sm: &mtl::SubMaterial, normal: Option<String>) -> Value {
+    let num = |k: &str| -> Value { sm.params.iter().find(|(n, _)| n == k).and_then(|(_, v)| v.trim().parse::<f64>().ok()).map_or(Value::Null, |v| json!(v)) };
+    json!({"tiling": num("WaveTiling"), "intensity": num("WaveIntensityXY"), "detail_tiling": num("WaveDetailTiling"), "detail_strength": num("WaveDetailStrength"), "normal": normal})
+}
+
 /// `sky_params` plus archive lookups: `ocean.colors` (the ocean material's `Diffuse`, `WaterShorelineTintColor`, `WaterSurfaceColorVariation`,
 /// linear RGB as stored) and `maps` = `{thin, gpm, types}` archive paths (`null` when absent) with `missing` naming the ones the definition
 /// names but the archive does not hold.
@@ -89,6 +100,7 @@ pub fn sky_info(p4k: &P4k, def: &Value) -> Value {
             match sub {
                 Some(sm) => {
                     s["ocean"]["colors"] = json!({"diffuse": sm.diffuse, "shoreline": rgb(&sm, "WaterShorelineTintColor"), "variation": rgb(&sm, "WaterSurfaceColorVariation"), "shader": sm.shader});
+                    s["ocean"]["waves"] = ocean_waves(&sm, dds_path(p4k, sm.texture(OCEAN_NORMAL_SLOT).unwrap_or("")));
                 }
                 None => missing.push(format!("ocean material: {}", path)),
             }
@@ -120,5 +132,35 @@ mod tests {
         assert!(s["vol"].is_object());
         let none = sky_params(&json!({"data": {"atmoParams": {"General": {"AtmoHeight": 0.0}}}}));
         assert!(none["atmosphere"].is_null() && none["ocean"].is_null() && none["thin"].is_null() && none["vol"].is_null());
+    }
+
+    #[test]
+    fn an_ocean_material_gives_its_wave_numbers() {
+        let sm = mtl::SubMaterial {
+            name: String::new(),
+            shader: "PlanetOcean".into(),
+            surface: String::new(),
+            gen_mask: String::new(),
+            textures: vec![(OCEAN_NORMAL_SLOT.into(), "a/b_ddn.tif".into())],
+            tiles: vec![],
+            texmods: vec![],
+            layers: vec![],
+            params: vec![("WaveTiling".into(), "2.5".into()), ("WaveIntensityXY".into(), "0.7".into()), ("WaveDetailTiling".into(), "oops".into())],
+            diffuse: [0.1, 0.2, 0.3],
+            opacity: 1.0,
+            emissive: [0.0; 3],
+            specular: [0.0; 3],
+            shininess: 0.0,
+            alpha_test: 0.0,
+            glow: 0.0,
+            glow_amount: None,
+            diffuse_tex: None,
+        };
+        assert_eq!(sm.texture(OCEAN_NORMAL_SLOT), Some("a/b_ddn.tif"));
+        let w = ocean_waves(&sm, Some("x.dds".into()));
+        assert_eq!(w["tiling"], 2.5);
+        assert_eq!(w["intensity"], 0.7);
+        assert!(w["detail_tiling"].is_null() && w["detail_strength"].is_null());
+        assert_eq!(w["normal"], "x.dds");
     }
 }
