@@ -421,41 +421,182 @@ fn clip_root(ch: &Character, key: &str, frame: f64) -> Option<(V3, f64)> {
     Some((p, d[1].atan2(d[0])))
 }
 
-/// Bed heights (cm) that have their own enter / exit clips and the stem patterns of each (EMPIRICAL).
-const HEIGHTS: [(i64, &[&str]); 4] = [
-    (30, &["use_lie030_ntrl_{w}_{s}2_01"]),
-    (50, &["use_lie050_ntrl_{w}_{s}2_01", "use_lie_bed50_{w}_{s}2_ntrl_01"]),
-    (128, &["use_lie128_ntrl_{w}_{s}2_01"]),
-    (188, &["use_lie188_ntrl_{w}_{s}2_01"]),
+/// One kind of fixture a person enters and leaves with a one-shot clip: the role of the idle they settle into (the page's name for it), the
+/// idle clip's stem and the enter and exit clips, each as (variant, stem).  The variant names the role of the clip (`enter_{variant}`).
+/// EMPIRICAL: the stems are those of the game's clip list; which side a clip starts or ends on is read from its motion, never from its name
+/// (the 030 and 128 bunk clips named `l2` start on the right).
+pub struct OneShotKind {
+    pub idle_role: &'static str,
+    pub idle: &'static str,
+    pub enter: &'static [(&'static str, &'static str)],
+    pub exit: &'static [(&'static str, &'static str)],
+}
+
+pub const ONE_SHOT_KINDS: [OneShotKind; 5] = [
+    OneShotKind {
+        idle_role: "lying",
+        idle: "use_lie_00_ntrl_a_idle_01",
+        enter: &[
+            ("lie030_l2", "use_lie030_ntrl_enter_l2_01"),
+            ("lie050_l2", "use_lie050_ntrl_enter_l2_01"),
+            ("lie050_r2", "use_lie050_ntrl_enter_r2_01"),
+            ("lie050_b2", "use_lie050_ntrl_enter_b2_01"),
+            ("lie128_l2", "use_lie128_ntrl_enter_l2_01"),
+            ("lie188_l2", "use_lie188_ntrl_enter_l2_01"),
+            ("lie188_r2", "use_lie188_ntrl_enter_r2_01"),
+        ],
+        exit: &[
+            ("lie030_l2", "use_lie030_ntrl_exit_l2_01"),
+            ("lie050_l2", "use_lie050_ntrl_exit_l2_01"),
+            ("lie050_r2", "use_lie050_ntrl_exit_r2_01"),
+            ("lie050_b2", "use_lie050_ntrl_exit_b2_01"),
+            ("lie128_l2", "use_lie128_ntrl_exit_l2_01"),
+            ("lie188_l2", "use_lie188_ntrl_exit_l2_01"),
+            ("lie188_r2", "use_lie188_ntrl_exit_r2_01"),
+        ],
+    },
+    OneShotKind {
+        idle_role: "seated_barstool",
+        idle: "use_ntrl_sit_barstool_a_idle_01",
+        enter: &[
+            ("barstool_l1", "use_ntrl_sit_barstool_a_l1_enter_01"),
+            ("barstool_l2", "use_ntrl_sit_barstool_a_l2_enter_01"),
+            ("barstool_r1", "use_ntrl_sit_barstool_a_r1_enter_01"),
+            ("barstool_r2", "use_ntrl_sit_barstool_a_r2_enter_01"),
+            ("barstool_b1", "use_ntrl_sit_barstool_a_b1_enter_01"),
+            ("barstool_b2", "use_ntrl_sit_barstool_a_b2_enter_01"),
+        ],
+        exit: &[
+            ("barstool_l1", "use_ntrl_sit_barstool_a_l1_exit_01"),
+            ("barstool_l2", "use_ntrl_sit_barstool_a_l2_exit_01"),
+            ("barstool_r1", "use_ntrl_sit_barstool_a_r1_exit_01"),
+            ("barstool_r2", "use_ntrl_sit_barstool_a_r2_exit_01"),
+            ("barstool_b1", "use_ntrl_sit_barstool_a_b1_exit_01"),
+            ("barstool_b2", "use_ntrl_sit_barstool_a_b2_exit_01"),
+        ],
+    },
+    OneShotKind {
+        idle_role: "seated_chair",
+        idle: "use_ntrl_sit_chair_a_idle_01",
+        enter: &[("chair_f2", "use_ntrl_sit_chair_a_f2_enter_01")],
+        exit: &[("chair_f2", "use_ntrl_sit_chair_a_f2_exit_01")],
+    },
+    OneShotKind {
+        idle_role: "seated_low",
+        idle: "use_sit050_ntrl_a_idle_01",
+        enter: &[
+            ("low_b1", "use_sit050_ntrl_a_enter_b1_01"),
+            ("low_b2", "use_sit050_ntrl_a_enter_b2_01"),
+            ("low_b3", "use_sit050_ntrl_a_enter_b3_01"),
+            ("low_f2", "use_sit050_ntrl_a_enter_f2_01"),
+            ("low_l1", "use_sit050_ntrl_a_enter_l1_01"),
+            ("low_l2", "use_sit050_ntrl_a_enter_l2_01"),
+            ("low_r1", "use_sit050_ntrl_a_enter_r1_01"),
+            ("low_r2", "use_sit050_ntrl_a_enter_r2_01"),
+        ],
+        exit: &[("low_b2", "use_sit050_ntrl_a_exit_b2_01"), ("low_f2", "use_sit050_ntrl_a_exit_f2_01")],
+    },
+    OneShotKind { idle_role: "seated", idle: "use_seat_front_idle", enter: &[("seat_front", "use_seat_front_enter")], exit: &[("seat_front", "use_seat_front_exit")] },
 ];
 
-/// The enter / exit clips of lying down by bed height and side: `{idle, enter: {height: {side: {id, secs, rel}}}, exit}`.
-pub fn clip_table(ch: &Character) -> Value {
-    let mut enter = serde_json::Map::new();
-    let mut exit = serde_json::Map::new();
-    for (h, pats) in HEIGHTS {
-        for what in ["enter", "exit"] {
-            for s in ["l", "r", "b"] {
-                for pat in pats {
-                    let stem = pat.replace("{w}", what).replace("{s}", s);
-                    let Some(key) = ch.clip_by_stem(&stem) else { continue };
-                    let Some(cl) = ch.clip(&key) else { continue };
-                    let (Some((p0, h0)), Some((p1, h1))) = (clip_root(ch, &key, 0.0), clip_root(ch, &key, cl.frames as f64)) else { continue };
-                    let (ref_p, ref_h, oth_p, oth_h) = if what == "enter" { (p1, h1, p0, h0) } else { (p0, h0, p1, h1) };
-                    let rel = to_local(ref_p, ref_h, oth_p);
-                    // the side is read from where the standing end is, not from the clip name (EMPIRICAL: the 030 / 128 'l2' clips start on the right)
-                    let side = if rel[1] > 1.0 && rel[0].abs() < 0.5 { "b" } else if rel[0] < 0.0 { "l" } else { "r" };
-                    let table = if what == "enter" { &mut enter } else { &mut exit };
-                    let by_side = table.entry(h.to_string()).or_insert_with(|| json!({})).as_object_mut().unwrap();
-                    by_side.entry(side.to_string()).or_insert_with(|| {
-                        json!({"id": key, "secs": round_n(cl.seconds, 4), "rel": [round_n(rel[0], 3), round_n(rel[1], 3), round_n(rel[2], 3), round_n(oth_h - ref_h, 4)]})
-                    });
-                    break;
-                }
+/// The role name of a one-shot clip: `enter_{variant}` or `exit_{variant}`.
+pub fn one_shot_role(enter: bool, variant: &str) -> String {
+    format!("{}_{variant}", if enter { "enter" } else { "exit" })
+}
+
+/// The kind, direction and stem a one-shot role names, or None (the table is closed: a request never names a stem).
+pub fn one_shot_named(role: &str) -> Option<(&'static OneShotKind, bool, &'static str)> {
+    for kind in &ONE_SHOT_KINDS {
+        for (enter, list) in [(true, kind.enter), (false, kind.exit)] {
+            if let Some((_, stem)) = list.iter().find(|(v, _)| one_shot_role(enter, v) == role) {
+                return Some((kind, enter, stem));
             }
         }
     }
-    json!({"idle": ch.clip_by_stem("use_lie_00_ntrl_a_idle_01"), "enter": enter, "exit": exit})
+    None
+}
+
+/// The bones that tell where the pelvis is and which way it faces.
+pub const PELVIS_BONE: &str = "Hips";
+pub const LEFT_LEG_BONE: &str = "LeftUpLeg";
+pub const RIGHT_LEG_BONE: &str = "RightUpLeg";
+
+fn wrap_angle(a: f64) -> f64 {
+    let t = std::f64::consts::TAU;
+    let r = (a + std::f64::consts::PI).rem_euclid(t) - std::f64::consts::PI;
+    if r <= -std::f64::consts::PI {
+        r + t
+    } else {
+        r
+    }
+}
+
+/// Where the pelvis is (model space) and the azimuth of the line from the left hip to the right one, at a frame of a clip.
+fn pelvis_frame(ch: &Character, key: &str, frame: f64) -> Option<(V3, f64)> {
+    let w = clip_pose(ch, key, frame)?;
+    let bones = ch.bones().ok()?;
+    let at = |name: &str| bones.iter().position(|b| b.name == name);
+    let (h, l, r) = (at(PELVIS_BONE)?, at(LEFT_LEG_BONE)?, at(RIGHT_LEG_BONE)?);
+    Some((w[h].1, (w[r].1[1] - w[l].1[1]).atan2(w[r].1[0] - w[l].1[0])))
+}
+
+/// A one-shot clip's root motion: per frame (0 to `frames`) `[x, y, z, yaw]` of the person's frame in the frame of the idle they settle into
+/// (yaw about the vertical, 0 = the idle's own facing).  The standing end is the first frame of an enter clip and the last of an exit clip.
+pub struct OneShot {
+    pub key: String,
+    pub secs: f64,
+    pub frames: usize,
+    pub root: Vec<[f64; 4]>,
+}
+
+impl OneShot {
+    /// The standing end, in the frame of the idle.
+    pub fn standing(&self, enter: bool) -> [f64; 4] {
+        self.root[if enter { 0 } else { self.frames }]
+    }
+}
+
+/// The root motion of a one-shot clip, rebased onto its idle.  The clip's own World bone is not a fixed place on the fixture (EMPIRICAL: the
+/// bunk clips end with the World bone 0.5 m below where the flat bed clips have it), so the clip is moved as a whole, turned about the vertical
+/// and lifted, until the pelvis of its settled end (the last frame of an enter clip, the first of an exit one) lies where the idle's pelvis does,
+/// facing the same way.  There the root is zero: the clip hands over to the idle without a step.
+pub fn one_shot(ch: &Character, kind: &OneShotKind, enter: bool, stem: &str) -> Option<OneShot> {
+    let key = ch.clip_by_stem(stem)?;
+    let cl = ch.clip(&key)?;
+    let idle = ch.clip_by_stem(kind.idle)?;
+    let frames = cl.frames as usize;
+    let settled = if enter { frames as f64 } else { 0.0 };
+    let (hc, ac) = pelvis_frame(ch, &key, settled)?;
+    let (hi, ai) = pelvis_frame(ch, &idle, 0.0)?;
+    let turn = wrap_angle(ai - ac);
+    let mut root = Vec::with_capacity(frames + 1);
+    for f in 0..=frames {
+        let (p, heading) = clip_root(ch, &key, f as f64)?;
+        let r = rot2([p[0] - hc[0], p[1] - hc[1]], turn);
+        root.push([hi[0] + r[0], hi[1] + r[1], hi[2] + p[2] - hc[2], wrap_angle(heading - std::f64::consts::FRAC_PI_2 + turn)]);
+    }
+    Some(OneShot { key, secs: cl.seconds, frames, root })
+}
+
+/// The one-shot catalogue: `{kinds: {idle_role: {idle, enter: [{role, secs, rel}], exit: [...]}}}`.  `rel` is where the person stands at the
+/// standing end of the clip, `[x, y, z, yaw]` in the frame of the idle they settle into (the lying frame of a bed, the pelvis frame of a seat).
+pub fn clip_table(ch: &Character) -> Value {
+    let mut kinds = serde_json::Map::new();
+    for kind in &ONE_SHOT_KINDS {
+        let list = |enter: bool| -> Vec<Value> {
+            let table = if enter { kind.enter } else { kind.exit };
+            table
+                .iter()
+                .filter_map(|(variant, stem)| {
+                    let shot = one_shot(ch, kind, enter, stem)?;
+                    let rel = shot.standing(enter);
+                    Some(json!({"role": one_shot_role(enter, variant), "secs": round_n(shot.secs, 4), "rel": [round_n(rel[0], 3), round_n(rel[1], 3), round_n(rel[2], 3), round_n(rel[3], 4)]}))
+                })
+                .collect()
+        };
+        kinds.insert(kind.idle_role.to_string(), json!({"idle": ch.clip_by_stem(kind.idle), "enter": list(true), "exit": list(false)}));
+    }
+    json!({"kinds": kinds})
 }
 
 #[cfg(test)]
@@ -469,5 +610,39 @@ mod round_tests {
         assert_eq!(round_n(0.12345, 4), 0.1235);
         assert_eq!(round_n(2.675, 2), 2.67);
         assert!(round_n(-0.00004, 4).is_sign_negative());
+    }
+}
+
+#[cfg(test)]
+mod one_shot_tests {
+    use super::*;
+
+    #[test]
+    fn roles_are_unique_and_named_by_the_table_alone() {
+        let mut seen = std::collections::HashSet::new();
+        for kind in &ONE_SHOT_KINDS {
+            for (enter, list) in [(true, kind.enter), (false, kind.exit)] {
+                assert!(!list.is_empty(), "{}", kind.idle_role);
+                for (variant, stem) in list {
+                    let role = one_shot_role(enter, variant);
+                    assert!(seen.insert(role.clone()), "{role} twice");
+                    let (k, e, s) = one_shot_named(&role).expect("named");
+                    assert_eq!((k.idle_role, e, s), (kind.idle_role, enter, *stem));
+                    assert!(stem.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'));
+                }
+            }
+        }
+        assert!(one_shot_named("enter_../x").is_none());
+        assert!(one_shot_named("walk").is_none());
+        assert!(one_shot_named("").is_none());
+    }
+
+    #[test]
+    fn angles_wrap_to_the_shortest_turn() {
+        let pi = std::f64::consts::PI;
+        assert!((wrap_angle(3.0 * pi / 2.0) + pi / 2.0).abs() < 1e-12);
+        assert!((wrap_angle(-3.0 * pi / 2.0) - pi / 2.0).abs() < 1e-12);
+        assert!((wrap_angle(0.25) - 0.25).abs() < 1e-12);
+        assert!(wrap_angle(-pi) > 0.0);
     }
 }
