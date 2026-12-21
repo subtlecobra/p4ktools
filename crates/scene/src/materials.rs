@@ -444,6 +444,17 @@ pub fn undrawn_features(s: &SubMaterial, layer_file: &mut dyn FnMut(&str, &str) 
     out
 }
 
+/// Base colour and glow of a render-target screen that has no picture and no glow of its own (see `describe`).
+const RTT_SCREEN_FACE: [f64; 3] = [0.004, 0.008, 0.012];
+const RTT_SCREEN_GLOW: [f64; 3] = [0.14, 0.46, 0.66];
+
+/// (face colour, glow) of a render-target screen that has no picture and no glow of its own: VIEWER CHOICE, INFERRED from how the game
+/// looks (no data names the colour).  The .mtl glows with nothing, so the screen would draw as a pale wall; the game shows a lit UI there.
+fn lit_screen(rtt: Option<&str>, shader: &str, has_picture: bool, emissive: &[f64]) -> Option<([f64; 3], [f64; 3])> {
+    let lit = rtt == Some("screen") && shader == "DisplayScreen" && !has_picture && emissive.iter().all(|c| *c <= 0.0);
+    lit.then_some((RTT_SCREEN_FACE, RTT_SCREEN_GLOW))
+}
+
 pub const CUTOUT_SKIP_SHADERS: [&str; 10] = ["MeshDecal", "Decal", "WaterDecal", "GlassPBR", "VFX_Transparent", "NoDraw", "UIPlane", "UIMesh", "Hologram", "HologramCIG"];
 
 /// Whether a sub-material is drawn in the blended pass (the zone viewer reads the `trans` flag set from this; the single-asset page uses opacity).
@@ -926,6 +937,10 @@ impl<'a> MatRegistry<'a> {
         let pic = static_screen_pic(s).map_or(-1, |p| self.texture(p, ""));
         if pic >= 0 {
             mat.insert("pic".into(), json!(pic));
+        }
+        if let Some((face, glow)) = lit_screen(rk, sh, pic >= 0, &s.emissive) {
+            mat.insert("color".into(), g4(&face));
+            mat.insert("emissive".into(), g4(&glow));
         }
         if pic >= 0 || (((rk == Some("screen") && sh == "DisplayScreen") || (rk == Some("hud") && sh == "UIPlane")) && gen_has(&s.gen_mask, "MONITOREFFECTS_HIGHTECH")) {
             // the UIPlane (head-up plane) runs the same chain (UIPlanePS GL48, docs/material_coverage.md); its parameter names are taken to be the DisplayScreen ones (EMPIRICAL check: the test below)
@@ -2170,6 +2185,15 @@ mod tests {
         assert!(l0["ltile"].as_f64().is_some_and(|t| t > 0.0) && l0["dt"]["tile"].is_number() && l0["lspec"].is_array(), "{}", l0);
         let gi = reg.resolve("materials/decals/rocks/riverbankrocks", 0);
         assert!(reg.materials[gi as usize].get("fam").is_none());
+    }
+
+    #[test]
+    fn a_render_target_screen_without_glow_is_lit() {
+        assert!(lit_screen(Some("screen"), "DisplayScreen", false, &[0.0; 3]).is_some());
+        assert!(lit_screen(Some("screen"), "DisplayScreen", true, &[0.0; 3]).is_none());
+        assert!(lit_screen(Some("screen"), "DisplayScreen", false, &[0.2, 0.0, 0.0]).is_none());
+        assert!(lit_screen(Some("static"), "DisplayScreen", false, &[0.0; 3]).is_none());
+        assert!(lit_screen(None, "Illum", false, &[0.0; 3]).is_none());
     }
 
     #[test]
