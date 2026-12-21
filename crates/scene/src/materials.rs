@@ -1656,13 +1656,7 @@ impl<'a> MatRegistry<'a> {
             (Ok(t), Ok(m)) if m.is_finite() => (t * l.tiling, m as i64),
             _ => (l.tiling, 0),
         };
-        let mut tint = [1.0, 1.0, 1.0];
-        if mode == 0 || mode == 1 {
-            let d = f.as_ref().map_or([1.0; 3], |f| f.diffuse);
-            for k in 0..3 {
-                tint[k] = l.tint[k] * d[k] * s.diffuse[k]; // owner Diffuse too (CONFIRMED)
-            }
-        }
+        let tint = layer_diffuse(mode, l.tint, f.as_ref().map_or([1.0; 3], |f| f.diffuse), s.diffuse);
         let tex = f.as_ref().and_then(|f| f.texture("TexSlot1")).map(str::to_string);
         let nrm = f.as_ref().and_then(|f| f.texture("TexSlot2")).map(str::to_string);
         let ng = match &nrm {
@@ -2054,9 +2048,25 @@ impl<'a> MatRegistry<'a> {
     }
 }
 
+/// The diffuse colour of a layer of a layered material.  The layer file's own Diffuse always counts (the metal layers of an armour
+/// helmet have TintMode 2 and Diffuse 0 0 0: the metal is dark and takes its colour from the palette's specular tint); the TintColor of
+/// the material's layer entry only counts when the diffuse is tinted (TintMode 0 and 1).  The owner's Diffuse multiplies it (CONFIRMED).
+fn layer_diffuse(mode: i64, entry_tint: [f64; 3], layer: [f64; 3], owner: [f64; 3]) -> [f64; 3] {
+    let tinted = mode == 0 || mode == 1;
+    std::array::from_fn(|k| if tinted { entry_tint[k] } else { 1.0 } * layer[k] * owner[k])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn untinted_layers_keep_their_own_diffuse() {
+        let (tint, white) = ([0.5, 0.4, 0.3], [1.0; 3]);
+        assert_eq!(layer_diffuse(2, tint, [0.0; 3], white), [0.0; 3]); // a metal: dark, coloured by the palette's specular
+        assert_eq!(layer_diffuse(2, tint, [0.5; 3], white), [0.5; 3]); // not multiplied by the entry's TintColor
+        assert_eq!(layer_diffuse(1, tint, [0.5; 3], [0.5; 3]), [0.125, 0.1, 0.075]);
+    }
 
     #[test]
     fn rounding() {
