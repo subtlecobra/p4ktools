@@ -20,8 +20,11 @@ use crate::heldskin::local_pose;
 use crate::itemmaterials::ItemMaterials;
 use crate::weaponmodel::{move_part, skin_own_material, skin_parts, strip_mtl, Mat, MPart, Scene, ScenePart, Slot};
 
-/// The animation the engine plays to put the gear down (ADB `Landing_Gear` Deploy; Retract is the same clip backwards).
-pub const EXTEND_CLIP: &str = "landing_gear_extend";
+/// The animation the engine plays to put the gear down (ADB `Landing_Gear` Deploy; Retract is the same clip backwards).  CONFIRMED on the
+/// archive: the `.chrparams` names it `landing_gear_extend` (Cutlass), `landing_gear_deploy` (Hornet, Zeus, Idris, Talon) or
+/// `<maker>_<ship>_landinggear_extend` (Prospector): the name of the animation holds one of these words, and the compress one is another.
+pub const EXTEND_WORDS: [&str; 2] = ["extend", "deploy"];
+const COMPRESS_WORD: &str = "compress";
 /// Slot source of the gear parts: their material is the one the files name (no per-attachment look).
 const SLOT_SOURCE: &str = "body";
 
@@ -56,7 +59,12 @@ fn extend_clip(p4k: &P4k, chr_path: &str) -> Result<Arc<dba::Clip>, String> {
             dbas.push(Arc::new(d));
         }
     }
-    dba::clip_for(&info, &dbas, EXTEND_CLIP).ok_or_else(|| format!("no {} clip for {}", EXTEND_CLIP, chr_path))
+    extend_names(&info).into_iter().find_map(|name| dba::clip_for(&info, &dbas, name)).ok_or_else(|| format!("no {} clip for {}", EXTEND_WORDS.join(" or "), chr_path))
+}
+
+/// The animation names of a `.chrparams` that put the gear down.
+fn extend_names(info: &dba::ChrParams) -> Vec<&str> {
+    info.anims.iter().map(|(k, _)| k.as_str()).filter(|k| !k.contains(COMPRESS_WORD) && EXTEND_WORDS.iter().any(|w| k.contains(w))).collect()
 }
 
 /// The frame of `clip` that is the pose `pose` (the first = retracted, the last = extended).
@@ -158,8 +166,17 @@ fn pose_parts(p4k: &P4k, items: &ItemMaterials, cdf_path: &str, pose: GearPose) 
 /// The gear of one ship in `pose`: each piece is `(cdf path, item matrix on the hull)`.  Parts are in the hull's space.
 pub fn gear_scene(p4k: &P4k, items: &ItemMaterials, pieces: &[(String, Mat)], pose: GearPose) -> Result<Scene, String> {
     let mut sc = Scene::default();
+    let mut failed = vec![];
     for (path, m) in pieces {
-        for p in pose_parts(p4k, items, path, pose)? {
+        // a gear that cannot be built (a missing file, no clip) is left out: the others of the ship are still drawn
+        let parts = match pose_parts(p4k, items, path, pose) {
+            Ok(p) => p,
+            Err(e) => {
+                failed.push(e);
+                continue;
+            }
+        };
+        for p in parts {
             let p = move_part(&p, m);
             let key = p.key.clone().unwrap_or_default();
             let slot = Slot { src: SLOT_SOURCE.into(), cls: None, mtl: Some(key.0).filter(|m| !m.is_empty()), sub: key.1 };
@@ -173,12 +190,22 @@ pub fn gear_scene(p4k: &P4k, items: &ItemMaterials, pieces: &[(String, Mat)], po
             sc.parts.push(ScenePart { name: p.name, verts: p.verts, tris: p.tris, uv: p.uv, slot: at, nrm: p.nrm, tan: p.tan, vc: p.vc });
         }
     }
-    Ok(sc)
+    match failed.first() {
+        Some(e) if sc.parts.is_empty() => Err(e.clone()),
+        _ => Ok(sc),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_extend_animation_is_named_by_a_word() {
+        let anims = ["landing_gear_compress", "x_landinggear_extend", "landing_gear_deploy", "door_open"];
+        let info = dba::ChrParams { anims: anims.iter().map(|k| (k.to_string(), String::new())).collect(), ..Default::default() };
+        assert_eq!(extend_names(&info), vec!["x_landinggear_extend", "landing_gear_deploy"]);
+    }
 
     #[test]
     fn poses_are_parsed() {
@@ -208,5 +235,22 @@ mod tests {
             parts.iter().flat_map(|p| p.verts.iter().map(|v| v[2])).fold(f64::MAX, f64::min)
         };
         assert!(low(GearPose::Extended) < low(GearPose::Retracted) - 0.5);
+    }
+
+    /// Real archive: ships of other makers get their gear from the landing-system record (a Hornet's clip is `landing_gear_deploy`, a
+    /// Prospector's `..._extend`), not from the file name.  Skips without the archive.
+    #[test]
+    fn real_archive_gear_of_other_ship_classes() {
+        let Ok(path) = std::env::var("P4K_PATH") else { return };
+        let Ok(p4k) = P4k::open(std::path::Path::new(&path)) else { return };
+        let Ok(items) = ItemMaterials::load(&p4k) else { return };
+        let ships = crate::ships::Ships::new(&items, &p4k);
+        for cls in ["ANVL_Hornet_F7A_Mk2", "MISC_Prospector", "AEGS_Gladius"] {
+            let pieces = ships.gear_pieces(cls);
+            assert_eq!(pieces.len(), 3, "{}", cls);
+            let up = gear_scene(&p4k, &items, &pieces, GearPose::Retracted).expect("up");
+            let down = gear_scene(&p4k, &items, &pieces, GearPose::Extended).expect("down");
+            assert!(!up.parts.is_empty() && up.parts.len() == down.parts.len(), "{}", cls);
+        }
     }
 }

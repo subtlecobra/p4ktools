@@ -31,6 +31,33 @@ pub const LOADOUT_DEPTH: usize = 4;
 /// The hull node a landing-gear part hangs on is this prefix plus the place (`front`, `left`, `right`).
 pub const GEAR_NODE_PREFIX: &str = "hardpoint_landing_gear_";
 const GEAR_FILE_WORDS: &str = "_landing_gear_";
+const VEHICLE_COMPONENT: &str = "VehicleComponentParams";
+const LANDING_SYSTEM_KEY: &str = "landingSystem";
+/// A reference decodes as `["ref", struct, guid]`.
+const REF_GUID_AT: usize = 2;
+const GEAR_REF_DEPTH: usize = 2;
+const GEAR_RECORD_DEPTH: usize = 6;
+const GEAR_MODEL_EXT: &str = ".cdf";
+
+/// The gears of a decoded `VehicleLandingGearSystem` record (those without a model are left out).
+pub fn parse_gear_defs(record: &Value) -> Vec<GearDef> {
+    let text = |g: &Value, k: &str| g.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    record
+        .get("gears")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|g| GearDef { bone: text(g, "bone"), geometry: g.get("geometry").map(|x| text(x, "path")).unwrap_or_default() })
+        .filter(|g| !g.geometry.is_empty())
+        .collect()
+}
+
+/// One landing gear of a ship's landing-system record: the hull bone it hangs on and its model file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GearDef {
+    pub bone: String,
+    pub geometry: String,
+}
 
 /// The `.cdf` (lower-case path of `paths`) of the landing gear at `place` for the ship class `cls` (`MAKER_Ship_Variant`): the file name is
 /// `<class prefix>_landing_gear_<place>`, the longest prefix of the class that matches winning (`drak_cutlass_red` before `drak_cutlass`).
@@ -361,18 +388,48 @@ impl<'a> Ships<'a> {
         a
     }
 
-    /// The landing-gear models of a ship and where they hang: `(cdf path, matrix on the hull)` for each `hardpoint_landing_gear_<place>` node of the
-    /// hull that has a `<maker>_<ship>_landing_gear_<place>.cdf` (the most specific variant name first).  INFERRED: the game's vehicle definition
-    /// (an encrypted XML) names the gear parts; the file naming and the hull's helper nodes say the same thing.
+    /// The landing gear a ship's vehicle component names: its `landingSystem` record (a `VehicleLandingGearSystem`) lists each gear with the
+    /// hull `bone` it hangs on and the `.cdf` model.  CONFIRMED on the archive (Cutlass, Hornet, Perseus): the vehicle XML names none of it.
+    /// Empty when the class has no such record.
+    pub fn gear_defs(&self, cls: &str) -> Vec<GearDef> {
+        let Some(comps) = self.components(cls, VEHICLE_COMPONENT, GEAR_REF_DEPTH) else { return vec![] };
+        let Some(guid) = comps.first().and_then(|c| c.get(LANDING_SYSTEM_KEY)).map(Dv::to_json).and_then(|r| r.get(REF_GUID_AT).and_then(Value::as_str).map(str::to_string)) else { return vec![] };
+        let Some(d) = self.items.datacore() else { return vec![] };
+        let Some(rec) = self.items.guid_record(&guid).and_then(|i| d.record(i).ok()) else { return vec![] };
+        let Ok(data) = d.record_data(&rec, GEAR_RECORD_DEPTH) else { return vec![] };
+        parse_gear_defs(&data.to_json())
+    }
+
+    /// The hull's helper nodes of landing gear (`hardpoint_landing_gear_<place>`): `(place, matrix on the hull)`, by place.
+    pub fn gear_nodes(&self, cls: &str) -> Vec<(String, Mat)> {
+        let Some(hull) = self.items.class_geometry(cls) else { return vec![] };
+        let mut out: Vec<(String, Mat)> = self.nodes_of(&hull).iter().filter_map(|(n, m)| n.strip_prefix(GEAR_NODE_PREFIX).map(|p| (p.to_string(), *m))).collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// The landing-gear models of a ship and where they hang: `(cdf path, matrix on the hull)`.  The ship's landing-system record says which
+    /// gear and on which hull bone (`gear_defs`); a gear whose bone is not a node of the hull is left out (it would hang at the origin).  A
+    /// ship with no such record falls back on the file naming: each `hardpoint_landing_gear_<place>` node of the hull with a
+    /// `<maker>_<ship>_landing_gear_<place>.cdf` (the most specific variant name first).
     pub fn gear_pieces(&self, cls: &str) -> Vec<(String, Mat)> {
         let Some(hull) = self.items.class_geometry(cls) else { return vec![] };
         let nodes = self.nodes_of(&hull);
-        let index = self.p4k.lower_index(".cdf");
+        let defs = self.gear_defs(cls);
         let mut out: Vec<(String, Mat)> = vec![];
-        for (name, m) in nodes.iter() {
-            let Some(place) = name.strip_prefix(GEAR_NODE_PREFIX) else { continue };
-            if let Some(path) = gear_cdf(&index.order, cls, place) {
-                out.push((path, *m));
+        if defs.is_empty() {
+            let index = self.p4k.lower_index(".cdf");
+            for (name, m) in nodes.iter() {
+                let Some(place) = name.strip_prefix(GEAR_NODE_PREFIX) else { continue };
+                if let Some(path) = gear_cdf(&index.order, cls, place) {
+                    out.push((path, *m));
+                }
+            }
+        } else {
+            for g in defs.iter().filter(|g| g.geometry.to_lowercase().ends_with(GEAR_MODEL_EXT)) {
+                if let Some(m) = nodes.get(&g.bone.to_lowercase()) {
+                    out.push((g.geometry.clone(), *m));
+                }
             }
         }
         out.sort_by(|a, b| a.0.cmp(&b.0));
@@ -589,6 +646,18 @@ impl crate::shipsounds::LoadoutSource for Ships<'_> {
 
 #[cfg(test)]
 mod gear_tests {
+    #[test]
+    fn gears_are_read_from_the_landing_system_record() {
+        let record = serde_json::json!({"gears": [
+            {"bone": "hardpoint_A", "geometry": {"path": "x/a.cdf"}},
+            {"bone": "hardpoint_B", "geometry": {"path": ""}},
+            {"bone": "hardpoint_C", "geometry": {"path": "x/c.cga"}}]});
+        let defs = super::parse_gear_defs(&record);
+        assert_eq!(defs.len(), 2);
+        assert_eq!((defs[0].bone.as_str(), defs[0].geometry.as_str()), ("hardpoint_A", "x/a.cdf"));
+        assert!(super::parse_gear_defs(&serde_json::json!({})).is_empty());
+    }
+
     #[test]
     fn gear_files_are_found_by_the_longest_class_prefix() {
         let paths: Vec<String> = ["data/o/x/a_ship_landing_gear_front.cdf", "data/o/y/a_ship_red_landing_gear_front.cdf", "data/o/y/a_ship_red_landing_gear_left.cdf"]
