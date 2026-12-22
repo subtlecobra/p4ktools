@@ -274,11 +274,14 @@ pub struct RawTexture {
     /// The size of the file's largest level, stored or not, and how many levels it has.
     pub native: (usize, usize),
     pub mips: usize,
+    /// 1 for a plain picture, 6 for a cube map: each level then holds its six faces one after another (+X -X +Y -Y +Z -Z), `width` and
+    /// `height` being those of one face.
+    pub faces: usize,
 }
 
 impl RawTexture {
     pub fn to_json(&self) -> Value {
-        json!({"format": self.format, "w": self.width, "h": self.height, "sizes": self.sizes, "native": [self.native.0, self.native.1], "mips": self.mips})
+        json!({"format": self.format, "w": self.width, "h": self.height, "sizes": self.sizes, "native": [self.native.0, self.native.1], "mips": self.mips, "faces": self.faces})
     }
 }
 
@@ -301,7 +304,8 @@ pub fn texture_describe(p4k: &P4k, path: &str) -> String {
 pub fn texture_raw(p4k: &P4k, path: &str, max: usize) -> Option<RawTexture> {
     let name = p4k.find_path(path, TEXTURE_EXTENSION)?.name.to_string();
     let tex = DdsTexture::new(p4k, p4k.get(&name)?, false).ok()?;
-    if !RAW_FORMATS.contains(&tex.format.name) || tex.faces > 1 {
+    // A cube map is served whole (every face of a level together).
+    if !RAW_FORMATS.contains(&tex.format.name) || (tex.faces > 1 && tex.faces != CUBE_FACES) {
         return None;
     }
     let first = (0..tex.mips).find(|&i| tex.available(i) && tex.dims[i].0.max(tex.dims[i].1) <= max)?;
@@ -317,7 +321,7 @@ pub fn texture_raw(p4k: &P4k, path: &str, max: usize) -> Option<RawTexture> {
         sizes.push(level.len());
         bytes.extend(level);
     }
-    (!sizes.is_empty()).then_some(RawTexture { format: tex.format.name, width, height, bytes, sizes, native: (tex.width, tex.height), mips: tex.mips })
+    (!sizes.is_empty()).then_some(RawTexture { format: tex.format.name, width, height, bytes, sizes, native: (tex.width, tex.height), mips: tex.mips, faces: tex.faces })
 }
 
 #[cfg(test)]
@@ -326,11 +330,12 @@ mod tests {
 
     #[test]
     fn a_raw_texture_describes_its_levels() {
-        let t = RawTexture { format: "bc6h", width: 8, height: 8, bytes: vec![0; 80], sizes: vec![64, 16], native: (16, 16), mips: 5 };
+        let t = RawTexture { format: "bc6h", width: 8, height: 8, bytes: vec![0; 80], sizes: vec![64, 16], native: (16, 16), mips: 5, faces: 1 };
         let j = t.to_json();
         assert_eq!(j["format"], "bc6h");
         assert_eq!(j["w"], 8);
         assert_eq!(j["sizes"], json!([64, 16]));
+        assert_eq!(j["faces"], 1);
         assert!(RAW_FORMATS.contains(&"bc6h") && !RAW_FORMATS.contains(&"rgba8"));
     }
 
@@ -357,5 +362,17 @@ mod tests {
         assert_eq!(node.to_json()["geom"], "a.cgf");
         let part = SkyPart { first: 3, count: 6, shader: "s".into(), diffuse: [1.0; 3], texture: "t.dds".into(), glow: 0.5, opacity: 1.0, name: "p".into() };
         assert_eq!(part.to_json()["count"], 6);
+    }
+
+    /// Real archive: a star field's density cube comes whole, six faces to a level, in the blocks the game stores. Skips without the archive.
+    #[test]
+    fn real_archive_cube_is_served_with_all_its_faces() {
+        let Ok(path) = std::env::var("P4K_PATH") else { return };
+        let Ok(p4k) = P4k::open(std::path::Path::new(&path)) else { return };
+        let Some(raw) = texture_raw(&p4k, "textures/starfield/default/starfield_mask_cm.dds", 4096) else { return };
+        assert_eq!(raw.faces, CUBE_FACES);
+        assert_eq!(raw.format, "bc6h");
+        assert_eq!(raw.sizes[0], raw.width * raw.height * CUBE_FACES);
+        assert_eq!(raw.sizes.iter().sum::<usize>(), raw.bytes.len());
     }
 }
