@@ -339,6 +339,9 @@ impl ItemMaterialSource for ItemMaterials {
     fn class_geometry(&self, class_name: &str) -> Option<String> {
         ItemMaterials::class_geometry(self, class_name)
     }
+    fn item_records(&self) -> Option<&ItemMaterials> {
+        Some(self)
+    }
 }
 
 #[cfg(test)]

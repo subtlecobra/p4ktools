@@ -1506,6 +1506,12 @@ impl<'a> Zone<'a> {
                 stats.class_geometry
             ));
         }
+        if stats.loadout_drawn > 0 {
+            notes.push(format!(
+                "{} loadout items of {} entities (a bed's console, a table's stools) are drawn on the helper nodes of their entity's model: the game spawns them with the entity",
+                stats.loadout_drawn, stats.loadout_entities
+            ));
+        }
         if stats.no_geometry > 0 {
             notes.push(no_geometry_note(&stats, 6));
         }

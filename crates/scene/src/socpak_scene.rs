@@ -26,6 +26,7 @@ use crate::interact::{Catalog, Desc};
 use crate::items::ItemMaterialSource;
 use crate::materials::{rnd, MatRegistry};
 use crate::overlay::Overlay;
+use crate::ships::{PlacedItem, Ships};
 
 /// default for one page; callers may pass more
 pub const MAX_INSTANCES: usize = 30000;
@@ -140,6 +141,12 @@ pub struct Stats {
     pub class_geometry: usize,
     /// geometry entry name -> (entity class, geometry path) of the first entity that placed it
     pub geo_cls: HashMap<String, (String, String)>,
+    /// entities whose default-loadout items were placed beside them (a hospital bed's console, a table's stools)
+    pub loadout_entities: usize,
+    /// the loadout items those entities carry, drawn
+    pub loadout_drawn: usize,
+    /// class -> its default loadout placed on the helpers of its model (`Ships::loadout_items`), each class asked once
+    loadouts: HashMap<String, Arc<Vec<PlacedItem>>>,
 }
 
 impl Stats {
@@ -482,6 +489,41 @@ pub fn collect_instances_cat(
             _ => None,
         };
         out.push(Instance { geometry: gname, matrix: m, mtl: en.mtl.clone(), pal: en.pal.clone(), ride, tag });
+        if let (Some(c), Some(it)) = (cls, items.and_then(|i| i.item_records())) {
+            place_loadout(p4k, it, c, &m, out, stats);
+        }
+    }
+}
+
+/// The default-loadout items of an entity class, drawn where the game hangs them: the console of a hospital bed, the stools of a bar
+/// table, the extinguisher of a cabinet.  The items are not entities of the container (the game spawns them when the entity streams
+/// in), so they are placed on the helper nodes of the entity's model, in the entity's frame.  Items whose port has no node are left out.
+fn place_loadout(p4k: &P4k, it: &crate::itemmaterials::ItemMaterials, cls: &str, m: &[f64; 12], out: &mut Vec<Instance>, stats: &mut Stats) {
+    if !stats.loadouts.contains_key(cls) {
+        let mut unplaced = 0;
+        let items = Ships::new(it, p4k).loadout_items(cls, &mut unplaced, None, None);
+        stats.loadouts.insert(cls.to_string(), Arc::new(items));
+    }
+    let items = stats.loadouts[cls].clone();
+    if items.is_empty() {
+        return;
+    }
+    stats.loadout_entities += 1;
+    for x in items.iter() {
+        let geometry = x.geo.replace('\\', "/").to_lowercase();
+        if geometry.is_empty() || is_vis_hull(&geometry) {
+            continue;
+        }
+        let flat = data_path(&geometry).replace("//", "/");
+        let Some(found) = p4k.find_path(&flat, ".cgf").or_else(|| p4k.find_path(&flat, ".cga")) else { continue };
+        if out.len() >= stats.max {
+            stats.truncated = true;
+            return;
+        }
+        let gname = found.name.to_string();
+        stats.geo_cls.entry(gname.clone()).or_insert((x.cls.clone(), flat));
+        out.push(Instance { geometry: gname, matrix: compose(m, &x.matrix), mtl: None, pal: None, ride: None, tag: None });
+        stats.loadout_drawn += 1;
     }
 }
 
@@ -639,6 +681,21 @@ mod tests {
             nested += ahead_n - 1;
         }
         assert!(nested > 0 && classes > 0, "{} nested containers, {} classes among the samples", nested, classes);
+    }
+
+    /// Real archive (skipped without `$P4K_PATH`): a hospital bed carries its console in its default loadout, a plain prop carries nothing.
+    #[test]
+    fn an_entitys_default_loadout_is_placed_beside_it() {
+        let Ok(path) = std::env::var("P4K_PATH") else { return };
+        let Ok(p4k) = P4k::open(&path) else { return };
+        let items = crate::itemmaterials::ItemMaterials::load(&p4k).unwrap();
+        let (mut out, mut stats) = (vec![], Stats::with_max(100));
+        place_loadout(&p4k, &items, "bed_hospital_2_a", &IDENT, &mut out, &mut stats);
+        assert!(out.iter().any(|i| i.geometry.contains("console_medical")), "{:?}", out.iter().map(|i| &i.geometry).collect::<Vec<_>>());
+        assert_eq!((stats.loadout_entities, stats.loadout_drawn), (1, out.len()));
+        let before = out.len();
+        place_loadout(&p4k, &items, "no_such_class_for_the_test", &IDENT, &mut out, &mut stats);
+        assert_eq!((out.len(), stats.loadout_entities), (before, 1));
     }
 
     #[test]

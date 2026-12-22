@@ -9,4 +9,8 @@ pub trait ItemMaterialSource: Sync {
     fn candidates(&self, geometry_name: &str) -> Vec<String>;
     /// Geometry path (relative to Data/, as written in the record) of an entity class, or None.
     fn class_geometry(&self, class_name: &str) -> Option<String>;
+    /// The DataCore records themselves, for what a class carries besides its model (its default loadout), or None.
+    fn item_records(&self) -> Option<&crate::itemmaterials::ItemMaterials> {
+        None
+    }
 }
