@@ -86,7 +86,7 @@ pub fn move_part(pt: &MPart, m: &Mat) -> MPart {
     out
 }
 
-fn strip_mtl(p: &str) -> String {
+pub(crate) fn strip_mtl(p: &str) -> String {
     if p.to_lowercase().ends_with(".mtl") {
         p[..p.len() - 4].to_string()
     } else {

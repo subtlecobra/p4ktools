@@ -28,6 +28,23 @@ use crate::zone::{Extra, Livery, ZoneSpec};
 
 pub const RECORD: &str = "EntityClassDefinition.";
 pub const LOADOUT_DEPTH: usize = 4;
+/// The hull node a landing-gear part hangs on is this prefix plus the place (`front`, `left`, `right`).
+pub const GEAR_NODE_PREFIX: &str = "hardpoint_landing_gear_";
+const GEAR_FILE_WORDS: &str = "_landing_gear_";
+
+/// The `.cdf` (lower-case path of `paths`) of the landing gear at `place` for the ship class `cls` (`MAKER_Ship_Variant`): the file name is
+/// `<class prefix>_landing_gear_<place>`, the longest prefix of the class that matches winning (`drak_cutlass_red` before `drak_cutlass`).
+pub fn gear_cdf(paths: &[String], cls: &str, place: &str) -> Option<String> {
+    let tokens: Vec<String> = cls.to_lowercase().split('_').map(str::to_string).collect();
+    let tail = format!("{}{}.cdf", GEAR_FILE_WORDS, place);
+    for n in (2..=tokens.len()).rev() {
+        let want = format!("{}{}", tokens[..n].join("_"), tail);
+        if let Some(p) = paths.iter().find(|p| p.rsplit('/').next() == Some(want.as_str())) {
+            return Some(p.clone());
+        }
+    }
+    None
+}
 pub type Mat = [f64; 12];
 
 fn quat_mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
@@ -344,6 +361,24 @@ impl<'a> Ships<'a> {
         a
     }
 
+    /// The landing-gear models of a ship and where they hang: `(cdf path, matrix on the hull)` for each `hardpoint_landing_gear_<place>` node of the
+    /// hull that has a `<maker>_<ship>_landing_gear_<place>.cdf` (the most specific variant name first).  INFERRED: the game's vehicle definition
+    /// (an encrypted XML) names the gear parts; the file naming and the hull's helper nodes say the same thing.
+    pub fn gear_pieces(&self, cls: &str) -> Vec<(String, Mat)> {
+        let Some(hull) = self.items.class_geometry(cls) else { return vec![] };
+        let nodes = self.nodes_of(&hull);
+        let index = self.p4k.lower_index(".cdf");
+        let mut out: Vec<(String, Mat)> = vec![];
+        for (name, m) in nodes.iter() {
+            let Some(place) = name.strip_prefix(GEAR_NODE_PREFIX) else { continue };
+            if let Some(path) = gear_cdf(&index.order, cls, place) {
+                out.push((path, *m));
+            }
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
     /// The ship's default loadout as a tree in record order (empty ports kept out), with the placement of each item; `unplaced` counts the
     /// ports without a node.  `swaps` = {port path: class}; `accept(child path, child class)` decides which of the old item's children stay.
     pub fn loadout_tree(&self, cls: &str, unplaced: &mut usize, swaps: Option<&HashMap<String, String>>, accept: Option<&dyn Fn(&str, &str) -> bool>) -> Vec<TreeNode> {
@@ -549,5 +584,20 @@ impl crate::shipsounds::LoadoutSource for Ships<'_> {
             .into_iter()
             .map(|it| crate::shipsounds::PlacedItem { cls: Some(it.cls), port: Some(it.port), matrix: Some(it.matrix) })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod gear_tests {
+    #[test]
+    fn gear_files_are_found_by_the_longest_class_prefix() {
+        let paths: Vec<String> = ["data/o/x/a_ship_landing_gear_front.cdf", "data/o/y/a_ship_red_landing_gear_front.cdf", "data/o/y/a_ship_red_landing_gear_left.cdf"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(super::gear_cdf(&paths, "A_Ship_Red", "front").as_deref(), Some("data/o/y/a_ship_red_landing_gear_front.cdf"));
+        assert_eq!(super::gear_cdf(&paths, "A_Ship_Blue", "front").as_deref(), Some("data/o/x/a_ship_landing_gear_front.cdf"));
+        assert_eq!(super::gear_cdf(&paths, "A_Ship_Blue", "left"), None);
+        assert_eq!(super::gear_cdf(&paths, "Other", "front"), None);
     }
 }

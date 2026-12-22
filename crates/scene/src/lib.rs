@@ -54,6 +54,7 @@ pub mod skybox;
 pub mod shipsys;
 pub mod shops;
 pub mod shopsidx;
+pub mod shipgear;
 pub mod shipsounds;
 pub mod socpak_scene;
 pub mod sounds;
