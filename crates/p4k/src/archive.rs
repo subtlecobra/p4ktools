@@ -114,7 +114,8 @@ pub struct P4k {
     /// `{name_ext: entry indexes in archive order}`, so that an index is built from the entries of its extension, not from a scan.
     by_ext: HashMap<String, Vec<u32>>,
     by_base: Mutex<HashMap<String, Arc<HashMap<String, Vec<String>>>>>,
-    key: OnceLock<std::result::Result<[u8; 16], String>>,
+    key_candidates: OnceLock<std::result::Result<Vec<[u8; 16]>, String>>,
+    key: OnceLock<[u8; 16]>,
 }
 
 fn u16_at(b: &[u8], o: usize) -> u16 {
@@ -183,6 +184,7 @@ impl P4k {
             by_name,
             lower: Mutex::new(HashMap::new()),
             by_base: Mutex::new(HashMap::new()),
+            key_candidates: OnceLock::new(),
             key: OnceLock::new(),
         })
     }
@@ -358,12 +360,21 @@ impl P4k {
     }
 
     // ---------------------------------------------------------------- reading
-    fn archive_key(&self, entry: &Entry) -> Result<[u8; 16]> {
-        let k = self.key.get_or_init(|| crypto::find_key(&crypto::exe_path(&self.path)));
-        match k {
-            Ok(k) => Ok(*k),
-            Err(e) => Err(Error::Unreadable(format!("encrypted entry {}: {}", entry.name, e))),
+    /// The archive key: the executable's candidates, the one that turns the first block of `raw` (an encrypted zstd entry) into a zstd
+    /// frame.  An entry of another method cannot tell, so it gets the first candidate (the key's place in older builds) until a zstd one
+    /// has settled the question.
+    fn archive_key(&self, entry: &Entry, raw: &[u8]) -> Result<[u8; 16]> {
+        let c = self.key_candidates.get_or_init(|| crypto::find_keys(&crypto::exe_path(&self.path)));
+        let fail = |e: &str| Error::Unreadable(format!("encrypted entry {}: {}", entry.name, e));
+        let cands = c.as_ref().map_err(|e| fail(e))?;
+        if let Some(k) = self.key.get() {
+            return Ok(*k);
         }
+        if entry.method == 100 {
+            let k = crypto::pick_key(cands, raw, ZSTD_MAGIC).ok_or_else(|| fail("no key near the pattern in the executable decrypts it"))?;
+            return Ok(*self.key.get_or_init(|| k));
+        }
+        cands.first().copied().ok_or_else(|| fail("no key candidate"))
     }
 
     /// The entry's stored bytes (compressed, still encrypted if flagged), straight from the memory map.
@@ -382,7 +393,7 @@ impl P4k {
         let raw = self.raw(entry)?;
         let dec;
         let data: &[u8] = if entry.encrypted() {
-            dec = crypto::decrypt(raw, &self.archive_key(entry)?);
+            dec = crypto::decrypt(raw, &self.archive_key(entry, raw)?);
             &dec
         } else {
             raw
@@ -457,6 +468,22 @@ mod tests {
             assert_eq!(p.with_ext(ext).map(|e| e.name.as_ref()).collect::<Vec<_>>(), scan, "{}", ext);
             assert_eq!(li.map, map, "{}", ext);
             assert!(ext == ".nothing" || !order.is_empty(), "{}", ext);
+        }
+    }
+
+    /// Real archive and executable (skipped without `$P4K_PATH`): every encrypted entry of a sample reads, and as what its own name says.
+    #[test]
+    fn encrypted_entries_read() {
+        let Ok(path) = std::env::var("P4K_PATH") else { return };
+        let Ok(p) = P4k::open(&path) else { return };
+        if !crypto::exe_path(std::path::Path::new(&path)).exists() {
+            return;
+        }
+        let sample: Vec<&Entry> = p.entries.iter().filter(|e| e.encrypted()).step_by(97).collect();
+        assert!(!sample.is_empty());
+        for e in sample {
+            let data = p.read(e).unwrap_or_else(|err| panic!("{}: {}", e.name, err));
+            assert_eq!(data.len() as u64, e.size, "{}", e.name);
         }
     }
 }
