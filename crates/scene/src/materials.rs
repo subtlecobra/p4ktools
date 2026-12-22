@@ -2259,6 +2259,7 @@ mod tests {
             glow: 0.0,
             glow_amount: None,
             diffuse_tex: None,
+            default_palette: String::new(),
         }
     }
 }

@@ -534,6 +534,11 @@ fn truthy(v: Option<&Value>) -> bool {
     }
 }
 
+/// The tint palette a material file names for objects that name none: the `DefaultPalette` of its root material, None when absent.
+pub fn fallback_palette(subs: Option<&[p4k_formats::mtl::SubMaterial]>) -> Option<String> {
+    subs?.first().map(|s| s.default_palette.trim()).filter(|p| !p.is_empty()).map(str::to_string)
+}
+
 /// The `look` of a slot source: {palette, material}.
 #[derive(Debug, Clone, Default)]
 pub struct Look {
@@ -606,13 +611,19 @@ pub fn slot_materials(p4k: &P4k, items: &ItemMaterials, slots: &[Slot], palette:
                     // EMPIRICAL: only glow-named layered materials keep their emissive colour
                     m.insert("emissive".into(), json!([0.0, 0.0, 0.0]));
                 }
-                // an item without a tint palette still has palette-tinted layers: the engine's 'default' palette applies
-                let dp = match &pal {
-                    Some(p) => Some(p.clone()),
-                    None => palette_of(&Some(DEFAULT_PALETTE.to_string())),
+                // an item without a tint palette still has palette-tinted layers: its material file's own DefaultPalette applies, else
+                // the engine's 'default' one
+                let (dp, k) = match &pal {
+                    Some(p) => (Some(p.clone()), look.palette.clone()),
+                    None => {
+                        let named = fallback_palette(mtl.as_deref().and_then(|m| lay.load_mtl(m)).as_deref().map(Vec::as_slice));
+                        match palette_of(&named).map(|p| (p, named)) {
+                            Some((p, k)) => (Some(p), k),
+                            None => (palette_of(&Some(DEFAULT_PALETTE.to_string())), Some(DEFAULT_PALETTE.to_string())),
+                        }
+                    }
                 };
                 if let Some(dp) = dp {
-                    let k = if pal.is_some() { look.palette.clone() } else { Some(DEFAULT_PALETTE.to_string()) };
                     let n = palettes.len();
                     let i = *pal_idx.entry(k).or_insert_with(|| {
                         palettes.push(dp);
@@ -707,4 +718,19 @@ pub fn slot_materials(p4k: &P4k, items: &ItemMaterials, slots: &[Slot], palette:
         out.insert("palettes".into(), Value::Array(palettes.iter().map(|p| json!({"entries": p["entries"]})).collect()));
     }
     Value::Object(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use p4k_formats::mtl::SubMaterial;
+
+    #[test]
+    fn a_material_file_names_the_palette_of_an_object_with_none() {
+        let named = SubMaterial { default_palette: " Libs/Foundry/Records/TintPalettes/made_up ".into(), ..Default::default() };
+        assert_eq!(fallback_palette(Some(&[named, SubMaterial::default()])), Some("Libs/Foundry/Records/TintPalettes/made_up".to_string()));
+        assert_eq!(fallback_palette(Some(&[SubMaterial::default()])), None);
+        assert_eq!(fallback_palette(Some(&[])), None);
+        assert_eq!(fallback_palette(None), None);
+    }
 }

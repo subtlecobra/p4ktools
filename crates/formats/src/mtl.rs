@@ -111,7 +111,7 @@ pub struct Layer {
     pub height_scale: f64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SubMaterial {
     pub name: String,
     pub shader: String,
@@ -134,6 +134,8 @@ pub struct SubMaterial {
     /// `GlowAmount`, None when absent (the engine prefers it to Glow, CONFIRMED)
     pub glow_amount: Option<f64>,
     pub diffuse_tex: Option<String>,
+    /// The root material's `DefaultPalette`: the tint palette the engine applies to an object that names none (empty when absent)
+    pub default_palette: String,
 }
 
 impl SubMaterial {
@@ -225,6 +227,7 @@ pub fn parse_mtl(data: &[u8]) -> Result<Vec<SubMaterial>> {
             glow: float(m.get("Glow"), 0.0),
             glow_amount: m.get("GlowAmount").and_then(float_text),
             diffuse_tex,
+            default_palette: root.get("DefaultPalette").unwrap_or("").to_string(),
         });
     }
     Ok(out)
