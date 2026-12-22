@@ -13,7 +13,7 @@
 //!   are drawn by style kits that are not in the canvas; only their sizes, texts and styles are given here.
 //!
 //! The default state: a widget is active as authored, except where an `IsActive` binding takes its value from a tag switch, which
-//! gives the switch's default value when no state tag is set.  Text that game code pushes at run time (the location) stays empty.
+//! gives the switch's default value when no state tag is set.  Text that game code pushes at run time (the location) stays empty, but the widget says under which key (`bind`, the name of the binding), so that a viewer can give it.
 
 use p4k_formats::dcb::{guid_str, Dcb, Value};
 use serde_json::{json, Map, Value as Json};
@@ -178,11 +178,50 @@ fn default_active(d: &Dcb, ops: &[Value]) -> HashMap<(u32, u32), bool> {
     out
 }
 
+const FIELD_LABEL_PARAM: &str = "ParamInput0";
+const FIELD_CAPTION_PARAM: &str = "ParamInput1";
+const OP_LOCALIZED_FIELD: &str = "BuildingBlocks_BindingsLocalizedField";
+const OP_STRING_FIELD: &str = "BuildingBlocks_BindingsStringField";
+const INPUT_LOCALIZED_VARIABLE: &str = "BuildingBlocks_BindingsLocalizedVariable";
+const INPUT_STRING_VARIABLE: &str = "BuildingBlocks_BindingsStringVariable";
+
+/// The key a text variable is read under, `None` for any other input or a variable with no key.
+fn variable_key(input: &Value) -> Option<&str> {
+    let variable = matches!(input.as_obj().map(|o| o.struct_name.as_str()), Some(INPUT_LOCALIZED_VARIABLE | INPUT_STRING_VARIABLE));
+    Some(text(input.get("binding"))).filter(|k| variable && !k.is_empty())
+}
+
+/// The text bindings of the widgets, by (struct, instance) of the widget pointer: the key the game pushes the text of a label
+/// (`label`) or of a caption (`caption`) under.  INFERRED: the first parameter of a label-and-caption pair is its label and the second
+/// its caption (the lift panel's "your location" pair has a placeholder caption and a second parameter bound to the panel's location).
+/// Only a text variable read as it is counts; a text computed from other values (a switch, a boolean) is left to the game.
+fn text_bindings(d: &Dcb, ops: &[Value]) -> HashMap<(u32, u32), Map<String, Json>> {
+    let mut out: HashMap<(u32, u32), Map<String, Json>> = HashMap::new();
+    for op in ops {
+        let name = op.as_obj().map(|o| o.struct_name.as_str());
+        if name != Some(OP_LOCALIZED_FIELD) && name != Some(OP_STRING_FIELD) {
+            continue;
+        }
+        let part = match text(op.get("field")) {
+            FIELD_LABEL_PARAM => "label",
+            FIELD_CAPTION_PARAM => "caption",
+            _ => continue,
+        };
+        let (Some(Value::Weak(ws, wi) | Value::Strong(ws, wi)), Some(input)) = (op.get("widget"), op.get("input")) else { continue };
+        let Ok(input) = d.deref(input.clone(), 0, 1) else { continue };
+        if let Some(key) = variable_key(&input) {
+            out.entry((*ws, *wi)).or_default().insert(part.into(), json!(key));
+        }
+    }
+    out
+}
+
 /// The widgets of a canvas in scene order; `parent` is the position of the parent widget, -1 for a top-level one.
 fn widgets(d: &Dcb, canvas: &Value, ids: &[Value], pal: &HashMap<&'static str, Rgba>, loc: TextOf) -> Vec<Json> {
     let items = canvas.get("scene").and_then(Value::as_list).unwrap_or(&[]);
     let ops = canvas.get("operations").and_then(Value::as_list).unwrap_or(&[]);
     let switched = default_active(d, ops);
+    let bound = text_bindings(d, ops);
     let pos_of = |id: &Value| ids.iter().position(|x| x == id);
     let key_of = |v: &Value| match v {
         Value::Strong(s, i) | Value::Weak(s, i) => Some((*s, *i)),
@@ -233,8 +272,23 @@ fn widgets(d: &Dcb, canvas: &Value, ids: &[Value], pal: &HashMap<&'static str, R
             o.insert("tint".into(), colour(d, w.get("color"), pal).map_or(Json::Null, |c| json!(c)));
         }
         if kind == "ComponentLabelCaptionPair" {
-            o.insert("label".into(), label_of(w.get("labelProperties"), "label", loc));
-            o.insert("caption".into(), label_of(w.get("captionProperties"), "caption", loc));
+            let label = label_of(w.get("labelProperties"), "label", loc);
+            let caption = label_of(w.get("captionProperties"), "caption", loc);
+            // a bound text fills a label that has none of its own (a placeholder), it never replaces a text the canvas gives
+            let binds: Map<String, Json> = ids
+                .get(n)
+                .and_then(key_of)
+                .and_then(|k| bound.get(&k))
+                .into_iter()
+                .flatten()
+                .filter(|(part, _)| (if part.as_str() == "label" { &label } else { &caption })["key"] == PLACEHOLDER_KEY)
+                .map(|(p, k)| (p.clone(), k.clone()))
+                .collect();
+            if !binds.is_empty() {
+                o.insert("bind".into(), Json::Object(binds));
+            }
+            o.insert("label".into(), label);
+            o.insert("caption".into(), caption);
         }
         if kind == "ComponentGeneralButtonLarge" {
             o.insert("label".into(), label_of(w.get("labelProperties"), "label", loc));
@@ -315,6 +369,16 @@ mod tests {
         assert_eq!(label_of(Some(&props("@missing", true)), "label", &loc)["es"], "");
         assert!(label_of(Some(&props("@a", false)), "label", &loc).is_null());
         assert!(label_of(None, "label", &loc).is_null());
+    }
+
+    #[test]
+    fn only_a_plain_text_variable_gives_a_key() {
+        let obj = |name: &str, binding: &str| Value::Obj(p4k_formats::dcb::Obj { struct_name: name.into(), fields: vec![("binding".into(), Value::Str(binding.into()))] });
+        assert_eq!(variable_key(&obj(INPUT_LOCALIZED_VARIABLE, "place.name")), Some("place.name"));
+        assert_eq!(variable_key(&obj(INPUT_STRING_VARIABLE, "other")), Some("other"));
+        assert_eq!(variable_key(&obj(INPUT_STRING_VARIABLE, "")), None);
+        assert_eq!(variable_key(&obj("BuildingBlocks_BindingsLocalizedFromBoolean", "x")), None);
+        assert_eq!(variable_key(&Value::Null), None);
     }
 
     #[test]
