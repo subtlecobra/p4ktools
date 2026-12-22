@@ -21,7 +21,8 @@ use p4k_formats::socpak::compose;
 use p4k_formats::{cdf, dba, ivo};
 
 use crate::heldskin::local_pose;
-use crate::interact::{inv34, local_matrix, mat_to_quat};
+use crate::builder::GeoSource;
+use crate::interact::{inv34, Catalog, local_matrix, mat_to_quat};
 use crate::itemmaterials::ItemMaterials;
 use crate::weaponmodel::{cgf_model_nodes, move_part, skin_own_material, skin_parts, strip_mtl, Mat, MPart, Scene, ScenePart, Slot};
 
@@ -57,7 +58,7 @@ fn read(p4k: &P4k, path: &str, ext: &str) -> Result<Vec<u8>, String> {
 
 /// The extend clip of the model `model_path` (a `.chr` skeleton or a `.cga`): its `.chrparams` (same stem) names the clip, found in a `.dba` it
 /// lists or as a stand-alone `.caf` in its folder (the Spirit's and the Hammerhead's are `.caf` files).
-fn extend_clip(p4k: &P4k, model_path: &str) -> Result<Arc<dba::Clip>, String> {
+fn extend_clip(p4k: &P4k, items: &ItemMaterials, model_path: &str) -> Result<Arc<dba::Clip>, String> {
     let stem = &model_path[..model_path.rfind('.').unwrap_or(model_path.len())];
     let info = dba::parse_chrparams(&read(p4k, &format!("{}.chrparams", stem), ".chrparams")?).map_err(|e| e.to_string())?;
     let mut dbas = vec![];
@@ -66,10 +67,19 @@ fn extend_clip(p4k: &P4k, model_path: &str) -> Result<Arc<dba::Clip>, String> {
             dbas.push(Arc::new(d));
         }
     }
-    extend_names(&info)
-        .into_iter()
+    let names = extend_names(&info);
+    names
+        .iter()
         .find_map(|name| dba::clip_for(&info, &dbas, name).or_else(|| stand_alone_clip(p4k, &info, name)))
+        .or_else(|| names.iter().find_map(|name| clip_elsewhere(p4k, items, model_path, name)))
         .ok_or_else(|| format!("no {} clip for {}", EXTEND_WORDS.join(" or "), model_path))
+}
+
+/// The clip `anim` of the model found by the archive-wide clip index, for a ship whose `.chrparams` names a folder or database that does not
+/// hold it (Nomad, Spirit A1, Ironclad, Basher, Apollo): the clip of that file name in ANY animation database, chosen by the bones it moves
+/// and the words its folder shares with the model's path (`Catalog::clip_named`).
+fn clip_elsewhere(p4k: &P4k, items: &ItemMaterials, model_path: &str, anim: &str) -> Option<Arc<dba::Clip>> {
+    Catalog::new(items, p4k).clip_named(&GeoSource::new(p4k), model_path, anim, "")
 }
 
 /// The clip `anim` of a `.chrparams` that is a `.caf` file of its own (in the folder the file names).
@@ -128,7 +138,7 @@ fn apply(m: &(Q, V), v: V) -> V {
 fn pose_parts(p4k: &P4k, items: &ItemMaterials, cdf_path: &str, pose: GearPose) -> Result<Vec<MPart>, String> {
     let c = cdf::parse_cdf(&read(p4k, cdf_path, ".cdf")?).map_err(|e| e.to_string())?;
     let bones = skeleton::parse_bones(&read(p4k, &c.model, ".chr")?).map_err(|e| e.to_string())?;
-    let clip = extend_clip(p4k, &c.model)?;
+    let clip = extend_clip(p4k, items, &c.model)?;
     let local = pairs(&local_pose(&bones, &clip, frame_of(&clip, pose)));
     let world = skeleton::world_poses(&bones, &local);
     let bind: Vec<(Q, V)> = bones.iter().map(|b| (b.aq, b.ap)).collect();
@@ -225,7 +235,13 @@ fn pose_cga(p4k: &P4k, items: &ItemMaterials, cga_path: &str, pose: GearPose) ->
     if model.model.parts.is_empty() {
         return Err(format!("no part in {}", cga_path));
     }
-    let clip = extend_clip(p4k, cga_path)?;
+    let clip = match extend_clip(p4k, items, cga_path) {
+        Ok(c) => c,
+        // INFERRED: a gear whose clip is in no file of the archive and whose model has no node to move (the Nomad's four legs name arm
+        // clips that were never shipped) is modelled as it stands on the ground, so it is drawn as stored when extended, and not at all retracted
+        Err(_) if model.nodes.is_empty() && pose == GearPose::Extended => return Ok(model.model.parts),
+        Err(e) => return Err(e),
+    };
     let rest = node_worlds(&model.nodes, None, 0.0);
     let posed = node_worlds(&model.nodes, Some(&clip), frame_of(&clip, pose));
     let mut out = vec![];
@@ -359,6 +375,27 @@ mod tests {
     fn node(index: usize, children: Vec<u16>, tx: f64) -> ivo::Node {
         let m = [1.0, 0.0, 0.0, tx, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
         ivo::Node { index, name: format!("n{}", index), props: String::new(), world: m, local: m, key: 0, ntype: 0, bbox: [0.0; 6], phys_flags: 0, num_tris: 0, num_verts: 0, children, mat_ids: vec![] }
+    }
+
+    /// Real archive: the classes whose own `.chrparams` does not lead to their extend clip find it by the archive-wide clip index, and the
+    /// Nomad (no clip in the archive) is drawn as stored when extended.  Skips without the archive.
+    #[test]
+    fn real_archive_gear_found_by_the_clip_index() {
+        let Ok(path) = std::env::var("P4K_PATH") else { return };
+        let Ok(p4k) = P4k::open(std::path::Path::new(&path)) else { return };
+        let Ok(items) = ItemMaterials::load(&p4k) else { return };
+        let ships = crate::ships::Ships::new(&items, &p4k);
+        for cls in ["CRUS_Spirit_A1", "DRAK_Ironclad", "GLSN_Basher", "RSI_Apollo_Medivac", "CRUS_Intrepid"] {
+            let pieces = ships.gear_pieces(cls);
+            assert!(!pieces.is_empty(), "{}", cls);
+            let up = gear_scene(&p4k, &items, &pieces, GearPose::Retracted).expect("up");
+            let down = gear_scene(&p4k, &items, &pieces, GearPose::Extended).expect("down");
+            assert!(!up.parts.is_empty() && up.parts.len() == down.parts.len(), "{}", cls);
+            let low = |s: &Scene| s.parts.iter().flat_map(|p| p.verts.iter().map(|v| v[2])).fold(f64::MAX, f64::min);
+            assert!(low(&down) < low(&up) - 0.1, "{}: {} vs {}", cls, low(&down), low(&up));
+        }
+        let pieces = ships.gear_pieces("CNOU_Nomad");
+        assert!(!gear_scene(&p4k, &items, &pieces, GearPose::Extended).expect("down").parts.is_empty());
     }
 
     #[test]
