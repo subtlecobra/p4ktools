@@ -37,7 +37,8 @@ const LANDING_SYSTEM_KEY: &str = "landingSystem";
 const REF_GUID_AT: usize = 2;
 const GEAR_REF_DEPTH: usize = 2;
 const GEAR_RECORD_DEPTH: usize = 6;
-const GEAR_MODEL_EXT: &str = ".cdf";
+/// The model files of a gear: a skinned `.cdf` or a node-animated `.cga`.
+const GEAR_MODEL_EXTS: [&str; 2] = [".cdf", ".cga"];
 
 /// The gears of a decoded `VehicleLandingGearSystem` record (those without a model are left out).
 pub fn parse_gear_defs(record: &Value) -> Vec<GearDef> {
@@ -408,7 +409,7 @@ impl<'a> Ships<'a> {
         out
     }
 
-    /// The landing-gear models of a ship and where they hang: `(cdf path, matrix on the hull)`.  The ship's landing-system record says which
+    /// The landing-gear models of a ship (`.cdf` skinned, `.cga` node-animated) and where they hang: `(model path, matrix on the hull)`.  The ship's landing-system record says which
     /// gear and on which hull bone (`gear_defs`); a gear whose bone is not a node of the hull is left out (it would hang at the origin).  A
     /// ship with no such record falls back on the file naming: each `hardpoint_landing_gear_<place>` node of the hull with a
     /// `<maker>_<ship>_landing_gear_<place>.cdf` (the most specific variant name first).
@@ -426,7 +427,7 @@ impl<'a> Ships<'a> {
                 }
             }
         } else {
-            for g in defs.iter().filter(|g| g.geometry.to_lowercase().ends_with(GEAR_MODEL_EXT)) {
+            for g in defs.iter().filter(|g| GEAR_MODEL_EXTS.iter().any(|e| g.geometry.to_lowercase().ends_with(e))) {
                 if let Some(m) = nodes.get(&g.bone.to_lowercase()) {
                     out.push((g.geometry.clone(), *m));
                 }

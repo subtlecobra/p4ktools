@@ -96,11 +96,26 @@ pub(crate) fn strip_mtl(p: &str) -> String {
 
 /// ItemModel of a .cgf / .cga (render parts only; collision and NoDraw proxies are skipped).
 pub fn cgf_model(p4k: &P4k, items: &ItemMaterials, path: &str, material: Option<&str>) -> Result<ItemModel, String> {
+    cgf_model_nodes(p4k, items, path, material).map(|m| m.model)
+}
+
+/// A `.cgf` / `.cga` item model with its node table: `part_nodes[i]` is the node (index in `nodes`, -1 for none) of `model.parts[i]`.
+#[derive(Debug, Clone, Default)]
+pub struct NodedModel {
+    pub model: ItemModel,
+    pub part_nodes: Vec<i64>,
+    pub nodes: Vec<ivo::Node>,
+}
+
+/// `cgf_model`, keeping the node each part hangs on (what a node animation moves) and the node table.
+pub fn cgf_model_nodes(p4k: &P4k, items: &ItemMaterials, path: &str, material: Option<&str>) -> Result<NodedModel, String> {
     let mut out = ItemModel::default();
+    let mut part_nodes = vec![];
+    let mut nodes = vec![];
     let ext = path.rfind('.').map(|i| path[i..].to_lowercase()).unwrap_or_default();
     let Some(ent) = p4k.find_path(path, &ext) else {
         out.notes.push(format!("model not in the archive: {}", path));
-        return Ok(out);
+        return Ok(NodedModel { model: out, part_nodes, nodes });
     };
     let mut reg = MatRegistry::with_options(p4k, 256, false, false);
     reg.items = Some(items);
@@ -111,6 +126,7 @@ pub fn cgf_model(p4k: &P4k, items: &ItemMaterials, path: &str, material: Option<
         if pt.kind != "render" || pt.tris.is_empty() {
             continue;
         }
+        part_nodes.push(pt.node);
         out.parts.push(MPart {
             name: pt.name.clone(),
             verts: pt.verts.clone(),
@@ -129,10 +145,11 @@ pub fn cgf_model(p4k: &P4k, items: &ItemMaterials, path: &str, material: Option<
             for n in &cg.nodes {
                 out.frames.insert(n.name.to_lowercase(), n.world);
             }
+            nodes = cg.nodes;
         }
         Err(ex) => out.notes.push(format!("node table unreadable: {}", ex)),
     }
-    Ok(out)
+    Ok(NodedModel { model: out, part_nodes, nodes })
 }
 
 /// Material path (no extension) stored in the .skin's own material chunk, resolved like a cgf's, or "".

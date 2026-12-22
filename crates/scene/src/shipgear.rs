@@ -4,6 +4,9 @@
 //!   `hardpoint_Landing_Gear_*` helpers (`Ships::gear_pieces`); the `.chrparams` next to the `.chr` names the clip `landing_gear_extend` (a `.caf` in a `.dba`).  The
 //!   mannequin database plays Deploy as that clip and Retract as the same clip at speed -1, so the first frame is the retracted pose and the
 //!   last one the extended pose.
+//! * CONFIRMED on the archive (Starlifter, Perseus, Aurora Mk2, Paladin, 132 files): the gear of most other classes are `.cga` models, a tree of
+//!   named nodes with no skeleton.  The `.chrparams` next to the `.cga` names the same extend clip, and its tracks are keyed by the CRC32 of a NODE
+//!   name: a node with a track moves with it (parent-relative), the others keep the stored matrix (`pose_cga`).
 //! * Skinning is the character's (`heldskin.rs`): the mesh is in the bind pose of the `.chr`; a `.skin` bone maps to the `.chr` bone of the
 //!   same name CRC32 (the nearest known ancestor otherwise); a bone without a track keeps its rest pose.
 //! * INFERRED: the mesh of an item is authored on the helper's frame, so the item matrix of the loadout places it on the hull (as for every other
@@ -14,17 +17,20 @@ use std::sync::Arc;
 
 use p4k::P4k;
 use p4k_formats::skeleton::{self, Bone, Q, V};
+use p4k_formats::socpak::compose;
 use p4k_formats::{cdf, dba, ivo};
 
 use crate::heldskin::local_pose;
+use crate::interact::{inv34, local_matrix, mat_to_quat};
 use crate::itemmaterials::ItemMaterials;
-use crate::weaponmodel::{move_part, skin_own_material, skin_parts, strip_mtl, Mat, MPart, Scene, ScenePart, Slot};
+use crate::weaponmodel::{cgf_model_nodes, move_part, skin_own_material, skin_parts, strip_mtl, Mat, MPart, Scene, ScenePart, Slot};
 
 /// The animation the engine plays to put the gear down (ADB `Landing_Gear` Deploy; Retract is the same clip backwards).  CONFIRMED on the
 /// archive: the `.chrparams` names it `landing_gear_extend` (Cutlass), `landing_gear_deploy` (Hornet, Zeus, Idris, Talon) or
 /// `<maker>_<ship>_landinggear_extend` (Prospector): the name of the animation holds one of these words, and the compress one is another.
 pub const EXTEND_WORDS: [&str; 2] = ["extend", "deploy"];
 const COMPRESS_WORD: &str = "compress";
+const CGA_EXT: &str = ".cga";
 /// Slot source of the gear parts: their material is the one the files name (no per-attachment look).
 const SLOT_SOURCE: &str = "body";
 
@@ -49,9 +55,10 @@ fn read(p4k: &P4k, path: &str, ext: &str) -> Result<Vec<u8>, String> {
     p4k.read(ent).map_err(|e| e.to_string())
 }
 
-/// The extend clip of the skeleton `chr_path` (its `.chrparams` and the `.dba` it names), or an error.
-fn extend_clip(p4k: &P4k, chr_path: &str) -> Result<Arc<dba::Clip>, String> {
-    let stem = &chr_path[..chr_path.rfind('.').unwrap_or(chr_path.len())];
+/// The extend clip of the model `model_path` (a `.chr` skeleton or a `.cga`): its `.chrparams` (same stem) names the clip, found in a `.dba` it
+/// lists or as a stand-alone `.caf` in its folder (the Spirit's and the Hammerhead's are `.caf` files).
+fn extend_clip(p4k: &P4k, model_path: &str) -> Result<Arc<dba::Clip>, String> {
+    let stem = &model_path[..model_path.rfind('.').unwrap_or(model_path.len())];
     let info = dba::parse_chrparams(&read(p4k, &format!("{}.chrparams", stem), ".chrparams")?).map_err(|e| e.to_string())?;
     let mut dbas = vec![];
     for t in &info.tracks {
@@ -59,7 +66,18 @@ fn extend_clip(p4k: &P4k, chr_path: &str) -> Result<Arc<dba::Clip>, String> {
             dbas.push(Arc::new(d));
         }
     }
-    extend_names(&info).into_iter().find_map(|name| dba::clip_for(&info, &dbas, name)).ok_or_else(|| format!("no {} clip for {}", EXTEND_WORDS.join(" or "), chr_path))
+    extend_names(&info)
+        .into_iter()
+        .find_map(|name| dba::clip_for(&info, &dbas, name).or_else(|| stand_alone_clip(p4k, &info, name)))
+        .ok_or_else(|| format!("no {} clip for {}", EXTEND_WORDS.join(" or "), model_path))
+}
+
+/// The clip `anim` of a `.chrparams` that is a `.caf` file of its own (in the folder the file names).
+fn stand_alone_clip(p4k: &P4k, info: &dba::ChrParams, anim: &str) -> Option<Arc<dba::Clip>> {
+    let f = info.anim(anim).filter(|f| !f.is_empty())?;
+    let full = if f.contains('/') { f.to_string() } else { format!("{}/{}", info.path.trim_end_matches('/'), f) };
+    let bytes = read(p4k, &full, ".caf").ok()?;
+    dba::parse_caf(&bytes, &full).ok().map(Arc::new)
 }
 
 /// The animation names of a `.chrparams` that put the gear down.
@@ -163,13 +181,97 @@ fn pose_parts(p4k: &P4k, items: &ItemMaterials, cdf_path: &str, pose: GearPose) 
     Ok(out)
 }
 
+/// The world matrix of every node of a `.cga` with the clip's tracks applied at `frame`: a node with a track takes the track's rotation and
+/// position (parent-relative, the stored ones where the track has none), every other node its stored local matrix.  `clip = None` is the rest pose.
+fn node_worlds(nodes: &[ivo::Node], clip: Option<&dba::Clip>, frame: f64) -> Vec<Mat> {
+    let ids: std::collections::HashSet<u32> = clip.map(|c| c.bones.iter().copied().collect()).unwrap_or_default();
+    let mut parent: Vec<Option<usize>> = vec![None; nodes.len()];
+    for n in nodes {
+        for &c in &n.children {
+            if let Some(slot) = parent.get_mut(c as usize) {
+                *slot = Some(n.index);
+            }
+        }
+    }
+    let local = |n: &ivo::Node| -> Mat {
+        let track = clip.and_then(|c| dba::bone_id(&n.name, &ids).and_then(|id| c.tracks().get(id)));
+        match track {
+            Some(t) => {
+                let (q, p) = t.sample(frame);
+                local_matrix(q.unwrap_or_else(|| mat_to_quat(&n.local)), p.unwrap_or([n.local[3], n.local[7], n.local[11]]))
+            }
+            None => n.local,
+        }
+    };
+    let mut worlds: Vec<Option<Mat>> = vec![None; nodes.len()];
+    fn world_of(i: usize, nodes: &[ivo::Node], parent: &[Option<usize>], local: &dyn Fn(&ivo::Node) -> Mat, worlds: &mut Vec<Option<Mat>>, depth: usize) -> Mat {
+        if let Some(w) = worlds[i] {
+            return w;
+        }
+        let l = local(&nodes[i]);
+        let w = match parent[i] {
+            Some(p) if depth < nodes.len() => compose(&world_of(p, nodes, parent, local, worlds, depth + 1), &l),
+            _ => l,
+        };
+        worlds[i] = Some(w);
+        w
+    }
+    (0..nodes.len()).map(|i| world_of(i, nodes, &parent, &local, &mut worlds, 0)).collect()
+}
+
+/// The parts of a `.cga` gear in `pose`, in the model space of the file: each part moves by the pose of its node relative to its rest pose.
+fn pose_cga(p4k: &P4k, items: &ItemMaterials, cga_path: &str, pose: GearPose) -> Result<Vec<MPart>, String> {
+    let model = cgf_model_nodes(p4k, items, cga_path, None)?;
+    if model.model.parts.is_empty() {
+        return Err(format!("no part in {}", cga_path));
+    }
+    let clip = extend_clip(p4k, cga_path)?;
+    let rest = node_worlds(&model.nodes, None, 0.0);
+    let posed = node_worlds(&model.nodes, Some(&clip), frame_of(&clip, pose));
+    let mut out = vec![];
+    for (part, ni) in model.model.parts.iter().zip(model.part_nodes.iter()) {
+        let Some(i) = usize::try_from(*ni).ok().filter(|i| *i < rest.len()) else {
+            out.push(part.clone());
+            continue;
+        };
+        out.push(move_part_with_normals(part, &compose(&posed[i], &inv34(&rest[i]))));
+    }
+    Ok(out)
+}
+
+/// `move_part`, and the normals turned too when the part has no tangents (`move_part` turns them with the tangent frame only).
+fn move_part_with_normals(part: &MPart, m: &Mat) -> MPart {
+    let mut out = move_part(part, m);
+    if part.tan.is_empty() && !part.nrm.is_empty() {
+        out.nrm = part
+            .nrm
+            .iter()
+            .map(|n| {
+                let v = [m[0] * n[0] + m[1] * n[1] + m[2] * n[2], m[4] * n[0] + m[5] * n[1] + m[6] * n[2], m[8] * n[0] + m[9] * n[1] + m[10] * n[2]];
+                let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                if len > 0.0 { [v[0] / len, v[1] / len, v[2] / len] } else { *n }
+            })
+            .collect();
+    }
+    out
+}
+
+/// The parts of one gear model file in `pose`: a `.cga` is posed by its nodes, a `.cdf` by its skeleton.
+fn gear_parts(p4k: &P4k, items: &ItemMaterials, path: &str, pose: GearPose) -> Result<Vec<MPart>, String> {
+    if path.to_lowercase().ends_with(CGA_EXT) {
+        pose_cga(p4k, items, path, pose)
+    } else {
+        pose_parts(p4k, items, path, pose)
+    }
+}
+
 /// The gear of one ship in `pose`: each piece is `(cdf path, item matrix on the hull)`.  Parts are in the hull's space.
 pub fn gear_scene(p4k: &P4k, items: &ItemMaterials, pieces: &[(String, Mat)], pose: GearPose) -> Result<Scene, String> {
     let mut sc = Scene::default();
     let mut failed = vec![];
     for (path, m) in pieces {
         // a gear that cannot be built (a missing file, no clip) is left out: the others of the ship are still drawn
-        let parts = match pose_parts(p4k, items, path, pose) {
+        let parts = match gear_parts(p4k, items, path, pose) {
             Ok(p) => p,
             Err(e) => {
                 failed.push(e);
@@ -251,6 +353,37 @@ mod tests {
             let up = gear_scene(&p4k, &items, &pieces, GearPose::Retracted).expect("up");
             let down = gear_scene(&p4k, &items, &pieces, GearPose::Extended).expect("down");
             assert!(!up.parts.is_empty() && up.parts.len() == down.parts.len(), "{}", cls);
+        }
+    }
+
+    fn node(index: usize, children: Vec<u16>, tx: f64) -> ivo::Node {
+        let m = [1.0, 0.0, 0.0, tx, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        ivo::Node { index, name: format!("n{}", index), props: String::new(), world: m, local: m, key: 0, ntype: 0, bbox: [0.0; 6], phys_flags: 0, num_tris: 0, num_verts: 0, children, mat_ids: vec![] }
+    }
+
+    #[test]
+    fn node_rest_worlds_chain_the_locals_down_the_tree() {
+        let nodes = [node(0, vec![1], 1.0), node(1, vec![2], 2.0), node(2, vec![], 4.0)];
+        let w = node_worlds(&nodes, None, 0.0);
+        assert_eq!([w[0][3], w[1][3], w[2][3]], [1.0, 3.0, 7.0]);
+    }
+
+    /// Real archive: gear that is a `.cga` model (node-animated, no skeleton) builds in both poses and reaches lower extended.  Skips without
+    /// the archive.
+    #[test]
+    fn real_archive_cga_gear_goes_down() {
+        let Ok(path) = std::env::var("P4K_PATH") else { return };
+        let Ok(p4k) = P4k::open(std::path::Path::new(&path)) else { return };
+        let Ok(items) = ItemMaterials::load(&p4k) else { return };
+        let ships = crate::ships::Ships::new(&items, &p4k);
+        for cls in ["CRUS_Starlifter_M2", "RSI_Perseus", "ANVL_Paladin", "RSI_Aurora_Mk2", "RSI_Constellation_Andromeda_GS"] {
+            let pieces = ships.gear_pieces(cls);
+            assert!(!pieces.is_empty(), "{}", cls);
+            let up = gear_scene(&p4k, &items, &pieces, GearPose::Retracted).expect("up");
+            let down = gear_scene(&p4k, &items, &pieces, GearPose::Extended).expect("down");
+            assert!(!up.parts.is_empty() && up.parts.len() == down.parts.len(), "{}", cls);
+            let low = |s: &Scene| s.parts.iter().flat_map(|p| p.verts.iter().map(|v| v[2])).fold(f64::MAX, f64::min);
+            assert!(low(&down) < low(&up) - 0.3, "{}: {} vs {}", cls, low(&down), low(&up));
         }
     }
 }
