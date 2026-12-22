@@ -38,6 +38,8 @@ const MATERIAL_EXTENSION: &str = ".mtl";
 const TEXTURE_EXTENSION: &str = ".dds";
 const SLOT_DIFFUSE: &str = "TexSlot1";
 const SLOT_STARFIELD_CUBE: &str = "TexSlot9";
+const SLOT_STARFIELD_BRIGHT: &str = "TexSlot4";
+const SLOT_STARFIELD_TINT: &str = "TexSlot7";
 /// Triangles a brush mesh is cut to.
 const MAX_RENDER_TRIS: usize = 60_000;
 /// The side in pixels a cube face is read at when the caller names no other.
@@ -227,15 +229,73 @@ fn build(p4k: &P4k, path: &str, material: &str) -> Option<SkyMesh> {
     Some(SkyMesh { bytes, parts: out })
 }
 
-/// `{shader, params: {name: "value"}, cube, masks}` of the system's `Starfield` material: its public parameters, the archive path of its
-/// density-mask cube map (`TexSlot9`) and of its mask texture (`TexSlot1`). `None` when the system has no such material.
+/// `{shader, params: {name: "value"}, cube, masks, bright, tint, glow}` of the system's `Starfield` material: its public parameters, the
+/// archive path of its density-mask cube map (`TexSlot9`), of its star point masks (`TexSlot1`, a texture array), of its bright star map
+/// (`TexSlot4`) and of its star tint map (`TexSlot7`), and the material's glow. `None` when the system has no such material.
 pub fn starfield(p4k: &P4k, system: &str) -> Option<Value> {
     let entry = p4k.find_path(&format!("{STARFIELD_FOLDER}{system}{MATERIAL_EXTENSION}"), MATERIAL_EXTENSION)?;
     let subs = mtl::parse_mtl(&p4k.read(entry).ok()?).ok()?;
     let m = subs.first()?;
     let params: Map<String, Value> = m.params.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
     let slot = |name: &str| m.textures.iter().find(|(k, _)| k == name).map(|(_, f)| texture_path(f));
-    Some(json!({"shader": m.shader, "params": params, "cube": slot(SLOT_STARFIELD_CUBE), "masks": slot(SLOT_DIFFUSE)}))
+    Some(json!({"shader": m.shader, "params": params, "cube": slot(SLOT_STARFIELD_CUBE), "masks": slot(SLOT_DIFFUSE), "bright": slot(SLOT_STARFIELD_BRIGHT), "tint": slot(SLOT_STARFIELD_TINT), "glow": m.glow}))
+}
+
+/// The star sphere of the game's `Starfield` shader: the same non-indexed mesh for every system (EMPIRICAL: 1280 triangles of three
+/// vertices of their own, on a sphere of about 1e10 m).
+const STAR_SPHERE: &str = "Data/Objects/starfield/default/Starfield_triSphere.cgf";
+/// Triangles of the star sphere (a reservation, not a limit).
+const STAR_SPHERE_TRIANGLES: usize = 1280;
+/// Bytes of a star sphere vertex: three `f32` of unit direction, two of texture coordinate, four of colour (RGBA).
+const STAR_VERTEX_BYTES: usize = 24;
+
+/// The star sphere: `u32` vertex count, then per vertex three `f32` of direction (unit length, the radius is dropped), two `f32` of
+/// texture coordinate (the layer of the star masks is the integer part of v) and four bytes of colour (RGBA, the shader's `COLOR0`).
+/// Every three vertices make a triangle. `None` when the archive has no such mesh. Kept after the first read.
+pub fn star_sphere(p4k: &P4k) -> Option<Arc<Vec<u8>>> {
+    static CACHE: OnceLock<Mutex<Option<Option<Arc<Vec<u8>>>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(v) = lock(cache).as_ref() {
+        return v.clone();
+    }
+    let built = build_star_sphere(p4k).map(Arc::new);
+    *lock(cache) = Some(built.clone());
+    built
+}
+
+fn build_star_sphere(p4k: &P4k) -> Option<Vec<u8>> {
+    let entry = p4k.find_path(STAR_SPHERE, ".cgf")?;
+    let opts = Options { with_render: true, with_collision: false, max_render_tris: None, mtl_override: None, with_frames: false };
+    let mut registry = MatRegistry::new(p4k);
+    let (_info, parts) = builder::build_scene(p4k, entry, &opts, &mut registry).ok()?;
+    let mut tris = Vec::new();
+    for p in parts.iter().filter(|p| p.kind == "render") {
+        for t in &p.tris {
+            tris.push(t.map(|i| p.verts.get(i as usize).map(|v| (*v, p.uv.get(i as usize).copied().unwrap_or([0.0; 2]), p.vc.get(i as usize).copied().unwrap_or([255; 4])))));
+        }
+    }
+    Some(star_sphere_bytes(tris.iter().filter_map(|t| Some([t[0]?, t[1]?, t[2]?]))))
+}
+
+/// The wire form of the star sphere for triangles of (position, uv, colour) vertices; a vertex of no length is written pointing up.
+fn star_sphere_bytes(tris: impl Iterator<Item = [([f64; 3], [f64; 2], [u8; 4]); 3]>) -> Vec<u8> {
+    let mut body = Vec::with_capacity(STAR_SPHERE_TRIANGLES * 3 * STAR_VERTEX_BYTES);
+    let mut count = 0u32;
+    for tri in tris {
+        for (v, uv, c) in tri {
+            let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            let d = if len > 0.0 { [v[0] / len, v[1] / len, v[2] / len] } else { [0.0, 0.0, 1.0] };
+            for f in [d[0] as f32, d[1] as f32, d[2] as f32, uv[0] as f32, uv[1] as f32] {
+                body.extend(f.to_le_bytes());
+            }
+            body.extend(c);
+            count += 1;
+        }
+    }
+    let mut out = Vec::with_capacity(4 + body.len());
+    out.extend(count.to_le_bytes());
+    out.extend(body);
+    out
 }
 
 /// One face of a cube map as PNG, at the largest level up to `max` pixels a side. `None` when the file is no cube map or cannot be decoded.
@@ -259,7 +319,7 @@ pub fn texture_png(p4k: &P4k, path: &str, max: usize) -> Option<Vec<u8>> {
 /// Smallest side of a level kept in a raw block-compressed chain: the viewer's graphics API wants whole blocks.
 pub const RAW_MIN_SIDE: usize = 4;
 /// The block formats served as they are (the GPU decodes them, so their high dynamic range and mip chain stay).
-pub const RAW_FORMATS: [&str; 5] = ["bc6h", "bc6hs", "bc7", "bc3", "rgba16f"];
+pub const RAW_FORMATS: [&str; 7] = ["bc6h", "bc6hs", "bc7", "bc3", "bc1", "rgba16f", "bgrx8"];
 
 /// A texture as the game stores it: the compressed blocks of each mip from the largest one up to `max` pixels a side down to
 /// the last whole-block level.
@@ -275,13 +335,15 @@ pub struct RawTexture {
     pub native: (usize, usize),
     pub mips: usize,
     /// 1 for a plain picture, 6 for a cube map: each level then holds its six faces one after another (+X -X +Y -Y +Z -Z), `width` and
-    /// `height` being those of one face.
+    /// `height` being those of one face. Another number above one is a texture array: each level holds its layers one after another.
     pub faces: usize,
+    /// Whether the colours are stored as sRGB (the game's sampler decodes them to linear light).
+    pub srgb: bool,
 }
 
 impl RawTexture {
     pub fn to_json(&self) -> Value {
-        json!({"format": self.format, "w": self.width, "h": self.height, "sizes": self.sizes, "native": [self.native.0, self.native.1], "mips": self.mips, "faces": self.faces})
+        json!({"format": self.format, "w": self.width, "h": self.height, "sizes": self.sizes, "native": [self.native.0, self.native.1], "mips": self.mips, "faces": self.faces, "srgb": self.srgb})
     }
 }
 
@@ -304,8 +366,8 @@ pub fn texture_describe(p4k: &P4k, path: &str) -> String {
 pub fn texture_raw(p4k: &P4k, path: &str, max: usize) -> Option<RawTexture> {
     let name = p4k.find_path(path, TEXTURE_EXTENSION)?.name.to_string();
     let tex = DdsTexture::new(p4k, p4k.get(&name)?, false).ok()?;
-    // A cube map is served whole (every face of a level together).
-    if !RAW_FORMATS.contains(&tex.format.name) || (tex.faces > 1 && tex.faces != CUBE_FACES) {
+    // A cube map or a texture array is served whole (every face or layer of a level together).
+    if !RAW_FORMATS.contains(&tex.format.name) {
         return None;
     }
     let first = (0..tex.mips).find(|&i| tex.available(i) && tex.dims[i].0.max(tex.dims[i].1) <= max)?;
@@ -321,7 +383,7 @@ pub fn texture_raw(p4k: &P4k, path: &str, max: usize) -> Option<RawTexture> {
         sizes.push(level.len());
         bytes.extend(level);
     }
-    (!sizes.is_empty()).then_some(RawTexture { format: tex.format.name, width, height, bytes, sizes, native: (tex.width, tex.height), mips: tex.mips, faces: tex.faces })
+    (!sizes.is_empty()).then_some(RawTexture { format: tex.format.name, width, height, bytes, sizes, native: (tex.width, tex.height), mips: tex.mips, faces: tex.faces, srgb: tex.format.srgb })
 }
 
 #[cfg(test)]
@@ -329,14 +391,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_star_sphere_is_written_as_unit_directions() {
+        let v = |p: [f64; 3], c: u8| (p, [0.25, 1.5], [c, 2, 3, 4]);
+        let bytes = star_sphere_bytes([[v([0.0, 0.0, 10.0], 1), v([5.0, 0.0, 0.0], 2), v([0.0, 0.0, 0.0], 3)]].into_iter());
+        assert_eq!(&bytes[..4], &3u32.to_le_bytes());
+        assert_eq!(bytes.len(), 4 + 3 * STAR_VERTEX_BYTES);
+        let f = |o: usize| f32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]);
+        assert_eq!((f(4), f(8), f(12)), (0.0, 0.0, 1.0));
+        assert_eq!((f(16), f(20)), (0.25, 1.5));
+        assert_eq!(&bytes[24..28], &[1, 2, 3, 4]);
+        assert_eq!(f(4 + STAR_VERTEX_BYTES), 1.0);
+        // a vertex of no length points up instead of dividing by zero
+        assert_eq!((f(4 + 2 * STAR_VERTEX_BYTES), f(8 + 2 * STAR_VERTEX_BYTES), f(12 + 2 * STAR_VERTEX_BYTES)), (0.0, 0.0, 1.0));
+    }
+
+    #[test]
     fn a_raw_texture_describes_its_levels() {
-        let t = RawTexture { format: "bc6h", width: 8, height: 8, bytes: vec![0; 80], sizes: vec![64, 16], native: (16, 16), mips: 5, faces: 1 };
+        let t = RawTexture { format: "bc6h", width: 8, height: 8, bytes: vec![0; 80], sizes: vec![64, 16], native: (16, 16), mips: 5, faces: 1, srgb: false };
         let j = t.to_json();
         assert_eq!(j["format"], "bc6h");
         assert_eq!(j["w"], 8);
         assert_eq!(j["sizes"], json!([64, 16]));
         assert_eq!(j["faces"], 1);
-        assert!(RAW_FORMATS.contains(&"bc6h") && !RAW_FORMATS.contains(&"rgba8"));
+        assert_eq!(j["srgb"], false);
+        assert!(RAW_FORMATS.contains(&"bc6h") && RAW_FORMATS.contains(&"bgrx8") && !RAW_FORMATS.contains(&"rgba8"));
     }
 
     #[test]
@@ -374,5 +452,22 @@ mod tests {
         assert_eq!(raw.format, "bc6h");
         assert_eq!(raw.sizes[0], raw.width * raw.height * CUBE_FACES);
         assert_eq!(raw.sizes.iter().sum::<usize>(), raw.bytes.len());
+    }
+
+    /// Real archive: the star point masks come as a three layer array and the star sphere as 1280 triangles. Skips without the archive.
+    #[test]
+    fn real_archive_star_masks_and_sphere() {
+        let Ok(path) = std::env::var("P4K_PATH") else { return };
+        let Ok(p4k) = P4k::open(std::path::Path::new(&path)) else { return };
+        if let Some(raw) = texture_raw(&p4k, "textures/starfield/pu/starmasks.dds", 4096) {
+            assert_eq!((raw.format, raw.faces), ("bgrx8", 3));
+            assert_eq!(raw.sizes[0], raw.width * raw.height * 4 * 3);
+            assert_eq!(raw.sizes.iter().sum::<usize>(), raw.bytes.len());
+        }
+        if let Some(mesh) = star_sphere(&p4k) {
+            let count = u32::from_le_bytes([mesh[0], mesh[1], mesh[2], mesh[3]]) as usize;
+            assert_eq!(count % 3, 0);
+            assert_eq!(mesh.len(), 4 + count * STAR_VERTEX_BYTES);
+        }
     }
 }

@@ -405,7 +405,22 @@ pub fn parse_depth(d: &[u8]) -> usize {
     }
 }
 
-/// Number of faces of a cube map (6, or the number of face bits set in caps2), else 1.  A cube map has DDSCAPS2_CUBEMAP (0x200) and
+/// Where the DX10 extension header keeps the resource dimension, and its array size (the number of layers of a texture array).
+const DX10_DIMENSION_AT: usize = 132;
+const DX10_ARRAY_SIZE_AT: usize = 140;
+const DX10_DIMENSION_2D: u32 = 3;
+
+/// The layers of a 2D texture array (a DX10 header with an array size above one), else 1. EMPIRICAL (the star field's point masks: a DX10
+/// header of 512 x 512 B8G8R8X8, array size 3, whose side file of each mip holds all three layers one after another and whose base file
+/// holds the remaining small mips layer by layer, as for a cube map's faces).
+fn dx10_array_size(d: &[u8]) -> usize {
+    if d.len() < 148 || &d[84..88] != b"DX10" || u32_at(d, DX10_DIMENSION_AT).unwrap_or(0) != DX10_DIMENSION_2D {
+        return 1;
+    }
+    (u32_at(d, DX10_ARRAY_SIZE_AT).unwrap_or(1) as usize).max(1)
+}
+
+/// Number of faces of a cube map (6, or the number of face bits set in caps2), the layers of a texture array, else 1.  A cube map has DDSCAPS2_CUBEMAP (0x200) and
 /// the face bits 0x400 (+X) .. 0x8000 (-Z) in caps2 at offset 112, or a DX10 header whose miscFlag (offset 136) has the TEXTURECUBE
 /// bit (4).  EMPIRICAL (Data/Materials/VFX/TerraPrime/Blocks_Monorail/Monorail_Cubemap_cm.dds: caps2 0xFE00, DX10 miscFlag 4, 256 x 256
 /// BC6H, 7 mips; each side file `.dds.N` holds the six faces of one mip one after another, but the base file stores the remaining
@@ -420,7 +435,7 @@ pub fn parse_faces(d: &[u8]) -> usize {
         cube |= u32_at(d, 136).unwrap_or(0) & 4 != 0;
     }
     if !cube {
-        return 1;
+        return dx10_array_size(d);
     }
     match (caps2 & 0xFC00).count_ones() {
         0 => 6,
@@ -519,6 +534,23 @@ mod tests {
         d[132..136].copy_from_slice(&3u32.to_le_bytes());
         d[136..140].copy_from_slice(&4u32.to_le_bytes());
         assert_eq!(parse_faces(&d), 6);
+    }
+
+    #[test]
+    fn texture_array_layers() {
+        // DX10 header, 2D, no cube flag, array size 3: three layers, not a cube
+        let mut d = legacy_header(0x4, 0, [0; 4], 0);
+        d[84..88].copy_from_slice(b"DX10");
+        d.extend_from_slice(&[0u8; 20]);
+        d[128..132].copy_from_slice(&93u32.to_le_bytes());
+        d[132..136].copy_from_slice(&3u32.to_le_bytes());
+        d[140..144].copy_from_slice(&3u32.to_le_bytes());
+        assert_eq!(parse_faces(&d), 3);
+        // a single-layer texture, with or without an array size, stays one
+        d[140..144].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(parse_faces(&d), 1);
+        d[140..144].copy_from_slice(&0u32.to_le_bytes());
+        assert_eq!(parse_faces(&d), 1);
     }
 
     #[test]
