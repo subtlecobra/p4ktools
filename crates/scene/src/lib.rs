@@ -2,6 +2,7 @@
 //! every shader rule, mfd, texture decoding and serving, item records and containers.
 
 pub mod atl;
+pub mod bbcanvas;
 pub mod bed;
 pub mod builder;
 pub mod carry;

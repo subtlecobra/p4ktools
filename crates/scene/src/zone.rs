@@ -311,6 +311,8 @@ pub struct Geom {
     pub wear: Option<(f64, f64)>,
     /// only these nodes (`inside` true) / all but these (false) of the model: a door's, seat's or turret's moving parts
     pub sub: Option<SubSpec>,
+    /// the entity class whose default screen canvas (bbcanvas) the model's render-target screen shows; the same model of another class is another geometry
+    pub ui: Option<String>,
 }
 
 /// The `sub` of a geometry entry: `(inside, node indices)`, JSON `["in" | "out", [nodes]]`.
@@ -355,6 +357,9 @@ impl Geom {
         if let Some(s) = &self.sub {
             g.insert("sub".into(), json!([if s.inside { "in" } else { "out" }, s.nodes]));
         }
+        if let Some(u) = &self.ui {
+            g.insert("ui".into(), json!(u));
+        }
         Value::Object(g)
     }
 }
@@ -383,6 +388,7 @@ impl Geom {
                 _ => None,
             },
             sub,
+            ui: v.get("ui").and_then(Value::as_str).map(str::to_string),
         })
     }
 }
@@ -441,7 +447,8 @@ struct Link {
     gi: Option<usize>,
 }
 
-type GKey = (String, Option<String>, Option<SubSpec>);
+/// (model file, material override, part of the model, class whose own screen picture the model's screen shows: `Geom::ui`)
+type GKey = (String, Option<String>, Option<SubSpec>, Option<String>);
 /// (geometry id, livery build?, material override) of one blob build
 type BuildKey = (usize, bool, Option<String>);
 
@@ -509,7 +516,9 @@ fn gidx_get<'a>(p4k: &'a P4k, path: &str) -> Option<&'a p4k::Entry> {
 // ---------------------------------------------------------------------------------------------------------------------------
 // the zone
 
-const SNAP_MAGIC: &[u8; 4] = b"ZSN1";
+/// The `sub` of the interaction description of a lift call panel.
+const ELEVATOR_SUB: &str = "elevator";
+const SNAP_MAGIC: &[u8; 4] = b"ZSN2";
 
 pub struct Zone<'a> {
     p4k: &'a P4k,
@@ -1229,6 +1238,8 @@ impl<'a> Zone<'a> {
         for (i, (r, tag)) in out.iter().zip(tags).enumerate() {
             let clink = r.car.map(|c| Link { to: LinkTo::Car(c), gi: None });
             let ov = zone_stub.material_override(&r.name, r.mtl.as_deref());
+            // a lift call panel shows its own canvas: its model is a geometry of its own per class
+            let ui: Option<String> = tag.as_ref().filter(|t| t.d.kind == "panel" && t.d.sub == ELEVATOR_SUB).and_then(|t| cat.and_then(|c| c.canvas_class(&t.cls)));
             if let Some(p) = r.pal.as_deref().filter(|p| !p.is_empty()) {
                 pal_count.add(p);
             }
@@ -1250,11 +1261,11 @@ impl<'a> Zone<'a> {
                 }
                 for (gi, grp) in dg.groups.iter().enumerate() {
                     let sub = Some(SubSpec { inside: true, nodes: grp.nodes.clone() });
-                    by_key.entry((r.name.clone(), ov.clone(), sub)).or_default().push((i, Some(Link { to: LinkTo::Leaves(ei), gi: Some(gi) })));
+                    by_key.entry((r.name.clone(), ov.clone(), sub, ui.clone())).or_default().push((i, Some(Link { to: LinkTo::Leaves(ei), gi: Some(gi) })));
                 }
                 if dg.rest.as_ref().map_or(false, |v| !v.is_empty()) {
                     let sub = Some(SubSpec { inside: false, nodes: dg.moving.clone() });
-                    by_key.entry((r.name.clone(), ov.clone(), sub)).or_default().push((i, clink));
+                    by_key.entry((r.name.clone(), ov.clone(), sub, ui.clone())).or_default().push((i, clink));
                 }
                 tagged.push(Tagged { tag: t, m: r.m, geo: r.name.clone(), dg: Some(dg), leaves: vec![], car: r.car, riders: vec![] });
                 continue;
@@ -1286,7 +1297,7 @@ impl<'a> Zone<'a> {
                     }
                 }
             }
-            by_key.entry((r.name.clone(), ov.clone(), None)).or_default().push((i, link));
+            by_key.entry((r.name.clone(), ov.clone(), None, ui.clone())).or_default().push((i, link));
         }
         st.mark("split (overrides, door/seat groups)");
         let slots: HashMap<&str, usize> = pal_count.sorted_desc().into_iter().take(PAL_SLOTS - 1).enumerate().map(|(i, (p, _))| (p, i + 1)).collect();
@@ -1298,7 +1309,7 @@ impl<'a> Zone<'a> {
         // sorts before "None"
         let mut keys: Vec<GKey> = by_key.keys().cloned().collect();
         keys.sort_by(|a, b| {
-            (a.0.as_str(), a.1.as_deref().unwrap_or(""), SubSpec::repr(&a.2)).cmp(&(b.0.as_str(), b.1.as_deref().unwrap_or(""), SubSpec::repr(&b.2)))
+            (a.0.as_str(), a.1.as_deref().unwrap_or(""), SubSpec::repr(&a.2), a.3.as_deref().unwrap_or("")).cmp(&(b.0.as_str(), b.1.as_deref().unwrap_or(""), SubSpec::repr(&b.2), b.3.as_deref().unwrap_or("")))
         });
         let mut names: Vec<&str> = keys.iter().map(|k| k.0.as_str()).collect();
         names.dedup();
@@ -1327,13 +1338,13 @@ impl<'a> Zone<'a> {
             || -> HashMap<&str, Result<Option<Sphere>, String>> { names.par_iter().map(|n| (*n, compile_sphere(&src, n))).collect() },
             || {
                 for (ki, key) in keys.iter().enumerate() {
-                    let (name, ov, sub) = (&key.0, &key.1, &key.2);
+                    let (name, ov, sub, ui) = (&key.0, &key.1, &key.2, &key.3);
                     let n = by_key[key].len();
                     let wf = |nm: &str| -> Option<(f64, f64)> {
                         wear_floor.get(nm).copied().flatten().or_else(|| lod_base(nm).and_then(|b| wear_floor.get(&b).copied().flatten()))
                     };
                     let mut register = |nm: &str, count: usize, parent: i64, geoms: &mut Vec<Geom>| -> usize {
-                        gid_of.insert((nm.to_string(), ov.clone(), sub.clone()), geoms.len());
+                        gid_of.insert((nm.to_string(), ov.clone(), sub.clone(), ui.clone()), geoms.len());
                         geom_key.push(ki);
                         // "p": the base geometry of a LOD file (collision comes from the base); `c` / `r` are filled in below
                         geoms.push(Geom {
@@ -1346,6 +1357,7 @@ impl<'a> Zone<'a> {
                             mtl: ov.clone(),
                             wear: wf(nm), // LOD files wear like their base file
                             sub: sub.clone(),
+                            ui: ui.clone(),
                         });
                         geoms.len() - 1
                     };
@@ -1369,7 +1381,7 @@ impl<'a> Zone<'a> {
                     if let Some(h) = spec.hull.as_deref().filter(|h| !h.is_empty()) {
                         if let Some(hg) = gidx_get(p4k, h) {
                             let ov = zone_stub.material_override(&hg.name, spec.livery.as_ref().and_then(|l| l.material.as_deref()));
-                            let hkey: GKey = (hg.name.to_string(), ov, None);
+                            let hkey: GKey = (hg.name.to_string(), ov, None, None);
                             if let Some(&g) = gid_of.get(&hkey) {
                                 livery_gids = std::iter::once(g).chain(geoms[g].lods.iter().copied()).collect();
                                 hull_shared = by_key[&hkey].len() > 1;
@@ -1793,7 +1805,7 @@ impl<'a> Zone<'a> {
     /// Mesh blob and collision blob of a geometry entry; `mtl` replaces the entry's compiled material override.
     fn build_geometry(&self, gid: usize, mtl: Option<&str>) -> Result<GeoBlobs, String> {
         let ge = self.geom(gid).ok_or("no such geometry")?;
-        let (name, sub) = (ge.name, ge.sub);
+        let (name, sub, ui) = (ge.name, ge.sub, ge.ui);
         let opts = Options { max_render_tris: Some(ZONE_RENDER_TRIS), mtl_override: mtl.map(str::to_string), ..Options::default() };
         // the files and the mesh without the registry (the bulk of the time: archive reads, decompression, the vertex loops) ...
         let items: Option<&dyn crate::items::ItemMaterialSource> = self.items.map(|i| i as &dyn crate::items::ItemMaterialSource);
@@ -1952,6 +1964,10 @@ impl<'a> Zone<'a> {
                     o.insert("pages".into(), if role != "panel" { json!(mfd::role_pages(role)) } else { json!([]) });
                     o.insert("theme".into(), d["theme"].clone());
                     o.insert("mfr".into(), d["mfr"].clone());
+                    if let (Some(class), "panel") = (&ui, role.as_str()) {
+                        // the screen shows this class's own canvas (k=canvas of the feed, see bbcanvas)
+                        o.insert("canvas".into(), json!(class));
+                    }
                     if let Some(v) = m.get("rasp") {
                         o.insert("rasp".into(), v.clone());
                     }
@@ -2056,7 +2072,7 @@ impl<'a> Zone<'a> {
         let mut gid_of: HashMap<GKey, usize> = HashMap::new();
         for i in 0..r.count()? {
             let g = Geom::from_json(&r.value()?)?;
-            gid_of.insert((g.name.clone(), g.mtl.clone(), g.sub.clone()), i);
+            gid_of.insert((g.name.clone(), g.mtl.clone(), g.sub.clone(), g.ui.clone()), i);
             geoms.push(g);
         }
         let mut overlay = Overlay::default();
@@ -2111,15 +2127,15 @@ impl<'a> Zone<'a> {
         let ge = gidx_get(self.p4k, path)?;
         let name = ge.name.to_string();
         let mut gid_of = self.gid_of.lock().unwrap();
-        if let Some(&g) = gid_of.get(&(name.clone(), None, None)) {
+        if let Some(&g) = gid_of.get(&(name.clone(), None, None, None)) {
             return Some((g, vec![]));
         }
         let (c, r) = compile_sphere(&self.src(), &name).ok().flatten().unwrap_or(([0.0; 3], 10.0));
         let mut geoms = self.geoms.write().unwrap();
         let mut new = vec![];
         let mut reg = |nm: &str, parent: i64, geoms: &mut Vec<Geom>| -> usize {
-            geoms.push(Geom { name: nm.to_string(), c: [rnd(c[0], 4), rnd(c[1], 4), rnd(c[2], 4)], r: rnd(r, 4), lods: vec![], n: 0, p: parent, mtl: None, wear: None, sub: None });
-            gid_of.insert((nm.to_string(), None, None), geoms.len() - 1);
+            geoms.push(Geom { name: nm.to_string(), c: [rnd(c[0], 4), rnd(c[1], 4), rnd(c[2], 4)], r: rnd(r, 4), lods: vec![], n: 0, p: parent, mtl: None, wear: None, sub: None, ui: None });
+            gid_of.insert((nm.to_string(), None, None, None), geoms.len() - 1);
             new.push(geoms.len() - 1);
             geoms.len() - 1
         };

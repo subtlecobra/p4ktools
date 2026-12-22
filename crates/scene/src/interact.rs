@@ -998,6 +998,7 @@ struct Caches {
     clip: HashMap<(String, String, String), Option<Arc<Clip>>>,
     seatg: HashMap<String, Option<Arc<Dg>>>,
     access: HashMap<String, Vec<(String, adb::Skip, adb::Skip)>>,
+    canvas: HashMap<String, Option<String>>,
 }
 
 /// What a catalogue derives from the archive alone, shared by every catalogue of the process (it hangs on the `ItemMaterials`).
@@ -1025,6 +1026,16 @@ impl<'a> Catalog<'a> {
 
     pub fn ready(&self) -> bool {
         self.items.datacore().is_some()
+    }
+
+    /// The class itself when it shows a default screen canvas of its own (`bbcanvas::class_canvas`), else `None`; cached per class.
+    pub fn canvas_class(&self, class: &str) -> Option<String> {
+        if let Some(hit) = self.c.lock().unwrap().canvas.get(class) {
+            return hit.clone();
+        }
+        let found = self.dcb().and_then(|d| crate::bbcanvas::class_canvas(d, class)).map(|_| class.to_string());
+        self.c.lock().unwrap().canvas.insert(class.to_string(), found.clone());
+        found
     }
 
     fn dcb(&self) -> Option<&Dcb> {
