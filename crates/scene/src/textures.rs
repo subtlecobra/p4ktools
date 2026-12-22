@@ -214,6 +214,36 @@ pub fn level_rgba(tex: &DdsTexture, cap: usize) -> Option<(usize, usize, usize, 
     Some((lvl, w, h, dds::decode(tex.format.name, &data, w, h).ok()?))
 }
 
+/// The longest side, in texels, of the mip a mean colour is read from: a coarse one, which a far surface shows as its colour.
+const MEAN_COLOUR_MIP_CAP: usize = 16;
+/// The exponent that takes a stored colour value to linear light (the viewer's own; a surface's maps are display encoded).
+const MEAN_COLOUR_GAMMA: f64 = 2.2;
+/// The top of a stored byte.
+const BYTE_MAX: f64 = 255.0;
+
+/// The mean of RGBA bytes in linear light (each texel's colour taken to linear, then averaged); None for no texel.
+pub fn mean_linear(rgba: &[u8]) -> Option<[f64; 3]> {
+    let n = rgba.len() / 4;
+    if n == 0 {
+        return None;
+    }
+    let mut sum = [0.0f64; 3];
+    for p in rgba.chunks_exact(4) {
+        for c in 0..3 {
+            sum[c] += (p[c] as f64 / BYTE_MAX).powf(MEAN_COLOUR_GAMMA);
+        }
+    }
+    Some(sum.map(|s| s / n as f64))
+}
+
+/// The mean colour, in linear light, of the diffuse map `path` (as written in a .mtl) on a coarse mip of at most 16 texels a side; None when
+/// the map is missing or in a format that is not decoded. A far surface of layers is drawn in the mean of its layers' maps.
+pub fn mean_colour(p4k: &P4k, path: &str) -> Option<[f64; 3]> {
+    let tex = open_dds(p4k, &texture_base(path))?;
+    let (_, _, _, px) = level_rgba(&tex, MEAN_COLOUR_MIP_CAP)?;
+    mean_linear(&px)
+}
+
 /// RGBA (w, h, pixels) of a ddna normal map and its gloss companion packed into one image: R, G = the decoded normal's x, y (z is
 /// rebuilt by the shader), B = gloss (BC4 alpha companion '.dds.a', 128 when it is missing), A = 255.  The largest mip with both
 /// sides <= cap.  None when the map is missing or in a format that is not decoded.
@@ -278,6 +308,15 @@ pub fn cutout_coverage(p4k: &P4k, path: &str, cut: f64) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_mean_colour_is_taken_in_linear_light() {
+        assert_eq!(mean_linear(&[]), None);
+        let m = mean_linear(&[0, 0, 0, 255, 255, 255, 255, 255]).unwrap();
+        assert!((m[0] - 0.5).abs() < 1e-9 && (m[2] - 0.5).abs() < 1e-9);
+        let grey = mean_linear(&[128, 64, 255, 0]).unwrap();
+        assert!(grey[0] > grey[1] && grey[2] > grey[0]);
+    }
 
     /// Real archive: the BC7 crate decal decodes to a PNG-able image and its decoded alpha coverage matches the stand-alone
     /// `bc7_alpha_coverage` helper (which approximates mode 7).  Skips without the archive.

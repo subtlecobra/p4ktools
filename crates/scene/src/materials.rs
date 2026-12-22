@@ -541,6 +541,9 @@ fn texmod_value(t: &TexMod) -> Value {
 // ---------------------------------------------------------------------------------------------------------------------------
 // the registry
 
+/// The mean colours are given in steps of one over this.
+const MEAN_ROUND: f64 = 10000.0;
+
 /// Collects the materials/textures a scene uses; `part.mat` indexes `materials` (-1 = none).
 pub struct MatRegistry<'a> {
     pub p4k: &'a P4k,
@@ -557,6 +560,8 @@ pub struct MatRegistry<'a> {
     mat_idx: HashMap<(String, i64), i64>,
     tex_idx: HashMap<(String, String), i64>,
     cov_idx: HashMap<(String, String), Option<f64>>,
+    /// the mean colour (linear) of a texture's coarse mip, by texture number
+    mean_idx: HashMap<i64, Option<[f64; 3]>>,
     /// decoded embedded textures keyed like `tex_idx` (filled in parallel before a material is described)
     decoded: HashMap<(String, String), Option<Value>>,
     pub notes: BTreeSet<String>,
@@ -598,6 +603,7 @@ impl<'a> MatRegistry<'a> {
             mat_idx: HashMap::new(),
             tex_idx: HashMap::new(),
             cov_idx: HashMap::new(),
+            mean_idx: HashMap::new(),
             decoded: HashMap::new(),
             notes: BTreeSet::new(),
             surfaces: None,
@@ -1240,7 +1246,23 @@ impl<'a> MatRegistry<'a> {
             }
             layers.push(o);
         }
-        json!({"flags": flags, "p": p, "tex": tex, "tile": tile, "layers": layers, "spec": g4(&s.specular), "shin": s.shininess, "glow": s.glow_amount.unwrap_or(s.glow)})
+        // the mean colour of an Organic material's macro overlay map (TexSlot11), for a far surface
+        let macro_mean = if organic { tex.get("TexSlot11").and_then(Value::as_i64).and_then(|id| self.texture_mean(id)) } else { None };
+        json!({"flags": flags, "p": p, "tex": tex, "tile": tile, "layers": layers, "mmean": macro_mean, "spec": g4(&s.specular), "shin": s.shininess, "glow": s.glow_amount.unwrap_or(s.glow)})
+    }
+
+    /// The mean colour (linear light, rounded) of the texture numbered `id` on a coarse mip; None for none or one that cannot be read. Read once a texture.
+    fn texture_mean(&mut self, id: i64) -> Option<[f64; 3]> {
+        if id < 0 {
+            return None;
+        }
+        if let Some(m) = self.mean_idx.get(&id) {
+            return *m;
+        }
+        let path = self.textures.get(id as usize).and_then(|t| t.get("path")).and_then(Value::as_str).map(str::to_string);
+        let mean = path.and_then(|p| textures::mean_colour(self.p4k, &p)).map(|m| m.map(|v| (v * MEAN_ROUND).round() / MEAN_ROUND));
+        self.mean_idx.insert(id, mean);
+        mean
     }
 
     /// The layer FILE of one `MatLayers` entry of an Organic material (the shader reads these through `Layer?_Diffuse`, `Layer?_Normal`, `Layer?_Height`,
@@ -1259,7 +1281,11 @@ impl<'a> MatRegistry<'a> {
                 _ => -1,
             }
         };
-        o.insert("diff".into(), json!(slot(self, "TexSlot1", "")));
+        let diff = slot(self, "TexSlot1", "");
+        o.insert("diff".into(), json!(diff));
+        if let Some(mean) = self.texture_mean(diff) {
+            o.insert("lmean".into(), json!(mean));
+        }
         let ng_chan = if f.texture("TexSlot2").is_some_and(is_ddna) { "ng" } else { "" };
         o.insert("ng".into(), json!(slot(self, "TexSlot2", ng_chan)));
         o.insert("hgt".into(), json!(slot(self, "TexSlot3", "")));
