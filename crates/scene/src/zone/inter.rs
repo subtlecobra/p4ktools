@@ -265,18 +265,24 @@ fn link_remote_seats(items: &mut [Value], turrets: &[Value]) {
 /// that screen for the viewer's panel clicks.  Generic: decided by the model's material, never by a class or ship name.  A model that
 /// cannot be read has no display.
 fn panel_display(ctx: &mut Ctx, geo: &str) -> bool {
+    has_screen(ctx.src, ctx.registry, ctx.own, geo, ctx.panel_geos)
+}
+
+/// `panel_display` on its parts, with the answers kept in `known` (by `mfd::geo_key`): shared with the split of the zone, which asks
+/// the same of the model of every entity that shows a canvas of its own.
+pub(super) fn has_screen(src: &GeoSource, registry: &mut MatRegistry, own: &OwnMaterial, geo: &str, known: &mut HashMap<String, bool>) -> bool {
     let key = mfd::geo_key(geo);
-    if let Some(&h) = ctx.panel_geos.get(&key) {
+    if let Some(&h) = known.get(&key) {
         return h;
     }
-    let opts = Options { max_render_tris: Some(super::ZONE_RENDER_TRIS), mtl_override: ctx.own.get(geo), with_frames: false, ..Options::default() };
-    let has = match build_scene_named(ctx.src, geo, &opts, ctx.registry) {
+    let opts = Options { max_render_tris: Some(super::ZONE_RENDER_TRIS), mtl_override: own.get(geo), with_frames: false, ..Options::default() };
+    let has = match build_scene_named(src, geo, &opts, registry) {
         Ok((_info, parts)) => parts.iter().any(|pt| {
-            pt.kind == "render" && pt.mat.map_or(false, |m| m >= 0 && ctx.registry.materials[m as usize].get("rtt").and_then(Value::as_str) == Some("screen"))
+            pt.kind == "render" && pt.mat.map_or(false, |m| m >= 0 && registry.materials[m as usize].get("rtt").and_then(Value::as_str) == Some("screen"))
         }),
         Err(_) => false,
     };
-    ctx.panel_geos.insert(key, has);
+    known.insert(key, has);
     has
 }
 

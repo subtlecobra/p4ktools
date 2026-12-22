@@ -407,6 +407,8 @@ struct Rec {
     pal: Option<String>,
     /// the interaction tag (door / seat / turret / panel), only with a catalog
     tag: Option<Tag>,
+    /// the entity class when its screen shows a canvas of its own (`Instance::canvas`)
+    canvas: Option<String>,
     /// the elevator car this record is a part of
     car: Option<usize>,
     /// a loadout item (hangs on a helper of its parent item) or an entity hung on a helper of another entity of its container
@@ -489,7 +491,7 @@ fn place_cars(p4k: &P4k, out: &mut Vec<Rec>, stats: &mut Stats, isrc: Option<&dy
         let n = recs.len();
         cars.push(Car { box_: elevator::car_box(&vols, &s0), plan: pl, leaves: vec![], id, panel, n });
         for r in recs {
-            out.push(Rec { name: r.geometry, m: r.matrix, mtl: r.mtl, pal: r.pal, tag: r.tag, car: Some(id), ride: None });
+            out.push(Rec { name: r.geometry, m: r.matrix, mtl: r.mtl, pal: r.pal, tag: r.tag, canvas: r.canvas, car: Some(id), ride: None });
         }
     }
     cars
@@ -516,8 +518,6 @@ fn gidx_get<'a>(p4k: &'a P4k, path: &str) -> Option<&'a p4k::Entry> {
 // ---------------------------------------------------------------------------------------------------------------------------
 // the zone
 
-/// The `sub` of the interaction description of a lift call panel.
-const ELEVATOR_SUB: &str = "elevator";
 const SNAP_MAGIC: &[u8; 4] = b"ZSN2";
 
 pub struct Zone<'a> {
@@ -1008,6 +1008,7 @@ impl<'a> Zone<'a> {
             mtl: i.mtl,
             pal: i.pal,
             tag: i.tag,
+            canvas: i.canvas,
             car: None,
             ride: i.ride.map(|r| RideRec { uid: Key::E(r.uid.0, r.uid.1), parent: Some(Key::E(r.parent.0, r.parent.1)), helper: Some(r.helper), att: true }),
         };
@@ -1066,7 +1067,7 @@ impl<'a> Zone<'a> {
                 // and gets its logo, without it a grey placeholder).
                 for x in &spec.extras {
                     match gidx_get(p4k, &x.path) {
-                        Some(ge) => out.push(Rec { name: ge.name.to_string(), m: x.matrix, mtl: None, pal: x.pal.clone().filter(|p| !p.is_empty()), tag: None, car: None, ride: None }),
+                        Some(ge) => out.push(Rec { name: ge.name.to_string(), m: x.matrix, mtl: None, pal: x.pal.clone().filter(|p| !p.is_empty()), tag: None, canvas: None, car: None, ride: None }),
                         None => stats.notes.push(format!("the added model {} is not in the archive", x.path)),
                     }
                 }
@@ -1088,7 +1089,7 @@ impl<'a> Zone<'a> {
                 }
                 let hull = spec.hull.as_deref().filter(|h| !h.is_empty()).and_then(|h| gidx_get(p4k, h));
                 if let Some(h) = hull {
-                    out.push(Rec { name: h.name.to_string(), m: IDENT, mtl: spec.livery.as_ref().and_then(|l| l.material.clone()), pal: ship_pal.clone(), tag: None, car: None, ride: None });
+                    out.push(Rec { name: h.name.to_string(), m: IDENT, mtl: spec.livery.as_ref().and_then(|l| l.material.clone()), pal: ship_pal.clone(), tag: None, canvas: None, car: None, ride: None });
                 } else if let Some(h) = spec.hull.as_deref().filter(|h| !h.is_empty()) {
                     stats.notes.push(format!("the ship's hull model {} is not in the archive", h));
                 }
@@ -1107,7 +1108,7 @@ impl<'a> Zone<'a> {
                     let ride = x.uid.map(|u| RideRec { uid: Key::U(u), parent: x.parent.map(Key::U), helper: x.helper.clone(), att: false });
                     let tag = desc.map(|d| Tag { cls: cls.unwrap().to_string(), name: x.port.clone(), d, scope: None, guid: None, links: vec![], uid: x.uid, parent: x.parent });
                     let ipal = x.pal.clone().filter(|p| !p.is_empty()).or_else(|| ship_pal.clone()); // an item's own palette first
-                    out.push(Rec { name: ge.name.to_string(), m: x.matrix, mtl: None, pal: ipal, tag, car: None, ride });
+                    out.push(Rec { name: ge.name.to_string(), m: x.matrix, mtl: None, pal: ipal, tag, canvas: None, car: None, ride });
                 }
             }
         }
@@ -1151,6 +1152,8 @@ impl<'a> Zone<'a> {
         out.sort_by_key(|r| r.ride.as_ref().map_or(false, |x| x.att));
         let mut by_key: HashMap<GKey, Vec<(usize, Option<Link>)>> = HashMap::new();
         let mut pal_count = Counts::default();
+        // the models that have a render-target screen, asked for the entities that show a canvas (`Rec::canvas`)
+        let mut screen_geos: HashMap<String, bool> = HashMap::new();
         // interactive entities (doors, seats, turrets): see interact.rs and inter.rs
         let mut tagged: Vec<Tagged> = vec![];
         let mut ents_by_uid: HashMap<Key, usize> = HashMap::new(); // loadout item uid / entity key -> its split entity
@@ -1238,8 +1241,8 @@ impl<'a> Zone<'a> {
         for (i, (r, tag)) in out.iter().zip(tags).enumerate() {
             let clink = r.car.map(|c| Link { to: LinkTo::Car(c), gi: None });
             let ov = zone_stub.material_override(&r.name, r.mtl.as_deref());
-            // a lift call panel shows its own canvas: its model is a geometry of its own per class
-            let ui: Option<String> = tag.as_ref().filter(|t| t.d.kind == "panel" && t.d.sub == ELEVATOR_SUB).and_then(|t| cat.and_then(|c| c.canvas_class(&t.cls)));
+            // an entity whose class shows a canvas of its own on a screen of its model: the model is a geometry of its own per class
+            let ui: Option<String> = r.canvas.clone().filter(|_| inter::has_screen(&src, &mut registry, &zone_stub, &r.name, &mut screen_geos));
             if let Some(p) = r.pal.as_deref().filter(|p| !p.is_empty()) {
                 pal_count.add(p);
             }
@@ -1964,12 +1967,14 @@ impl<'a> Zone<'a> {
                     o.insert("pages".into(), if role != "panel" { json!(mfd::role_pages(role)) } else { json!([]) });
                     o.insert("theme".into(), d["theme"].clone());
                     o.insert("mfr".into(), d["mfr"].clone());
-                    if let (Some(class), "panel") = (&ui, role.as_str()) {
-                        // the screen shows this class's own canvas (k=canvas of the feed, see bbcanvas)
-                        o.insert("canvas".into(), json!(class));
-                    }
                     if let Some(v) = m.get("rasp") {
                         o.insert("rasp".into(), v.clone());
+                    }
+                }
+                if let (Some(class), Some("screen")) = (&ui, m.get("rtt").and_then(Value::as_str)) {
+                    // the screen shows this class's own canvas (see bbcanvas); a seat's dashboard keeps its MFDs
+                    if dash_role.as_deref().map_or(true, |r| r == "panel") {
+                        o.insert("canvas".into(), json!(class));
                     }
                 }
                 mats.insert(mid.to_string(), Value::Object(o));

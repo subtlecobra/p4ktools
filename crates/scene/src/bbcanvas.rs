@@ -26,6 +26,8 @@ const CANVAS_STRUCT_PREFIX: &str = "BuildingBlocks_";
 const NULL_INDEX: u32 = u32::MAX;
 /// Preferred brand: the first brand of the canvas whose style record name starts with this (INFERRED: a station lift).
 const PREFERRED_BRAND: &str = "S_UILO";
+/// The style record a canvas with no style of its own is drawn with (INFERRED: the preferred brand's, the one lift panels use).
+const FALLBACK_STYLE: &str = "BuildingBlocks_Style.S_UILO_A";
 /// The names of `BuildingBlocks_ColorStyle.color`, in the order of `BuildingBlocks_Style.colorStyles` (INFERRED).
 pub const PALETTE_ORDER: [&str; 17] = [
     "Base",
@@ -105,11 +107,23 @@ fn palette(d: &Dcb, style: usize) -> HashMap<&'static str, Rgba> {
     out
 }
 
-/// The brand style of the canvas: INFERRED, the first brand named like `PREFERRED_BRAND`, else the first brand.
+/// The style whose palette the canvas is drawn with, with its short name.  INFERRED: the first brand of the canvas named like
+/// `PREFERRED_BRAND`, else its first brand; a canvas with no brands takes its own `style`, else the first of its `defaultStyles`, else the
+/// style record `FALLBACK_STYLE`.
 fn pick_brand(d: &Dcb, canvas: &Value) -> Option<(usize, String)> {
-    let brands: Vec<usize> = canvas.get("brandStyles")?.as_list()?.iter().filter_map(|b| ref_index(d, b.get("brandIdentifier"))).collect();
+    let brands: Vec<usize> = canvas.get("brandStyles").and_then(Value::as_list).unwrap_or(&[]).iter().filter_map(|b| ref_index(d, b.get("brandIdentifier"))).collect();
     let name = |i: usize| d.record_name(i).map(|n| n.rsplit('.').next().unwrap_or("").to_string()).unwrap_or_default();
-    let best = brands.iter().copied().find(|&i| name(i).starts_with(PREFERRED_BRAND)).or_else(|| brands.first().copied())?;
+    let own = || {
+        let defaults = canvas.get("defaultStyles").and_then(Value::as_list).unwrap_or(&[]);
+        std::iter::once(canvas.get("style")).chain(defaults.iter().map(|s| Some(s.get("style").unwrap_or(s)))).find_map(|s| ref_index(d, s))
+    };
+    let best = brands
+        .iter()
+        .copied()
+        .find(|&i| name(i).starts_with(PREFERRED_BRAND))
+        .or_else(|| brands.first().copied())
+        .or_else(own)
+        .or_else(|| d.find_records(FALLBACK_STYLE, true).first().copied())?;
     Some((best, name(best)))
 }
 

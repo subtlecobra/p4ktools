@@ -98,6 +98,8 @@ pub struct Instance {
     pub ride: Option<Ride>,
     /// the interaction tag (doors, seats, turrets, panels), only with a catalog
     pub tag: Option<Tag>,
+    /// the entity class when it shows a default screen canvas of its own (`Catalog::canvas_class`), only with a catalog
+    pub canvas: Option<String>,
 }
 
 #[derive(Default)]
@@ -488,7 +490,8 @@ pub fn collect_instances_cat(
             (Some(att), Some(g)) => Some(Ride { uid: (scope, g.to_lowercase()), parent: (scope, att.parent.clone()), helper: att.target.clone() }),
             _ => None,
         };
-        out.push(Instance { geometry: gname, matrix: m, mtl: en.mtl.clone(), pal: en.pal.clone(), ride, tag });
+        let canvas = cat.zip(cls).and_then(|(c, cl)| c.canvas_class(cl));
+        out.push(Instance { geometry: gname, matrix: m, mtl: en.mtl.clone(), pal: en.pal.clone(), ride, tag, canvas });
         if let (Some(c), Some(it)) = (cls, items.and_then(|i| i.item_records())) {
             place_loadout(p4k, it, c, &m, out, stats);
         }
@@ -522,7 +525,7 @@ fn place_loadout(p4k: &P4k, it: &crate::itemmaterials::ItemMaterials, cls: &str,
         }
         let gname = found.name.to_string();
         stats.geo_cls.entry(gname.clone()).or_insert((x.cls.clone(), flat));
-        out.push(Instance { geometry: gname, matrix: compose(m, &x.matrix), mtl: None, pal: None, ride: None, tag: None });
+        out.push(Instance { geometry: gname, matrix: compose(m, &x.matrix), mtl: None, pal: None, ride: None, tag: None, canvas: None });
         stats.loadout_drawn += 1;
     }
 }
@@ -714,7 +717,7 @@ mod tests {
 
     #[test]
     fn groups_sorted() {
-        let mk = |g: &str| Instance { geometry: g.into(), matrix: IDENT, mtl: None, pal: None, ride: None, tag: None };
+        let mk = |g: &str| Instance { geometry: g.into(), matrix: IDENT, mtl: None, pal: None, ride: None, tag: None, canvas: None };
         let v = vec![mk("b"), mk("a"), mk("b")];
         let g = group_by_geometry(&v);
         assert_eq!(g.keys().copied().collect::<Vec<_>>(), ["a", "b"]);
