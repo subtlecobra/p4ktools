@@ -681,6 +681,10 @@ fn render_groups(m: &ivo::Mesh, nodes: &[Node], info: &mut Info, with_frames: bo
     let cols = m.colors().map_err(e2s)?;
     let idx = m.indices().map_err(e2s)?;
     let frames = if with_frames { FrameReader::new(m) } else { None };
+    // A mesh that only collides (a `*_PHYSICS.cga`) keeps no render vertices: there is nothing of it to draw.
+    if pos.is_empty() {
+        return Ok((vec![], None));
+    }
     let smats = vertex_matrices(m, nodes, &pos, &idx);
     let mut groups: BTreeMap<(u32, u32), Vec<(usize, [f64; 12])>> = BTreeMap::new();
     for (si, s) in m.subsets.iter().enumerate() {
@@ -780,6 +784,25 @@ mod tests {
         }
         assert!(!proxy_match("recoil"));
         assert!(!proxy_match("my_collar"));
+    }
+
+    #[test]
+    fn a_mesh_without_positions_draws_nothing() {
+        let mesh = ivo::Mesh {
+            buf: &[],
+            flags: 0,
+            n_verts: 0,
+            n_indices: 3,
+            bbox_min: [0.0; 3],
+            bbox_max: [0.0; 3],
+            vbox_min: [0.0; 3],
+            vbox_max: [0.0; 3],
+            vertex_format: 2,
+            subsets: vec![ivo::Subset { mat_id: 0, first_index: 0, num_indices: 3, first_vertex: 0, num_vertices: 3, radius: 0.0, center: [0.0; 3], texel_density: 0.0 }],
+            streams: HashMap::from([(ivo::STREAM_INDEX, ivo::Stream { stride: 2, off: 0, cnt: 0 })]),
+        };
+        let (groups, err) = render_groups(&mesh, &[], &mut Info::default(), false).unwrap();
+        assert!(groups.is_empty() && err.is_none());
     }
 
     #[test]
