@@ -171,19 +171,26 @@ pub fn theme_for(prefix: &str) -> &'static str {
     MFR_THEME.iter().find(|(k, _)| *k == p).map_or("generic", |(_, t)| t)
 }
 
+/// (view enum of the records, the page that shows it)
+const VIEW_PAGES: [(&str, &str); 8] = [
+    ("SelfStatus", "Status"),
+    ("TargetStatus", "Target"),
+    ("ResourceNetwork", "Pips"),
+    ("Scanning", "Scanning"),
+    ("Diagnostics", "Components"),
+    ("Weapons", "Weapons"),
+    ("Shields", "Shields"),
+    ("Configuration", "Config"),
+];
+
 /// View enum of the records -> the page that shows it.
 pub fn view_page(view: &str) -> Option<&'static str> {
-    Some(match view {
-        "SelfStatus" => "Status",
-        "TargetStatus" => "Target",
-        "ResourceNetwork" => "Pips",
-        "Scanning" => "Scanning",
-        "Diagnostics" => "Components",
-        "Weapons" => "Weapons",
-        "Shields" => "Shields",
-        "Configuration" => "Config",
-        _ => return None,
-    })
+    VIEW_PAGES.iter().find(|(v, _)| *v == view).map(|(_, p)| *p)
+}
+
+/// The view enum a page shows.
+pub fn page_view(page: &str) -> Option<&'static str> {
+    VIEW_PAGES.iter().find(|(_, p)| *p == page).map(|(v, _)| *v)
 }
 
 const SECONDARY: [&str; 5] = ["secondaryMFDScreen1View", "secondaryMFDScreen2View", "secondaryMFDScreen3View", "secondaryMFDScreen4View", "secondaryMFDScreen5View"];
@@ -509,6 +516,8 @@ mod tests {
         assert_eq!(manufacturer("Foo_Bar", "objects/spaceships/seats/anvl/x.cgf"), "ANVL");
         assert_eq!(theme_for("DRAK_Cutlass"), "drake");
         assert_eq!(theme_for("XXXX"), "generic");
+        assert_eq!(page_view("Pips").and_then(view_page), Some("Pips"));
+        assert_eq!(page_view("Comms"), None);
         assert_eq!(role_pages("pilot").len(), 10);
         assert_eq!(role_pages("nothing"), DEFAULT_PAGES.to_vec());
         assert_eq!(geo_key("\\Data/Objects/A.cgf"), "objects/a.cgf");

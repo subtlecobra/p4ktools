@@ -43,6 +43,7 @@ use crate::interact::{Catalog, Desc, Dg};
 use crate::itemmaterials::ItemMaterials;
 use crate::itemwear;
 use crate::materials::{rnd, MatRegistry};
+use crate::bbmfd;
 use crate::mfd;
 use crate::overlay::Overlay;
 use crate::panelstyle::PanelStyle;
@@ -51,6 +52,9 @@ use crate::socpak_scene::{collect_instances, collect_instances_cat, missing_geom
 mod inter;
 use inter::{compile_elevators, compile_interactables, door_key, Car, Ctx, Leaf, Tagged};
 use crate::texserve::{self, TexRef, TextureHost};
+
+/// The numbers of the materials made for screens with a display canvas start here, above every material of a model.
+const DISPLAY_MATERIALS: i64 = 1_000_000;
 
 /// per geometry; zones are drawn from the GPU.  EMPIRICAL: the ANVL Lightning F8 hull has 354,651 render triangles, and the former
 /// 200,000 cut dropped the nodes at the end of the file (both wings)
@@ -1855,6 +1859,8 @@ impl<'a> Zone<'a> {
         let (mut ranges, mut mats): (Vec<Value>, Map<String, Value>) = (vec![], Map::new());
         let mut idx: Vec<u32> = vec![];
         let mut nv = 0u32;
+        // (material number of its own, material it copies, key of its picture) of the screens with a display canvas
+        let mut displays = vec![];
         let (mut tn, mut have_tn): (Vec<u8>, bool) = (vec![], false);
         // the dashboard of a seat model / a panel with a display: its render-target screens get an MFD role (`mfd`)
         let base = lod_base(&name).unwrap_or_else(|| name.clone());
@@ -1880,11 +1886,38 @@ impl<'a> Zone<'a> {
             }
             for (node, pts) in &groups {
             let first = idx.len();
+            // a seat's screen with a page of its own shows the game's display canvas (see bbmfd): the screen's rectangle of the
+            // texture is stretched over the whole picture
+            let display = node
+                .filter(|_| screen && dash_role.as_deref() != Some("panel"))
+                .and_then(|nd| dash.as_ref().and_then(|d| mfd::node_kind(d["screens"].as_object()?, nd)))
+                .filter(|k| k["kind"] == "mfd")
+                .and_then(|k| mfd::page_view(k["page"].as_str()?))
+                .and_then(|view| {
+                    let uvs = || pts.iter().flat_map(|p| p.uv.iter());
+                    let low = uvs().fold([f64::MAX; 2], |m, t| [m[0].min(t[0]), m[1].min(t[1])]);
+                    let high = uvs().fold([f64::MIN; 2], |m, t| [m[0].max(t[0]), m[1].max(t[1])]);
+                    let span = [high[0] - low[0], high[1] - low[1]];
+                    if !(span[0] > 0.0 && span[1] > 0.0) {
+                        return None;
+                    }
+                    let triangles = pts.iter().flat_map(|p| {
+                        p.tris.iter().filter_map(|tri| {
+                            let at = |i: usize| Some((*p.verts.get(tri[i] as usize)?, *p.uv.get(tri[i] as usize)?));
+                            let (a, b, c) = (at(0)?, at(1)?, at(2)?);
+                            Some(([a.0, b.0, c.0], [a.1, b.1, c.1]))
+                        })
+                    });
+                    let aspect = bbmfd::quad_aspect(triangles, span)?;
+                    let mfr = dash.as_ref().and_then(|d| d["mfr"].as_str()).unwrap_or("");
+                    Some((bbmfd::key(mfr, view, aspect), low, span))
+                });
             for pt in pts {
                 let n = pt.verts.len();
                 for i in 0..n {
                     let v = pt.verts[i];
                     let t = pt.uv.get(i).copied().filter(|_| !pt.uv.is_empty()).unwrap_or([0.0, 0.0]);
+                    let t = display.as_ref().map_or(t, |(_, low, span)| [(t[0] - low[0]) / span[0], (t[1] - low[1]) / span[1]]);
                     let c = if pt.vc.is_empty() { [0xFF; 4] } else { pt.vc.get(i).copied().unwrap_or([0xFF; 4]) };
                     for x in [v[0], v[1], v[2], t[0], t[1]] {
                         vbuf.extend((x as f32).to_le_bytes());
@@ -1929,6 +1962,12 @@ impl<'a> Zone<'a> {
                         }),
                     ]);
                 }
+            }
+            if let Some((key, ..)) = display {
+                // a material of its own, so that each screen gets its own picture
+                let own = DISPLAY_MATERIALS + ranges.len() as i64;
+                rg[2] = json!(own);
+                displays.push((own, *mid, key));
             }
             ranges.push(Value::Array(rg));
             }
@@ -1979,6 +2018,11 @@ impl<'a> Zone<'a> {
                     if dash_role.as_deref().map_or(true, |r| r == "panel") {
                         o.insert("canvas".into(), json!(class));
                     }
+                }
+                for (own, _, key) in displays.iter().filter(|d| d.1 == *mid) {
+                    let mut shown = o.clone();
+                    shown.insert("canvas".into(), json!(key));
+                    mats.insert(own.to_string(), Value::Object(shown));
                 }
                 mats.insert(mid.to_string(), Value::Object(o));
             }

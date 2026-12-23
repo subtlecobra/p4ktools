@@ -22,7 +22,7 @@ use std::collections::HashMap;
 const COMPONENT_NAME: &str = "UIBuildingBlocksEntityComponentParams";
 const MAIN_LAYER: &str = "_main";
 const DEFAULT_VIEW: &str = "_default";
-const CANVAS_STRUCT_PREFIX: &str = "BuildingBlocks_";
+pub(crate) const CANVAS_STRUCT_PREFIX: &str = "BuildingBlocks_";
 const NULL_INDEX: u32 = u32::MAX;
 /// Preferred brand: the first brand of the canvas whose style record name starts with this (INFERRED: a station lift).
 const PREFERRED_BRAND: &str = "S_UILO";
@@ -50,12 +50,12 @@ pub const PALETTE_ORDER: [&str; 17] = [
 ];
 const PALETTE_COLOUR_MAX: f64 = 255.0;
 /// Placeholder text key of a text that game code fills in.
-const PLACEHOLDER_KEY: &str = "@LOC_PLACEHOLDER";
+pub(crate) const PLACEHOLDER_KEY: &str = "@LOC_PLACEHOLDER";
 
 /// The text of a key in English and Spanish, `None` for a key the language files do not have.
 pub type TextOf<'a> = &'a dyn Fn(&str) -> Option<[String; 2]>;
 
-type Rgba = [f64; 4];
+pub(crate) type Rgba = [f64; 4];
 
 fn num(v: Option<&Value>, default: f64) -> f64 {
     v.and_then(Value::as_f64).unwrap_or(default)
@@ -132,7 +132,7 @@ fn colour(d: &Dcb, v: Option<&Value>, pal: &HashMap<&'static str, Rgba>) -> Opti
     colour_of(&d.deref(v?.clone(), 0, 2).ok()?, pal)
 }
 
-fn colour_of(v: &Value, pal: &HashMap<&'static str, Rgba>) -> Option<Rgba> {
+pub(crate) fn colour_of(v: &Value, pal: &HashMap<&'static str, Rgba>) -> Option<Rgba> {
     match v.as_obj()?.struct_name.as_str() {
         "BuildingBlocks_ColorStyle" => {
             let mut c = *pal.get(text(v.get("color")))?;

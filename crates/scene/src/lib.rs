@@ -3,6 +3,8 @@
 
 pub mod atl;
 pub mod bbcanvas;
+pub mod bbflat;
+pub mod bbmfd;
 pub mod bed;
 pub mod builder;
 pub mod carry;
