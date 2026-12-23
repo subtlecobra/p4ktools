@@ -899,9 +899,22 @@ fn companion_lights(p4k: &P4k, entry: &str, roots: &[String], out: &[Rec], max: 
     found
 }
 
+/// What a light does as its loading platform moves: the platform's item of the interaction feed, whether the light rides it and,
+/// for each of the platform's three situations, the light's values when that state differs from its default (else null). None for a
+/// light that no platform manager switches, or whose platform is not in the feed.
+fn platform_of(light: &Value, managers: &[(usize, Value)], door_of: &HashMap<(usize, String), usize>) -> Option<Value> {
+    let group = light.get("group")?;
+    let (scope, guid) = (group[0].as_u64()? as usize, group[1].as_str()?);
+    let (_, info) = managers.iter().find(|(s, info)| *s == scope && info["group"] == guid)?;
+    let platform = info["platform"].as_str()?;
+    let item = door_of.iter().find(|((s, g), _)| *s == scope && g.eq_ignore_ascii_case(platform)).map(|(_, id)| *id)?;
+    let values = |when: &str| info[when].as_str().and_then(|name| light["states"].get(name)).cloned().unwrap_or(Value::Null);
+    Some(json!({"item": item, "ride": light["attached"] == true, "moving": values("moving"), "up": values("up"), "down": values("down")}))
+}
+
 /// Light entities for the editor-style icons and gizmos (see `socpak::light_info`).  LightBox entities become boxes in the volumes
 /// feed; EnvironmentLight becomes an icon-only 'Env' light.
-fn compile_lights(stats: &Stats) -> (Vec<u8>, Counts) {
+fn compile_lights(stats: &Stats, door_of: &HashMap<(usize, String), usize>) -> (Vec<u8>, Counts) {
     let mut out = vec![];
     let mut counts = Counts::default();
     for (light, name, m) in &stats.lights {
@@ -909,12 +922,16 @@ fn compile_lights(stats: &Stats) -> (Vec<u8>, Counts) {
         if k == "lightbox" {
             continue;
         }
+        let platform = platform_of(light, &stats.platform_lights, door_of);
+        if platform.is_none() && light["attached"] == true {
+            continue;
+        }
         let t = if k == "envlight" || k == "envprobe" { "Env".to_string() } else { light["type"].as_str().unwrap_or("None").to_string() };
         counts.add(&t);
         let r = light["radius"].as_f64().unwrap_or(0.0);
         let plane = arr_f(&light["plane"]);
         let (pw, ph) = if plane.len() >= 2 { (plane[0], plane[1]) } else { (1.0, 1.0) };
-        out.push(json!({
+        let mut entry = json!({
             "t": t, "n": name, "r": r4(r.min(9.9e11)), "b": r4(light["bulb"].as_f64().unwrap_or(0.0)),
             "c": if light["color"].is_array() { Value::Array(arr_f(&light["color"]).iter().map(|v| r4(*v)).collect()) } else { Value::Null },
             "k": light.get("temp").cloned().unwrap_or(Value::Null),
@@ -927,7 +944,11 @@ fn compile_lights(stats: &Stats) -> (Vec<u8>, Counts) {
             "sc": light["shadow"].as_bool().unwrap_or(false), "sn": light.get("shadowNear").cloned().unwrap_or(json!(0.0)), "sd": light.get("shadowDist").cloned().unwrap_or(json!(0.0)),
             "fl": light["flare"].as_bool().unwrap_or(false),
             "m": rm5(m)
-        }));
+        });
+        if let Some(platform) = platform {
+            entry["pl"] = platform;
+        }
+        out.push(entry);
     }
     (serde_json::to_vec(&out).unwrap(), counts)
 }
@@ -1498,8 +1519,7 @@ impl<'a> Zone<'a> {
                 st.mark("decals");
                 vol = Some(compile_volumes(&stats));
                 st.mark("volumes");
-                (lights, light_counts) = compile_lights(&stats);
-                st.mark("lights");
+                let mut door_of = HashMap::new();
                 if let Some(cat) = cat {
                     let panel_style = PanelStyle::new(p4k);
                     let mut ctx = Ctx {
@@ -1523,7 +1543,10 @@ impl<'a> Zone<'a> {
                     }
                     inter_notes.extend(en);
                     st.mark("elevators");
+                    door_of = io.door_of;
                 }
+                (lights, light_counts) = compile_lights(&stats, &door_of);
+                st.mark("lights");
             },
         );
         st.mark("bounding spheres (the wait left)");
@@ -2645,6 +2668,16 @@ impl ZoneJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_platform_light_takes_the_states_its_manager_names() {
+        let light = json!({"group": [3, "ab"], "attached": true, "states": {"Emergency": {"i": 5.0}}});
+        let managers = vec![(3, json!({"group": "ab", "platform": "cd", "moving": "Emergency", "up": "Default", "down": "Default"}))];
+        let door_of = HashMap::from([((3, "CD".to_string()), 7)]);
+        assert_eq!(super::platform_of(&light, &managers, &door_of), Some(json!({"item": 7, "ride": true, "moving": {"i": 5.0}, "up": null, "down": null})));
+        // another copy of the container, with no manager of its own
+        assert_eq!(super::platform_of(&json!({"group": [4, "ab"]}), &managers, &door_of), None);
+    }
 
     #[test]
     fn a_companion_light_counts_only_near_the_pieces_of_the_room() {

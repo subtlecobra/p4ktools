@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use rayon::prelude::*;
 
-use p4k_formats::socpak::{self, compose, Entity, SocZip, IDENT};
+use p4k_formats::socpak::{self, compose, Entity, SocZip, ATTACHED_LIGHT_GROUP_CLASS, IDENT};
 use p4k::{Entry, P4k};
 use serde_json::{json, Value};
 
@@ -132,6 +132,8 @@ pub struct Stats {
     pub transit: Vec<TransitRec>,
     /// climbable ladders (only with a catalog)
     pub ladders: Vec<LadderRec>,
+    /// (scope, `socpak::platform_lights_info`) of the loading platform managers
+    pub platform_lights: Vec<(usize, Value)>,
     pub palettes: HashMap<String, usize>,
     /// palette paths in order of first appearance (a stable sort by descending count keeps it for ties)
     pub palette_order: Vec<String>,
@@ -425,8 +427,17 @@ pub fn collect_instances_cat(
             }
             continue;
         }
+        if let Some(info) = &en.platform_lights {
+            stats.platform_lights.push((scope, info.clone()));
+        }
         for (l, name, rel) in &en.group_lights {
-            stats.lights.push((l.clone(), name.clone(), compose(&m, rel)));
+            let mut l = l.clone();
+            if let Some(g) = guid {
+                l["group"] = json!([scope, g.to_lowercase()]);
+                // lights hung on another entity are only drawn when something says how they behave (`compile_lights`)
+                l["attached"] = json!(cls == Some(ATTACHED_LIGHT_GROUP_CLASS));
+            }
+            stats.lights.push((l, name.clone(), compose(&m, rel)));
         }
         if let Some(l) = &en.light {
             stats.lights.push((l.clone(), en.name.clone(), m));

@@ -282,11 +282,48 @@ pub fn light_params(root: &Element, radius0: f64) -> Value {
             out["temp"] = json!(fl(st, "temperature"));
         }
     }
+    let states: serde_json::Map<String, Value> = LIGHT_STATES.iter().filter_map(|(tag, name)| {
+        let st = comp.find(tag)?;
+        let mut v = json!({"i": fl_or(st, "intensity", 1.0), "st": fl_or(st, "lightStyle", 0.0)});
+        let temp = (comp.get("useTemperature") == Some("1")).then(|| get_t(st, "temperature")).flatten().is_some();
+        match st.find("color") {
+            _ if temp => v["k"] = json!(fl(st, "temperature")),
+            Some(c) => v["c"] = json!([fl_or(c, "r", 0.0), fl_or(c, "g", 0.0), fl_or(c, "b", 0.0)]),
+            None => {}
+        }
+        Some(((*name).to_string(), v))
+    }).collect();
+    if !states.is_empty() {
+        out["states"] = Value::Object(states);
+    }
     if let Some(pr) = comp.find("projectorParams") {
         out["fov"] = json!(fl_or(pr, "FOV", 90.0));
     }
     out["flare"] = json!(comp.find("flareParams").map_or(false, |f| f.get("flareEnabled") == Some("1")));
     out
+}
+
+/// The states a light of a group can be in besides its default, as (element of the light's data, name the manager of a loading
+/// platform gives the state).
+const LIGHT_STATES: [(&str, &str); 3] = [("auxiliaryState", "Auxiliary"), ("emergencyState", "Emergency"), ("cinematicState", "Cinematic")];
+
+/// The entity classes that hold baked-in lights. The second is hung on another entity (a loading platform) and moves with it.
+pub const LIGHT_GROUP_CLASS: &str = "LightGroup";
+pub const ATTACHED_LIGHT_GROUP_CLASS: &str = "LightGroupObjectAttach";
+
+/// What a `LoadingPlatformManager` says of its platform's lights: the light group it switches, its platform and the state the
+/// group takes while the platform travels, stands raised and stands lowered. An attribute that is left out has the value of the
+/// manager's class record (CONFIRMED in the game's data: closed Default, travelling Auxiliary, open Emergency).
+pub fn platform_lights_info(root: &Element) -> Option<Value> {
+    let all = iter_all(root);
+    let params = all.iter().find(|e| e.tag == "lightGroupParams")?;
+    let group = params.get("lightGroupEntityReference").filter(|g| g.chars().any(|c| c != '0' && c != '-'))?;
+    let refs = all.iter().find(|e| e.tag == "loadingPlatformEntityReferences")?;
+    let platform = refs.get("loadingPlatform")?;
+    let state = |attr: &str, record: &str| params.get(attr).unwrap_or(record).to_string();
+    Some(json!({"group": group.to_lowercase(), "platform": platform.to_lowercase(),
+        "moving": state("platformInTransitLightState", "Auxiliary"), "up": state("platformIdleOpenLightState", "Emergency"),
+        "down": state("platformIdleClosedLightState", "Default")}))
 }
 
 /// The members of a LightGroup entity (`EntityComponentLightGroup/BakedInLights`): each a `Light` or `EnvironmentProbe` record with its own
@@ -295,7 +332,7 @@ pub fn light_params(root: &Element, radius0: f64) -> Value {
 /// Returns (light JSON, member name, 3x4 matrix relative to the entity).
 pub fn group_lights(root: &Element) -> Vec<(Value, String, [f64; 12])> {
     let mut out = vec![];
-    if root.get("EntityClass") != Some("LightGroup") {
+    if !matches!(root.get("EntityClass"), Some(LIGHT_GROUP_CLASS | ATTACHED_LIGHT_GROUP_CLASS)) {
         return out;
     }
     let Some(baked) = iter_all(root).into_iter().find(|e| e.tag == "BakedInLights") else { return out };
@@ -565,6 +602,8 @@ pub struct Entity {
     pub light: Option<Value>,
     /// members of a LightGroup (`group_lights`)
     pub group_lights: Vec<(Value, String, [f64; 12])>,
+    /// a loading platform's manager: `platform_lights_info`
+    pub platform_lights: Option<Value>,
     pub volume: Option<Value>,
     pub guid: Option<String>,
     pub links: Vec<String>,
@@ -627,6 +666,7 @@ fn entity_from_root(root: &Element, fallback_name: &str) -> Entity {
         container,
         light: light_info(root),
         group_lights: group_lights(root),
+        platform_lights: platform_lights_info(root),
         volume: volume_info(root),
         guid: root.get("EntityCryGUID").map(str::to_owned),
         links: entity_links(root),
@@ -1217,6 +1257,23 @@ mod tests {
         // not a LightGroup: nothing
         let other = plainxml::parse(br#"<Entity EntityClass="Light"/>"#).unwrap();
         assert!(group_lights(&other).is_empty());
+    }
+
+    #[test]
+    fn a_light_keeps_its_other_states_and_a_platform_manager_names_them() {
+        let xml = r#"<Entity EntityClass="LightGroupObjectAttach"><EntityComponentLightGroup><BakedInLights>
+            <Light Name="l1"><EntityComponentLight useTemperature="1"><defaultState intensity="0" temperature="9000"><color r="1" g="1" b="1"/></defaultState>
+              <emergencyState intensity="5" lightStyle="4" temperature="1500"><color r="1" g="1" b="1"/></emergencyState></EntityComponentLight></Light>
+            </BakedInLights></EntityComponentLightGroup></Entity>"#;
+        let g = group_lights(&plainxml::parse(xml.as_bytes()).unwrap());
+        assert_eq!(g[0].0["states"]["Emergency"], json!({"i": 5.0, "st": 4.0, "k": 1500.0}));
+        let manager = plainxml::parse(br#"<Entity><lightGroupParams lightGroupEntityReference="AB-1" platformInTransitLightState="Emergency"/>
+            <loadingPlatformEntityReferences loadingPlatform="CD-2"/></Entity>"#)
+        .unwrap();
+        assert_eq!(platform_lights_info(&manager), Some(json!({"group": "ab-1", "platform": "cd-2", "moving": "Emergency", "up": "Emergency", "down": "Default"})));
+        // a manager with no group switches nothing
+        let none = plainxml::parse(br#"<Entity><lightGroupParams lightGroupEntityReference="00000000-0000"/><loadingPlatformEntityReferences loadingPlatform="CD-2"/></Entity>"#).unwrap();
+        assert_eq!(platform_lights_info(&none), None);
     }
 
     #[test]

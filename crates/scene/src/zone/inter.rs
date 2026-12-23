@@ -298,6 +298,8 @@ pub(super) struct InterOut {
     pub json: Vec<u8>,
     /// the feed items (door items are read by the elevator feed)
     pub items: Vec<Value>,
+    /// the feed id of each door item by its entity (`door_key`)
+    pub door_of: HashMap<(usize, String), usize>,
     pub notes: Vec<String>,
 }
 
@@ -522,7 +524,7 @@ pub(super) fn compile_interactables(ctx: &mut Ctx, tagged: &[Tagged], ladders_in
             c("seat_anim")
         ));
     }
-    InterOut { json, items, notes }
+    InterOut { json, items, door_of, notes }
 }
 
 /// Append the wall panels (kind 'panel', see `Catalog::describe`) to the feed; returns how many.  A door panel gets `doors` = ids of the
