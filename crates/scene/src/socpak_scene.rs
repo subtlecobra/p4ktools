@@ -114,6 +114,8 @@ pub struct Stats {
     pub truncated: bool,
     pub notes: Vec<String>,
     pub max: usize,
+    /// every container the walk placed: its archive name and where its origin is
+    pub containers: Vec<(String, [f64; 3])>,
     /// designer brush geometry found inside containers
     pub overlay: Overlay,
     ent_cache: HashMap<(String, Option<String>), Arc<Vec<Entity>>>,
@@ -328,6 +330,16 @@ pub fn collect_instances(
     collect_instances_cat(p4k, entry, world, depth, out, stats, seen, only_soc, items, None)
 }
 
+/// How far apart (metres, on each axis) two placements of one container may be and still be the same one.
+const SAME_PLACE_M: f64 = 0.5;
+
+impl Stats {
+    /// Whether the walk has placed this container at this spot.
+    pub fn has_container(&self, name: &str, at: [f64; 3]) -> bool {
+        self.containers.iter().any(|(n, p)| n == name && p.iter().zip(at).all(|(a, b)| (a - b).abs() <= SAME_PLACE_M))
+    }
+}
+
 /// `collect_instances` with the interaction catalog (the zone passes one only when the catalog is ready):
 /// instances of door / seat / turret / panel classes carry a `Tag`, ladder entities are listed in `Stats::ladders`, and transit entities
 /// in `Stats::transit` (always, with or without a catalog).
@@ -367,6 +379,7 @@ pub fn collect_instances_cat(
         stats.ent_cache.insert(ckey.clone(), Arc::new(ents));
     }
     let ents = stats.ent_cache[&ckey].clone();
+    stats.containers.push((entry.name.to_string(), [world[3], world[7], world[11]]));
     stats.scopes += 1;
     let scope = stats.scopes;
     for en in ents.iter() {

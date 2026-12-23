@@ -260,6 +260,9 @@ pub struct ZoneSpec {
     /// Containers that place `entry` among others (its parent's file, a plain zone only): the containers they place at the very same
     /// spot as `entry` light it too, because the game places a room's shell and its lamps as sibling containers (see `companion_lights`).
     pub lights_in: Vec<String>,
+    /// Containers seen in the world under `entry` (a plain zone only), with their place in its frame: the game adds modules to a
+    /// place at run time (the shop of a station) that the files of the place do not name. One the files already place is left out.
+    pub placed: Vec<(String, Mat)>,
     pub livery: Option<Livery>,
     /// lines the caller wants in the info notes
     pub extra_notes: Vec<String>,
@@ -1049,7 +1052,7 @@ impl<'a> Zone<'a> {
             // parsed), the descriptions of their entity classes and the models of the classes placed without a path.  The walk finds
             // them cached; what it records, and in which order, is unchanged.
             let roots: Vec<&p4k::Entry> = match &spec.parts {
-                None => spec.entry.as_deref().and_then(|n| p4k.get(n)).into_iter().collect(),
+                None => spec.entry.as_deref().into_iter().chain(spec.placed.iter().map(|(n, _)| n.as_str())).filter_map(|n| p4k.get(n)).collect(),
                 Some(parts) => parts.iter().filter_map(|(n, _)| p4k.get(n)).collect(),
             };
             if spec.max_instances.is_none() {
@@ -1085,6 +1088,20 @@ impl<'a> Zone<'a> {
                 let name = spec.entry.as_deref().ok_or("no container given")?;
                 let entry = p4k.get(name).ok_or_else(|| format!("KeyError: {}", name))?;
                 collect_instances_cat(p4k, entry, &IDENT, 0, &mut collected, &mut stats, &HashSet::new(), spec.only_soc.as_deref(), isrc, cat);
+                let mut added = 0;
+                for (name, m) in &spec.placed {
+                    match p4k.get(name) {
+                        Some(e) if !stats.has_container(&e.name, [m[3], m[7], m[11]]) => {
+                            added += 1;
+                            collect_instances_cat(p4k, e, m, 1, &mut collected, &mut stats, &HashSet::new(), None, isrc, cat);
+                        }
+                        Some(_) => {}
+                        None => stats.notes.push(format!("the container {name} seen in the place is not in the archive")),
+                    }
+                }
+                if added > 0 {
+                    stats.notes.push(format!("{added} containers seen in the place that its files do not name"));
+                }
                 out.extend(collected.drain(..).map(to_rec));
                 let near = companion_lights(p4k, name, &spec.lights_in, &out, spec.max_instances.unwrap_or(usize::MAX), isrc);
                 if !near.is_empty() {
