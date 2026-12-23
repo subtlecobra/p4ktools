@@ -40,6 +40,16 @@ pub fn rtt_kind(shader: &str, textures: &[(String, String)]) -> Option<&'static 
     }
 }
 
+/// The part of the material names a ship's blast shield panes have (the game's own spelling is "BlashShield").
+const BLAST_SHIELD_NAMES: [&str; 2] = ["blashshield", "blastshield"];
+
+/// Whether a sub-material is the inner pane of a ship's blast shield: a `UIPlane` on the armour closed over the cockpit, on which the game shows the
+/// pilot the outside. The viewer lets the pilot see out through the shield instead (it draws that geometry from its front faces only).
+pub fn is_blast_shield(shader: &str, name: &str) -> bool {
+    let name = name.to_lowercase().replace('_', "");
+    shader.eq_ignore_ascii_case("uiplane") && BLAST_SHIELD_NAMES.iter().any(|p| name.contains(p))
+}
+
 /// Nominal width / height of a screen from its normal-map slot name (`ui_screen_16x9_ddna`, `ui_screen_9x16_ddna`,
 /// `ui_screen_16x9_ships_ddna`), or None.  EMPIRICAL: those names occur on ~60 DisplayScreen sub-materials (9x16 on 27, 16x9 on 49);
 /// the viewer prefers the aspect measured from the UV layout and uses this one only when that fails.
@@ -470,6 +480,14 @@ mod tests {
         assert_eq!(rtt_kind("MeshDecal", &tx(&[("TexSlot1", "$rendertotexture")])), Some("decal"));
         assert_eq!(rtt_kind("MeshDecal", &tx(&[])), None);
         assert_eq!(rtt_kind("UIMesh", &tx(&[("TexSlot1", "$RenderToTexture")])), Some("screen"));
+    }
+
+    #[test]
+    fn blast_shield_panes() {
+        assert!(is_blast_shield("UIPlane", "RTT_BlashShield_A"));
+        assert!(is_blast_shield("uiplane", "blast_shield"));
+        assert!(!is_blast_shield("UIPlane", "RTT_Hud"));
+        assert!(!is_blast_shield("HardSurface", "Blast_Shield_Metal"));
     }
 
     #[test]

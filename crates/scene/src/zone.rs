@@ -1953,6 +1953,9 @@ impl<'a> Zone<'a> {
                         o.insert(k.into(), v.clone());
                     }
                 }
+                if mfd::is_blast_shield(m["shader"].as_str().unwrap_or(""), m["name"].as_str().unwrap_or("")) {
+                    o.insert("shield".into(), json!(true)); // the pilot sees out through it (mfd::is_blast_shield)
+                }
                 if m.get("trans").map_or(false, truthy) {
                     o.insert("trans".into(), json!(true)); // always blended whatever AlphaTest says (materials.is_translucent)
                 }
