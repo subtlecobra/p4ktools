@@ -503,7 +503,7 @@ pub fn collect_instances_cat(
             (Some(att), Some(g)) => Some(Ride { uid: (scope, g.to_lowercase()), parent: (scope, att.parent.clone()), helper: att.target.clone() }),
             _ => None,
         };
-        let canvas = cat.zip(cls).and_then(|(c, cl)| c.canvas_class(cl));
+        let canvas = cat.zip(cls).and_then(|(c, cl)| c.canvas_class(cl)).map(|key| crate::bbcanvas::styled_key(key, en.ui_style.as_deref()));
         out.push(Instance { geometry: gname, matrix: m, mtl: en.mtl.clone(), pal: en.pal.clone(), ride, tag, canvas });
         if let (Some(c), Some(it)) = (cls, items.and_then(|i| i.item_records())) {
             place_loadout(p4k, it, cat, c, &m, out, stats);

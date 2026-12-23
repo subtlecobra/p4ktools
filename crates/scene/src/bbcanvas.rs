@@ -61,6 +61,10 @@ const ATTRACT_NAME: &str = "Attract";
 const HIDDEN_CANVASES: [&str; 7] = ["Popup", "PopUp", "Modal", "Offline", "Tooltip", "ContextMenu", "Confirm"];
 /// How many canvases deep nested canvases are read.
 const MAX_CANVAS_DEPTH: usize = 4;
+/// A widget that a looping animation shows for less than this share of its cycle is a passing effect, left out of the still picture.
+const PASSING_SHARE: f64 = 0.5;
+/// An alpha above this shows the widget.
+const SHOWN_ALPHA: f64 = 0.05;
 const WIDGET_CANVAS: &str = "WidgetCanvas";
 const WIDGET_BODY: &str = "WidgetBodyBackground";
 const WIDGET_TEXT: &str = "WidgetText";
@@ -375,6 +379,56 @@ fn variable_key(input: &Value) -> Option<&str> {
     Some(text(input.get("binding"))).filter(|k| variable && !k.is_empty())
 }
 
+/// The share of its cycle in which an animation with these (moment 0 to 1, alpha) keyframes shows its widget: the alpha runs
+/// straight from one keyframe to the next and holds before the first and after the last.
+fn shown_share(keys: &[(f64, f64)]) -> f64 {
+    let (Some(first), Some(last)) = (keys.first(), keys.last()) else { return 1.0 };
+    let span = |from: f64, to: f64, a: f64, b: f64| {
+        let len = (to - from).max(0.0);
+        match (a > SHOWN_ALPHA, b > SHOWN_ALPHA) {
+            (true, true) => len,
+            (false, false) => 0.0,
+            (up, _) => {
+                let cross = (SHOWN_ALPHA - a) / (b - a);
+                len * if up { cross } else { 1.0 - cross }
+            }
+        }
+    };
+    let between: f64 = keys.windows(2).map(|k| span(k[0].0, k[1].0, k[0].1, k[1].1)).sum();
+    span(0.0, first.0, first.1, first.1) + between + span(last.0, 1.0, last.1, last.1)
+}
+
+/// Whether the widget is only seen in passing: its looping animation hides it for most of the cycle (a ripple, a flash).  INFERRED:
+/// the still picture of a screen leaves such a widget out, and shows every other one as authored.
+fn passing(d: &Dcb, widget: &Value) -> bool {
+    let read = |v: Option<&Value>| v.and_then(|v| d.deref(v.clone(), 0, 4).ok());
+    let Some(animation) = read(widget.get("animation")).filter(|a| flag(a.get("loopIndefinitely"), false)) else { return false };
+    let Some(timeline) = read(animation.get("animationTimeline")) else { return false };
+    let mut keys = vec![];
+    for k in timeline.get("keyframes").and_then(Value::as_list).unwrap_or(&[]) {
+        let Some(k) = read(Some(k)) else { continue };
+        for m in k.get("modifiers").and_then(Value::as_list).unwrap_or(&[]) {
+            let Some(m) = read(Some(m)).and_then(|m| read(m.get("modifier"))) else { continue };
+            if text(m.get("field")) == "Alpha" {
+                keys.push((num(k.get("percent"), 0.0), num(m.get("value"), 1.0)));
+            }
+        }
+    }
+    shown_share(&keys) < PASSING_SHARE
+}
+
+/// A text field that says what a plain text beside it (of the same parent) already says is not drawn (INFERRED: attract screens
+/// hold the same prompt as both, which would be written twice over each other).
+fn drop_doubled_texts(widgets: &mut [Json]) {
+    let said = |w: &Json, kind: &str| (w["kind"] == kind && w["active"] == true).then(|| w["label"]["key"].as_str().filter(|k| !k.is_empty() && *k != PLACEHOLDER_KEY).map(|k| (w["parent"].as_i64(), k.to_string()))).flatten();
+    let texts: Vec<_> = widgets.iter().filter_map(|w| said(w, WIDGET_TEXT)).collect();
+    for w in widgets.iter_mut() {
+        if said(w, WIDGET_TEXT_FIELD).is_some_and(|field| texts.contains(&field)) {
+            w["active"] = json!(false);
+        }
+    }
+}
+
 /// The text bindings of the widgets, by (struct, instance) of the widget pointer: the key the game pushes the text of a label
 /// (`label`) or of a caption (`caption`) under.  INFERRED: the first parameter of a label-and-caption pair is its label and the second
 /// its caption (the lift panel's "your location" pair has a placeholder caption and a second parameter bound to the panel's location).
@@ -452,11 +506,12 @@ impl Reader<'_> {
             // a widget a run-time state switches is taken to be off where it is a text or in a nested canvas (INFERRED: the idle screen
             // is in no such state), and as authored otherwise
             let authored = || flag(got("IsActive").or_else(|| w.get("isActive")), true);
-            let active = match ids.get(n).and_then(key_of).and_then(|k| switched.get(&k).copied()) {
+            let switched_on = match ids.get(n).and_then(key_of).and_then(|k| switched.get(&k).copied()) {
                 Some(Some(value)) => value,
                 Some(None) if depth > 0 || kind == WIDGET_TEXT || kind == WIDGET_TEXT_FIELD => false,
                 _ => authored(),
             };
+            let active = switched_on && !passing(d, w);
             let flex = d.deref(w.get("layoutPolicy").cloned().unwrap_or(Value::Null), 0, 1).ok().filter(|f| text(f.get("direction")) != "");
             let item = d.deref(w.get("layoutPolicyItem").cloned().unwrap_or(Value::Null), 0, 1).ok().filter(|i| i.as_obj().is_some());
             let (grow, shrink) = item.map_or((0.0, 0.0), |i| (num(i.get("growProportion"), 0.0), num(i.get("shrinkProportion"), 0.0)));
@@ -479,6 +534,10 @@ impl Reader<'_> {
             let stretch = [("x", "ScaleX"), ("y", "ScaleY")].map(|(a, p)| num(got(p).or_else(|| w.get("scale").and_then(|s| s.get(a))), 1.0));
             if stretch != [1.0, 1.0] {
                 o.insert("scale".into(), json!(stretch));
+            }
+            let turn: f64 = ["orientation", "orientationOffset"].iter().map(|k| num(w.get(k).and_then(|o| o.get("z")), 0.0)).sum();
+            if turn != 0.0 {
+                o.insert("rot".into(), json!(turn));
             }
             o.insert("layer".into(), json!(num(w.get("layer"), 0.0)));
             o.insert("alpha".into(), json!(num(got("Alpha").or_else(|| w.get("alpha")), 1.0)));
@@ -606,11 +665,24 @@ fn attract_of(d: &Dcb, canvas: &Value, resolve: &dyn Fn(Option<&Value>) -> Optio
         .find(|&r| d.record_name(r).is_ok_and(|n| n.contains(ATTRACT_NAME)))
 }
 
+/// Parts a canvas key's class from the style the placed entity gives itself.
+const STYLE_MARK: char = '@';
+
+/// The key of the screen of an entity of `class` with a style of its own (`style`, a record GUID), else the class.
+pub fn styled_key(class: String, style: Option<&str>) -> String {
+    match style {
+        Some(g) => format!("{class}{STYLE_MARK}{g}"),
+        None => class,
+    }
+}
+
 /// The default picture of the class's canvas as JSON (see the module doc), `None` when the class has no canvas.
-pub fn canvas_json(d: &Dcb, class: &str, loc: TextOf) -> Option<Json> {
+pub fn canvas_json(d: &Dcb, key: &str, loc: TextOf) -> Option<Json> {
+    let (class, own) = key.split_once(STYLE_MARK).map_or((key, None), |(c, g)| (c, Some(g)));
     let guids = guid_index(d);
     let resolve = |v: Option<&Value>| v.and_then(ref_guid).and_then(|g| guids.get(g).copied());
     let (mut rec_index, style) = class_screen(d, class, &resolve)?;
+    let style = own.and_then(|g| guids.get(g).copied()).or(style);
     let (mut canvas, mut ids) = read_canvas(d, rec_index)?;
     // the brand is the class's own style, else one picked from the canvas the class names
     let (brand_rec, brand) = match style {
@@ -625,13 +697,14 @@ pub fn canvas_json(d: &Dcb, class: &str, loc: TextOf) -> Option<Json> {
     let colours: Map<String, Json> = PALETTE_ORDER.iter().filter_map(|n| pal.get(n).map(|c| (n.to_string(), json!(c)))).collect();
     let mut widgets = vec![];
     Reader { d, pal: &pal, loc, brand: brand_rec, resolve: &resolve }.widgets(&canvas, &ids, -1, 1.0, 0, &mut widgets);
+    drop_doubled_texts(&mut widgets);
     Some(json!({
-        "class": class,
+        "class": key,
         "canvas": d.record_name(rec_index).ok()?.rsplit('.').next().unwrap_or(""),
         "w": num(size.and_then(|s| s.get("x")), 0.0),
         "h": num(size.and_then(|s| s.get("y")), 0.0),
         "brand": brand,
-        "brandInferred": true,
+        "brandInferred": own.is_none(),
         "palette": colours,
         "widgets": widgets,
     }))
@@ -640,6 +713,27 @@ pub fn canvas_json(d: &Dcb, class: &str, loc: TextOf) -> Option<Json> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ripple_is_passing_and_a_pulse_is_not() {
+        assert!(shown_share(&[(0.0, 0.0), (0.4, 0.0), (0.51, 0.5), (0.51, 0.0)]) < PASSING_SHARE);
+        assert!(shown_share(&[(0.0, 0.3), (0.1, 1.0), (0.99, 0.3)]) > PASSING_SHARE);
+        assert_eq!(shown_share(&[]), 1.0);
+    }
+
+    #[test]
+    fn a_prompt_said_twice_is_written_once() {
+        let widget = |kind: &str, parent: i64| json!({"kind": kind, "parent": parent, "active": true, "label": {"key": "@a"}});
+        let mut all = [widget(WIDGET_TEXT, 1), widget(WIDGET_TEXT_FIELD, 1), widget(WIDGET_TEXT_FIELD, 2)];
+        drop_doubled_texts(&mut all);
+        assert_eq!(all.map(|w| w["active"] == true), [true, false, true]);
+    }
+
+    #[test]
+    fn a_screen_of_an_entity_with_a_style_of_its_own_has_a_key_of_its_own() {
+        assert_eq!(styled_key("Kiosk".into(), Some("a-b")), "Kiosk@a-b");
+        assert_eq!(styled_key("Kiosk".into(), None), "Kiosk");
+    }
 
     #[test]
     fn palette_order_has_no_repeats() {

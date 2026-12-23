@@ -584,6 +584,17 @@ pub struct Entity {
     pub decal_depth: u8,
     /// non-empty only for the palette-table pseudo entity
     pub palettes: Vec<String>,
+    /// the GUID of the screen style the placed entity gives itself in place of its class's (the brand of a shop's kiosk)
+    pub ui_style: Option<String>,
+}
+
+/// The component of the entity data that says how the entity's screen looks, and its field with the style record's GUID.
+const UI_COMPONENT: &str = "EntityComponentUIBuildingBlocks";
+const UI_STYLE_ATTR: &str = "defaultStyle";
+
+/// The screen style an entity element sets for itself (CONFIRMED on the shop containers of a station: the brand style of the shop).
+fn entity_ui_style(root: &Element) -> Option<String> {
+    iter_all(root).into_iter().filter(|e| e.tag == UI_COMPONENT).find_map(|e| e.get(UI_STYLE_ATTR)).filter(|g| g.chars().any(|c| c != '0' && c != '-')).map(str::to_owned)
 }
 
 fn entity_from_root(root: &Element, fallback_name: &str) -> Entity {
@@ -622,6 +633,7 @@ fn entity_from_root(root: &Element, fallback_name: &str) -> Entity {
         ladder: ladder_info(root),
         transit: crate::transit::manager_info(root).or_else(|| crate::transit::destination_info(root)),
         audio: entity_audio(root),
+        ui_style: entity_ui_style(root),
         ..Default::default()
     }
 }
