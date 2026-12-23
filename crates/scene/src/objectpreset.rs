@@ -42,6 +42,8 @@ pub struct ObjectPresetGroup {
     pub max_slope: f32,
     pub min_spawn_mask: f32,
     pub max_spawn_mask: f32,
+    /// Spawns only where the ground is bedrock (`bBedrockOnly`).
+    pub bedrock_only: bool,
     pub ground: Vec<GroundCover>,
     pub brush: Vec<Brush>,
 }
@@ -84,6 +86,13 @@ pub struct Brush {
     pub max_spawn_mask: f32,
     pub min_slope: f32,
     pub max_slope: f32,
+    /// `nMipLevel`, the editor's "Spawn Level": the larger, the coarser the cell that spawns the item.
+    pub mip_level: u32,
+    /// How far the object leans from the planet's up to the ground's normal: `fAlignToNormalCoefficient` less the share taken by `fAlignToSlopeCoefficient`.
+    pub align_to_normal: f32,
+    pub align_to_slope: f32,
+    /// `nTerraceStep` (metres; 0 for none): spawns only near a multiple of it in height.
+    pub terrace_step: f32,
     pub material_override: String,
     /// `arrayBrushParticles` + the lone `structBrushParticle`, kept for the particle pass.
     pub particles: Vec<BrushParticle>,
@@ -230,6 +239,10 @@ fn parse_brush(v: &Value) -> Brush {
         max_spawn_mask: f(&v["fMaxSpawnMask"], 1.0),
         min_slope: f(&v["fMinSlope"], 0.0),
         max_slope: f(&v["fMaxSlope"], 1.0),
+        mip_level: u(&v["nMipLevel"], 1),
+        align_to_normal: f(&v["fAlignToNormalCoefficient"], 0.0),
+        align_to_slope: f(&v["fAlignToSlopeCoefficient"], 0.0),
+        terrace_step: f(&v["nTerraceStep"], 0.0),
         material_override: s(&v["sMaterialOverride"]),
         particles,
     }
@@ -256,6 +269,7 @@ fn parse_group(v: &Value) -> Option<ObjectPresetGroup> {
         max_slope: f(&adv["fGroundCoverMaxSlope"], 1.0),
         min_spawn_mask: f(&adv["fMinSpawnMask"], 0.0),
         max_spawn_mask: f(&adv["fMaxSpawnMask"], 1.0),
+        bedrock_only: b(&adv["bBedrockOnly"]),
         ground,
         brush,
     })

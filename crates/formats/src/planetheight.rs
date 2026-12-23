@@ -161,6 +161,24 @@ impl HeightField {
         if sw == 0 || sh == 0 || self.classes.len() != sw * sh || self.fractal_scale == 0.0 {
             return 0.0;
         }
+        let hs = sh as f64 / self.fractal_scale;
+        // a tile repeats `hs` times over the half turn of latitude (the first axis is stretched to match), so a footprint covers this many texels
+        let lod = |side: usize| ((hs * footprint / PI * side as f64).max(1.0).log2() + MIP_BIAS).max(0.0);
+        self.blend_tiles(d, u, v, |class, x, y| match self.tiles.get(class).and_then(|t| t.as_deref()) {
+            Some(t) => (t.sample_lod(x, y, lod(t.w)) - 0.5) * TILE_SPAN_M,
+            None => 0.0,
+        }) * self.g_scale
+    }
+
+    /// The engine's blend of a picture that each class has over its own tile: `sample(class, x, y)` reads the picture of a class at
+    /// tile coordinates (1.0 is once over it, wrapped by the reader). The four splat texels around `(u, v)` are mixed with their
+    /// random offsets, in the equirectangular and the paraboloid set by the pole weight. 0 when the body has no splat.
+    pub fn blend_tiles(&self, d: [f64; 3], u: f64, v: f64, sample: impl Fn(usize, f64, f64) -> f64) -> f64 {
+        let (sw, sh) = self.splat;
+        if sw == 0 || sh == 0 || self.classes.len() != sw * sh || self.fractal_scale == 0.0 {
+            return 0.0;
+        }
+        let hs = sh as f64 / self.fractal_scale;
         let (sx, sy) = (u * sw as f64, v * sh as f64);
         let (x0, y0) = (sx.floor(), sy.floor());
         let (wx, wy) = if self.eco_blending { (smootherstep(sx - x0), smootherstep(sy - y0)) } else { (0.0, 0.0) };
@@ -176,16 +194,10 @@ impl HeightField {
                 }
                 _ => (0.0, 0.0),
             };
-            (self.tiles.get(self.classes[i] as usize & CLASS_MASK).and_then(|t| t.as_deref()), off)
+            (self.classes[i] as usize & CLASS_MASK, off)
         });
-        let hs = sh as f64 / self.fractal_scale;
-        // a tile repeats `hs` times over the half turn of latitude (the first axis is stretched to match), so a footprint covers this many texels
-        let lod = |side: usize| ((hs * footprint / PI * side as f64).max(1.0).log2() + MIP_BIAS).max(0.0);
         let set = |cx: f64, cy: f64| {
-            let h = corners.map(|(t, (ox, oy))| match t {
-                Some(t) => (t.sample_lod(cx + ox, cy + oy, lod(t.w)) - 0.5) * TILE_SPAN_M,
-                None => 0.0,
-            });
+            let h = corners.map(|(class, (ox, oy))| sample(class, cx + ox, cy + oy));
             let r0 = h[0] * (1.0 - wx) + h[1] * wx;
             let r1 = h[2] * (1.0 - wx) + h[3] * wx;
             r0 * (1.0 - wy) + r1 * wy
@@ -199,7 +211,7 @@ impl HeightField {
         } else {
             0.0
         };
-        ((1.0 - pole) * eq + pole * para) * self.g_scale
+        (1.0 - pole) * eq + pole * para
     }
 
     /// The height above the terrain radius, metres, at the unit direction `d`.

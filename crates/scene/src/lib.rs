@@ -42,6 +42,7 @@ pub mod lootrev;
 pub mod materials;
 pub mod mfd;
 pub mod objectpreset;
+pub mod scatter;
 pub mod outfit;
 pub mod overlay;
 pub mod paints;
