@@ -430,6 +430,19 @@ pub fn look(items: &ItemMaterials, stats: &ItemStats, weapons: &Weapons, p4k: &P
     Some(json!({"model": path, "material": if mat.is_empty() { Value::Null } else { json!(mat) }, "palette": weapons.palette_key(&pal)}))
 }
 
+/// `look` for a thing lying on its own, not worn: where no worn model is found the record's own (main) node is taken, a crate or box path included.
+/// A wearable's crate is its stand-in while carried, but a loot container or a cargo box is that crate.
+pub fn look_loose(items: &ItemMaterials, stats: &ItemStats, weapons: &Weapons, p4k: &P4k, cls: &str, sex: &str) -> Option<Value> {
+    let found = look(items, stats, weapons, p4k, cls, sex, true)?;
+    if !s(&found["model"]).is_empty() {
+        return Some(found);
+    }
+    let data = stats.record(cls, 9)?;
+    let geo = arr(g(&data, "Components")).iter().filter(|c| struct_of(c) == "SGeometryResourceParams").map(|c| g(c, "Geometry")).next_back().filter(|x| truthy(x))?;
+    let main = node_info(geo);
+    Some(json!({"model": main.path, "material": if main.material.is_empty() { Value::Null } else { json!(main.material) }, "palette": weapons.palette_key(&main.palette_ref)}))
+}
+
 /// Material file (path with extension, "" = none) of a `.skin` whose record names no material, by the naming of the archive.
 ///
 /// EMPIRICAL: 105 of the 864 listed wearables have a worn `.skin` and no material in any node of the record; for

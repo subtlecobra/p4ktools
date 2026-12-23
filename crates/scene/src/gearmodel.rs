@@ -118,6 +118,27 @@ pub fn skeleton_frames(p4k: &P4k, sex: &str) -> HashMap<String, Mat> {
     bones.iter().map(|b| (b.name.to_lowercase(), wm::row_major(b.aq, b.ap))).collect()
 }
 
+/// Moves the parts together so that they stand on their origin: centred on it, the lowest point at its height.
+fn lay_down(parts: &mut [ScenePart]) {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for v in parts.iter().flat_map(|p| &p.verts) {
+        for k in 0..3 {
+            lo[k] = lo[k].min(v[k]);
+            hi[k] = hi[k].max(v[k]);
+        }
+    }
+    let by = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, lo[2]];
+    if !by.iter().all(|x| x.is_finite()) {
+        return;
+    }
+    for v in parts.iter_mut().flat_map(|p| &mut p.verts) {
+        for k in 0..3 {
+            v[k] -= by[k];
+        }
+    }
+}
+
 fn move_scene_part(p: &ScenePart, m: &Mat) -> ScenePart {
     let mp = wm::move_part(&MPart { name: p.name.clone(), verts: p.verts.clone(), nrm: p.nrm.clone(), tan: p.tan.clone(), ..Default::default() }, m);
     ScenePart { verts: mp.verts, nrm: mp.nrm, tan: mp.tan, ..p.clone() }
@@ -184,9 +205,10 @@ fn att_src(palette: &Option<String>) -> String {
 }
 
 /// The scene of the item `entry` (a gear index entry): parts, slots (src "body" for the item, "human" for the player body), notes, reason.
+/// An entry with `loose: true` is a thing on its own (not worn), drawn with its own model (see `gear::look_loose`).
 /// A rigid backpack model is moved onto the back of the player's bind pose; other rigid models stay at their own origin.
 pub fn build_scene(p4k: &P4k, items: &ItemMaterials, stats: &ItemStats, weapons: &Weapons, entry: &Value, sex: &str, worn: bool, material: Option<&str>) -> Result<Scene, String> {
-    let lk = gear::look(items, stats, weapons, p4k, s(g(entry, "cls")), sex, true);
+    let lk = if g(entry, "loose").as_bool() == Some(true) { gear::look_loose(items, stats, weapons, p4k, s(g(entry, "cls")), sex) } else { gear::look(items, stats, weapons, p4k, s(g(entry, "cls")), sex, true) };
     let path = lk.as_ref().map(|l| s(&l["model"]).to_string()).unwrap_or_default();
     let mat = material.filter(|m| !m.is_empty()).map(str::to_string).or_else(|| lk.as_ref().and_then(|l| l["material"].as_str().map(str::to_string))).unwrap_or_default();
     let mut sc = Scene::default();
@@ -208,6 +230,10 @@ pub fn build_scene(p4k: &P4k, items: &ItemMaterials, stats: &ItemStats, weapons:
     }
     let mut notes: Vec<String> = model.notes.clone();
     let low = path.to_lowercase();
+    // A skinned model is in the body's bind pose (a chest piece a metre and more up): on its own it lies where its origin is.
+    if low.ends_with(".skin") && g(entry, "loose").as_bool() == Some(true) {
+        lay_down(&mut sc.parts);
+    }
     if (low.ends_with(".cga") || low.ends_with(".cgf")) && !sc.parts.is_empty() {
         if s(g(entry, "slot")) == "backpack" {
             let frame = back_frame(&skeleton_frames(p4k, sex));
@@ -283,6 +309,13 @@ pub fn slot_materials(p4k: &P4k, items: &ItemMaterials, slots: &[Slot], palette:
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_skinned_piece_on_its_own_stands_on_its_origin() {
+        let mut parts = vec![super::ScenePart { name: String::new(), verts: vec![[1.0, 2.0, 1.0], [3.0, 4.0, 1.5]], tris: vec![], uv: vec![], slot: 0, nrm: vec![], tan: vec![], vc: vec![] }];
+        super::lay_down(&mut parts);
+        assert_eq!(parts[0].verts, [[-1.0, -1.0, 0.0], [1.0, 1.0, 0.5]]);
+    }
+
     use super::*;
 
     #[test]
