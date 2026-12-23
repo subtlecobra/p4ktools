@@ -4,6 +4,9 @@
 //! A screen is named by a key `mfd.<maker>.<view>.<aspect>`: the maker code of the seat's dashboard, the view of the records
 //! (`SelfStatus`) and the screen's width over height in hundredths.  The page of each screen comes from the dashboard's
 //! `SMFDModeConfig` (`mfd::screen_defaults`).
+//!
+//! A key can end in `~` and the values of a ship (see [`Readout`]): the pages then list and count them.  INFERRED: how the
+//! values map on the variables the canvases read (the list of part types in the order given, one entry per generator face).
 
 use crate::bbcanvas::{TextOf, PALETTE_ORDER};
 use crate::bbflat::{flatten, palette, Ctx, Var};
@@ -34,8 +37,91 @@ const VAR_BACKGROUND: &str = "backgroundenabled";
 const VAR_POWER: &str = "seatdashboard/powerstate";
 const POWERED: f64 = 1.0;
 
+/// Before each section of a [`Readout`] in a key.
+pub const VALUES_MARK: char = '~';
+const SECTION_HULL: char = 'h';
+const SECTION_SHIELDS: char = 's';
+const SECTION_PARTS: char = 'p';
+/// A value that was not recorded.
+const UNKNOWN: &str = "x";
+/// The most parts a readout names.
+const MAX_PARTS: usize = 64;
+const PERCENT: f64 = 100.0;
+
+/// The values of one ship a display shows: nothing is made up, a value nobody recorded stays `None`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Readout {
+    /// The hull's health in percent.
+    pub hull: Option<u8>,
+    /// The charge of each shield face, in the generator's own units.
+    pub shields: Vec<Option<u32>>,
+    /// The fitted parts to list: class name and health in percent.
+    pub parts: Vec<(String, Option<u8>)>,
+}
+
+fn word(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+fn optional<T: std::str::FromStr>(s: &str) -> Option<Option<T>> {
+    if s == UNKNOWN {
+        Some(None)
+    } else {
+        s.parse().ok().map(Some)
+    }
+}
+
+fn written<T: ToString>(v: &Option<T>) -> String {
+    v.as_ref().map_or_else(|| UNKNOWN.to_string(), T::to_string)
+}
+
+impl Readout {
+    /// The end of a display key that carries these values: empty when there are none.
+    pub fn suffix(&self) -> String {
+        let mut out = String::new();
+        let mut section = |id: char, body: String| out.push_str(&format!("{VALUES_MARK}{id}{body}"));
+        if self.hull.is_some() {
+            section(SECTION_HULL, written(&self.hull));
+        }
+        if !self.shields.is_empty() {
+            section(SECTION_SHIELDS, self.shields.iter().map(written).collect::<Vec<_>>().join(","));
+        }
+        if !self.parts.is_empty() {
+            let parts = self.parts.iter().filter(|(c, _)| word(c)).take(MAX_PARTS);
+            section(SECTION_PARTS, parts.map(|(c, h)| format!("{c}:{}", written(h))).collect::<Vec<_>>().join(","));
+        }
+        out
+    }
+
+    /// The values of the sections of a key (the part after the first `~`), `None` for anything else.
+    fn parse(sections: &str) -> Option<Readout> {
+        let mut r = Readout::default();
+        for section in sections.split(VALUES_MARK) {
+            let mut chars = section.chars();
+            let id = chars.next()?;
+            let body = chars.as_str();
+            match id {
+                SECTION_HULL => r.hull = optional(body)?,
+                SECTION_SHIELDS => r.shields = body.split(',').map(optional).collect::<Option<_>>()?,
+                SECTION_PARTS => {
+                    r.parts = body
+                        .split(',')
+                        .map(|p| p.split_once(':').filter(|(c, _)| word(c)).and_then(|(c, h)| Some((c.to_string(), optional(h)?))))
+                        .collect::<Option<_>>()?;
+                    if r.parts.len() > MAX_PARTS {
+                        return None;
+                    }
+                }
+                _ => return None,
+            }
+        }
+        Some(r)
+    }
+}
+
 /// The parts of a display key: maker, view and aspect in hundredths.
 pub fn parse_key(key: &str) -> Option<(&str, &str, u32)> {
+    let key = key.split_once(VALUES_MARK).map_or(key, |(screen, _)| screen);
     let mut it = key.strip_prefix(KEY_PREFIX)?.split('.');
     let (maker, view, aspect) = (it.next()?, it.next()?, it.next()?.parse().ok()?);
     let word = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric());
@@ -86,9 +172,109 @@ fn view_of(d: &Dcb, view: &str) -> Option<(String, String)> {
     })
 }
 
+/// A part as the pages list it: the type of its attachment and the key of its name.
+struct Item {
+    kind: String,
+    name: String,
+    health: Option<u8>,
+    /// The charge a shield generator holds at most.
+    shield: Option<f64>,
+}
+
+const ENTITY_PREFIX: &str = "EntityClassDefinition.";
+const ATTACH_STRUCT: &str = "SAttachableComponentParams";
+const SHIELD_STRUCT: &str = "SCItemShieldGeneratorParams";
+/// The localization keys of the names of the attachment types.
+const EMPTY_TEXT_KEY: &str = "@LOC_EMPTY";
+const TYPE_KEY_PREFIX: &str = "@item_Type";
+/// How deep an entity record is decoded to reach the name in its attachment definition.
+const ENTITY_DEPTH: usize = 6;
+
+fn item_of(d: &Dcb, class: &str, health: Option<u8>) -> Option<Item> {
+    let rec = d.find_records(&format!("{ENTITY_PREFIX}{class}"), true).first().copied()?;
+    let data = d.record(rec).ok().and_then(|r| d.record_data(&r, ENTITY_DEPTH).ok())?;
+    let components = data.get("Components")?.as_list()?;
+    let component = |name: &str| components.iter().find(|c| c.as_obj().is_some_and(|o| o.struct_name == name));
+    let attach = component(ATTACH_STRUCT)?.get("AttachDef")?;
+    let shield = component(SHIELD_STRUCT).and_then(|c| c.get("MaxShieldHealth")).and_then(Value::as_f64);
+    let kind = attach.get("Type").and_then(Value::as_str)?.to_string();
+    let written = |k: &str| attach.get("Localization").and_then(|l| l.get(k)).and_then(Value::as_str).filter(|k| !k.is_empty() && *k != EMPTY_TEXT_KEY);
+    let name = written("ShortName").or_else(|| written("Name"))?.to_string();
+    Some(Item { kind, name, health, shield })
+}
+
+/// A text for a list, in both languages; the key itself when it has no text.
+fn lit(loc: TextOf, key: &str) -> Var {
+    let [en, es] = loc(key).unwrap_or_default();
+    let en = if en.is_empty() { key.trim_start_matches('@').to_string() } else { en };
+    let es = if es.is_empty() { en.clone() } else { es };
+    Var::Lit(crate::bbflat::both(&en, &es))
+}
+
+/// The variables of the lists and numbers a readout fills.
+fn readout_vars(d: &Dcb, r: &Readout, loc: TextOf) -> HashMap<String, Var> {
+    let mut vars = HashMap::new();
+    let mut set = |name: String, v: Var| vars.insert(name, v);
+    if let Some(h) = r.hull {
+        set("health/ratio".into(), Var::Num(f64::from(h) / PERCENT));
+    }
+    if !r.shields.is_empty() {
+        const CONTROLS: &str = "shieldcontroller/shieldcontrols";
+        set(CONTROLS.into(), Var::Num(r.shields.len() as f64));
+        for (i, face) in r.shields.iter().enumerate() {
+            if let Some(face) = face {
+                set(format!("{CONTROLS}/[{i:04}]/shieldlevel"), Var::Num(f64::from(*face)));
+            }
+        }
+        if r.shields.iter().any(Option::is_some) {
+            set("shieldcontroller/overalllevel".into(), Var::Num(r.shields.iter().flatten().map(|&f| f64::from(f)).sum()));
+        }
+    }
+    let items: Vec<Item> = r.parts.iter().filter_map(|(c, h)| item_of(d, c, *h)).collect();
+    let capacity: f64 = items.iter().filter_map(|i| i.shield).sum();
+    if capacity > 0.0 && !r.shields.is_empty() {
+        set("shieldcontroller/overalllevelmax".into(), Var::Num(capacity));
+    }
+    let mut kinds: Vec<&str> = vec![];
+    for i in &items {
+        if !kinds.contains(&i.kind.as_str()) {
+            kinds.push(&i.kind);
+        }
+    }
+    const HEADERS: &str = "uicontroller/diagnostics/headerlist";
+    set(HEADERS.into(), Var::Num(kinds.len() as f64));
+    for (k, kind) in kinds.iter().enumerate() {
+        let at = format!("{HEADERS}/[{k:04}]");
+        set(format!("{at}/typename"), lit(loc, &format!("{TYPE_KEY_PREFIX}{kind}")));
+        // no power state is recorded: -1 hides the on/off button
+        set(format!("{at}/isonline"), Var::Num(-1.0));
+        let of: Vec<&Item> = items.iter().filter(|i| i.kind == *kind).collect();
+        set(format!("{at}/itemlist"), Var::Num(of.len() as f64));
+        for (n, item) in of.iter().enumerate() {
+            let at = format!("{at}/itemlist/[{n:04}]");
+            set(format!("{at}/displayname"), lit(loc, &item.name));
+            set(format!("{at}/isonline"), Var::Num(-1.0));
+            if let Some(h) = item.health {
+                set(format!("{at}/healthratio"), Var::Num(f64::from(h) / PERCENT));
+            }
+        }
+    }
+    let guns: Vec<&Item> = items.iter().filter(|i| i.kind == "WeaponGun").collect();
+    const GUNS: &str = "newweaponcontroller/guns";
+    set(GUNS.into(), Var::Num(guns.len() as f64));
+    for (n, gun) in guns.iter().enumerate() {
+        set(format!("{GUNS}/[{n:04}]/shortname"), lit(loc, &gun.name));
+    }
+    vars
+}
+
 /// The picture of the display `key` as the JSON of `bbcanvas::canvas_json`, `None` for a key or a view the records do not have.
 pub fn mfd_json(d: &Dcb, key: &str, loc: TextOf) -> Option<Json> {
     let (maker, view, aspect) = parse_key(key)?;
+    let readout = match key.split_once(VALUES_MARK) {
+        Some((_, sections)) => Readout::parse(sections)?,
+        None => Readout::default(),
+    };
     let (name, canvas) = view_of(d, view)?;
     let content = d.find_records(CONTENT_CANVAS, true).first().copied()?;
     let own = format!("S_{maker}_HUD");
@@ -99,12 +285,13 @@ pub fn mfd_json(d: &Dcb, key: &str, loc: TextOf) -> Option<Json> {
     } else {
         own
     };
-    let vars = HashMap::from([
+    let mut vars = HashMap::from([
         (VAR_CANVAS.to_string(), Var::Str(canvas)),
         (VAR_VIEW_NAME.to_string(), Var::Str(name)),
         (VAR_BACKGROUND.to_string(), Var::Bool(true)),
         (VAR_POWER.to_string(), Var::Num(POWERED)),
     ]);
+    vars.extend(readout_vars(d, &readout, loc));
     let ctx = Ctx { d, loc, brand: brand.clone(), palette: pal, vars, deep_styles: false };
     let widgets = flatten(&ctx, content);
     let colours: Map<String, Json> = PALETTE_ORDER.iter().filter_map(|n| ctx.palette.get(n).map(|c| (n.to_string(), json!(c)))).collect();
@@ -130,6 +317,19 @@ mod tests {
         let tri = ([[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 0.0, -3.0]], [[0.0, 0.0], [0.5, 0.0], [0.0, 0.5]]);
         assert!((quad_aspect([tri].into_iter(), [0.5, 0.5]).unwrap() - 4.0 / 3.0).abs() < 1e-9);
         assert_eq!(quad_aspect([(tri.0, [[0.0, 0.0]; 3])].into_iter(), [1.0, 1.0]), None);
+    }
+
+    #[test]
+    fn a_readout_goes_into_a_key_and_back() {
+        let r = Readout { hull: Some(50), shields: vec![Some(6169), None], parts: vec![("COOL_X_S01".into(), Some(100)), ("RADR_Y".into(), None)] };
+        let k = format!("{}{}", key("DRAK", "Shields", 1.0), r.suffix());
+        assert_eq!(parse_key(&k), Some(("DRAK", "Shields", 100)));
+        assert_eq!(k, "mfd.DRAK.Shields.100~h50~s6169,x~pCOOL_X_S01:100,RADR_Y:x");
+        assert_eq!(Readout::parse(k.split_once(VALUES_MARK).unwrap().1), Some(r));
+        assert_eq!(Readout::default().suffix(), "");
+        for bad in ["", "q1", "h", "s1,b", "pa b:1", "pA"] {
+            assert_eq!(Readout::parse(bad), None, "{bad}");
+        }
     }
 
     #[test]

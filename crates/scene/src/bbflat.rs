@@ -43,6 +43,10 @@ const DEFAULT_TEXT_PX: f64 = 20.0;
 /// The material of a surface other widgets are rendered into.
 const RTT_MATERIAL: &str = "default_rtt.mtl";
 const METER_STROKE: f64 = 4.0;
+/// The most items of a list drawn: more than a screen shows.
+const MAX_LIST_ITEMS: usize = 16;
+const LIST_KIND: &str = "WidgetList";
+const SCROLL_BAR_KIND: &str = "ComponentScrollBar";
 /// The most component parameters a canvas widget hands down.
 const PARAM_SLOTS: usize = 16;
 const ANIMATION_MODIFIER: &str = "FieldModifierAnimation";
@@ -102,7 +106,7 @@ pub struct Ctx<'a> {
 /// under (the `urlPostfix` of the canvas widgets around it, lower-case, ending in `/`; empty at the root).
 #[derive(Clone, Copy)]
 struct Scope<'a> {
-    params: &'a [Option<Var>],
+    params: &'a [Vec<Var>],
     ns: &'a str,
 }
 
@@ -114,6 +118,11 @@ fn variable_name(node: &Value, ns: &str) -> String {
         None if flag(node.get("inheritsNamespace"), false) => format!("{ns}{name}"),
         None => name,
     }
+}
+
+/// A text already in both languages as one value of a [`Var::Lit`].
+pub(crate) fn both(en: &str, es: &str) -> String {
+    format!("{en}{LANGUAGE_SEPARATOR}{es}")
 }
 
 /// The namespace under the one `ns` of a canvas widget with this `urlPostfix`.
@@ -137,6 +146,17 @@ fn number_text(x: f64, places: usize, zeros: usize, trailing: bool) -> String {
         t.insert_str(usize::from(t.starts_with('-')), &"0".repeat(zeros - digits));
     }
     t
+}
+
+/// The value of a parameter slot a node of `kind` reads: the parameters are typed, so a flag and a number can share a slot; else
+/// the last given.
+fn parameter(slot: &[Var], kind: &str) -> Option<Var> {
+    let wanted = |v: &Var| match v {
+        Var::Bool(_) => kind.starts_with("Boolean"),
+        Var::Num(_) => kind.starts_with("Number") || kind.starts_with("Integer"),
+        Var::Str(_) | Var::Lit(_) => kind.starts_with("String") || kind.starts_with("Locali"),
+    };
+    slot.iter().rev().find(|v| wanted(v)).or_else(|| slot.last()).cloned()
 }
 
 /// What a style condition sees of a widget.
@@ -236,10 +256,13 @@ impl Ctx<'_> {
         Some(match kind {
             "BooleanVariable" => Var::Bool(variable().is_some_and(|v| v.truthy())),
             "IntegerVariable" | "NumberVariable" => Var::Num(variable().map_or(0.0, |v| v.num())),
-            "StringVariable" | "LocalizedVariable" => Var::Str(variable().map_or(String::new(), |v| v.text())),
+            "StringVariable" | "LocalizedVariable" => match variable() {
+                Some(ready @ Var::Lit(_)) => ready,
+                other => Var::Str(other.map_or(String::new(), |v| v.text())),
+            },
             _ if kind.ends_with("ComponentParameter") => {
                 let slot = text(node.get("parameter")).strip_prefix(PARAM_PREFIX).and_then(|n| n.parse::<usize>().ok());
-                match slot.and_then(|s| params.get(s).cloned().flatten()) {
+                match slot.and_then(|s| parameter(params.get(s)?, kind)) {
                     Some(v) => v,
                     None => match node.get("defaultValue")? {
                         Value::Bool(b) => Var::Bool(*b),
@@ -268,6 +291,11 @@ impl Ctx<'_> {
             "NumberFromBoolean" | "IntegerFromBoolean" => {
                 let (key, fallback) = if self.input(node, "input", sc, depth)?.truthy() { ("inputTrue", "isTrue") } else { ("inputFalse", "isFalse") };
                 self.input(node, key, sc, depth).unwrap_or_else(|| Var::Num(num(node.get(fallback))))
+            }
+            "LocalizedFromBoolean" | "StringFromBoolean" => {
+                let on = self.input(node, "input", sc, depth)?.truthy();
+                let (nested, own) = if on { ("inputTrue", "isTrue") } else { ("inputFalse", "isFalse") };
+                self.input(node, nested, sc, depth).unwrap_or_else(|| Var::Str(text(node.get(own)).to_string()))
             }
             "BooleanFromNumber" => {
                 let l = self.input(node, "input", sc, depth).map_or(0.0, |v| v.num());
@@ -308,6 +336,11 @@ impl Ctx<'_> {
             }
             "TagFromIntegerSwitch" | "LocalizationFromIntegerSwitch" | "StringFromIntegerSwitch" | "BooleanFromIntegerSwitch" => {
                 let at = self.input(node, "input", sc, depth).map_or(0.0, |v| v.num());
+                // a switch with exceptions gives the default, or its opposite at one of them
+                if let (Some(Value::List(exceptions)), "BooleanFromIntegerSwitch") = (node.get("exceptions"), kind) {
+                    let listed = exceptions.iter().any(|e| e.as_f64() == Some(at));
+                    return Some(Var::Bool(flag(node.get("defaultValue"), false) != listed));
+                }
                 // a case is a pair: the number and what it gives
                 let hit = list(node, "values").iter().map(|p| self.follow(p)).find(|p| num(p.get("first")) == at).and_then(|p| p.get("second").cloned());
                 let v = hit.or_else(|| node.get("defaultValue").cloned())?;
@@ -509,7 +542,7 @@ fn selector_kind(kind: &str) -> &'static str {
 struct Place<'a> {
     parent: i64,
     around: &'a [Sel],
-    params: &'a [Option<Var>],
+    params: &'a [Vec<Var>],
     ns: &'a str,
     /// The styles of the canvases around: they reach the widgets of the canvases nested in them, under those canvases' own.
     inherited: &'a [Value],
@@ -583,10 +616,12 @@ fn label_json(ctx: &Ctx, w: &Value, fields: &Fields) -> Json {
     json!({"key": key, "en": en, "es": es, "style": text(p.and_then(|p| p.get("style"))), "upper": text(p.and_then(|p| p.get("caseModifier"))) == "Upper"})
 }
 
-/// The widgets another widget copies (a list's or a clone's template): not drawn where they are.
+/// The widgets another widget copies (a list's or a clone's template): not drawn where they are.  A scroll bar's target is the
+/// list it scrolls, not a template.
 fn templates(scene: &[Value]) -> HashSet<(u32, u32)> {
     scene
         .iter()
+        .filter(|w| !struct_of(w).ends_with(SCROLL_BAR_KIND))
         .filter_map(|w| match w.get("target") {
             Some(Value::Weak(s, i) | Value::Strong(s, i)) => Some((*s, *i)),
             _ => None,
@@ -605,9 +640,14 @@ fn pointer(v: Option<&Value>) -> Option<(u32, u32)> {
 /// children, siblings by layer).
 fn expand(ctx: &Ctx, rec: usize, place: &Place, depth: usize, out: &mut Vec<Json>) {
     let canvas = ctx.record_value(rec, CANVAS_DEPTH);
-    let ids: Vec<(u32, u32)> = list(&ctx.record_value(rec, 0), "scene").iter().map(|v| pointer(Some(v)).unwrap_or((NULL_INDEX, 0))).collect();
-    let scene = list(&canvas, "scene");
-    let skip = templates(scene);
+    // the widgets a list copies are kept in the canvas's library, with their children in the scene
+    let top = ctx.record_value(rec, 0);
+    let pointers = |key| list(&top, key).iter().map(|v| pointer(Some(v)).unwrap_or((NULL_INDEX, 0)));
+    let ids: Vec<(u32, u32)> = pointers("scene").chain(pointers("library")).collect();
+    let scene = [list(&canvas, "scene"), list(&canvas, "library")].concat();
+    let scene = scene.as_slice();
+    let mut skip = templates(scene);
+    skip.extend(pointers("library"));
     let mut entries = place.inherited.to_vec();
     entries.extend(ctx.style_entries(&canvas));
     let pos: HashMap<(u32, u32), usize> = ids.iter().enumerate().map(|(n, &id)| (id, n)).collect();
@@ -838,6 +878,18 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], sc: Sco
     for &k in tree.kids.get(&Some(n)).map_or(&[][..], Vec::as_slice) {
         widget(ctx, tree, k, at, &inside, sc, depth, out);
     }
+    // a list draws the widget it copies once per element, each with the variables of its element
+    if kind == LIST_KIND && depth < MAX_DEPTH {
+        if let Some(&target) = pointer(w.get("target")).and_then(|p| tree.pos.get(&p)) {
+            let array = text(w.get("arrayVariable")).to_lowercase();
+            let array = array.strip_prefix('/').map_or_else(|| format!("{}{array}", sc.ns), str::to_string);
+            let count = ctx.vars.get(&array).map_or(0.0, Var::num).clamp(0.0, MAX_LIST_ITEMS as f64) as usize;
+            for i in 0..count {
+                let ns = format!("{array}/[{i:04}]/");
+                widget(ctx, tree, target, at, &inside, Scope { params: sc.params, ns: &ns }, depth + 1, out);
+            }
+        }
+    }
     // a clone draws the widget it copies, with that one's children
     if kind == "WidgetClone" && depth < MAX_DEPTH {
         if let Some(&target) = pointer(w.get("target")).and_then(|p| tree.pos.get(&p)) {
@@ -848,13 +900,15 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], sc: Sco
         let reference = fields.get(RECORD_REF_FIELD).or_else(|| w.get("canvas"));
         if let Some(child) = reference.and_then(|r| ctx.record(r)) {
             // the parameters the canvas widget hands down, by slot
-            let mut handed: Vec<Option<Var>> = vec![];
+            let mut handed: Vec<Vec<Var>> = vec![];
             let mut hand = |field: &str, value: Var| {
                 if let Some(slot) = field.strip_prefix(PARAM_PREFIX).and_then(|s| s.parse::<usize>().ok()).filter(|&s| s < PARAM_SLOTS) {
                     if handed.len() <= slot {
-                        handed.resize(slot + 1, None);
+                        handed.resize(slot + 1, vec![]);
                     }
-                    handed[slot] = Some(value);
+                    // a slot holds one value of each type: the later of the same type wins
+                    handed[slot].retain(|v| std::mem::discriminant(v) != std::mem::discriminant(&value));
+                    handed[slot].push(value);
                 }
             };
             // the values the widget itself gives, and over them what its bindings write
@@ -930,6 +984,15 @@ mod tests {
         assert_eq!(tag_id(&Value::Str("Tag.ab-cd".into())).as_deref(), Some("ab-cd"));
         assert_eq!(tag_id(&Value::Ref(NULL_INDEX, "x".into())), None);
         assert_eq!(tag_id(&Value::Str("null".into())), None);
+    }
+
+    #[test]
+    fn a_parameter_slot_is_read_by_type() {
+        let slot = [Var::Num(5.0), Var::Bool(true)];
+        assert_eq!(parameter(&slot, "NumberComponentParameter"), Some(Var::Num(5.0)));
+        assert_eq!(parameter(&slot, "BooleanComponentParameter"), Some(Var::Bool(true)));
+        assert_eq!(parameter(&slot, "StringComponentParameter"), Some(Var::Bool(true)));
+        assert_eq!(parameter(&[], "BooleanComponentParameter"), None);
     }
 
     #[test]
