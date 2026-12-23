@@ -141,6 +141,14 @@ fn name_tail(n: &str) -> String {
     last.split('.').next().unwrap_or("").to_string()
 }
 
+/// The gloss of a material's own surface (`maps.gloss`), which its normal map's gloss multiplies: CONFIRMED against the Illum and MeshDecal pixel shaders,
+/// whose smoothness is the map times `MatSpecColor.w`, the material's Shininess / 255.  Left out when the file says none.
+fn insert_gloss(maps: &mut Map<String, Value>, s: &Sub) {
+    if s.shininess > 0.0 {
+        maps.insert("gloss".into(), json!(rnd(s.shininess / SHININESS_MAX, 4)));
+    }
+}
+
 /// (crack mask path, crack ddna path) of a GlassPBR sub-material, found by file name (a slot whose path has `crack` in it and ends in
 /// `_mask` / `_ddna`); None without a mask.
 fn crack_maps(s: &Sub) -> Option<(String, Option<String>)> {
@@ -156,6 +164,9 @@ fn is_ddna(n: &str) -> bool {
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // shader rules
+
+/// The `Shininess` of a mirror in a .mtl file.
+const SHININESS_MAX: f64 = 255.0;
 
 pub const GLASS_ALPHA: f64 = 0.3; // guessed alpha of GlassPBR surfaces (see resolve)
 pub const ALWAYS_BLENDED: [&str; 2] = ["GlassPBR", "VFX_Transparent"];
@@ -1189,6 +1200,7 @@ impl<'a> MatRegistry<'a> {
         }
         let spec_ok = out.get("spec").and_then(Value::as_i64).unwrap_or(-1) >= 0;
         out.insert("specColor".into(), if spec_ok { g4(&s.specular) } else { json!([0.04, 0.04, 0.04]) });
+        insert_gloss(&mut out, s);
         let mut has_pom = false;
         if let Some(h) = s.texture("TexSlot4") {
             if gen_has(&s.gen_mask, "PARALLAX_OCCLUSION_MAPPING") {
@@ -1322,6 +1334,7 @@ impl<'a> MatRegistry<'a> {
             out.insert("spec".into(), json!(v));
         }
         out.insert("specColor".into(), g4(&s.specular));
+        insert_gloss(&mut out, s);
         let (b2, dt, pm) = if organic { (None, None, None) } else { (self.blend_layer(s), self.detail(s), self.illum_pom(s)) };
         let any = ["norm", "spec"].iter().any(|k| out.get(*k).and_then(Value::as_i64).unwrap_or(-1) >= 0) || b2.is_some() || dt.is_some() || pm.is_some();
         if let Some(b) = b2 {
@@ -1692,7 +1705,7 @@ impl<'a> MatRegistry<'a> {
         // EMPIRICAL guess: the layer's glossiness is its material Shininess / 255 (the layer files carry Shininess 160 and no
         // Glossiness attribute), multiplied by the entry's GlossMult (CONFIRMED)
         let gloss = match &f {
-            Some(f) if f.shininess != 0.0 => f.shininess / 255.0,
+            Some(f) if f.shininess != 0.0 => f.shininess / SHININESS_MAX,
             _ => 0.5,
         } * l.gloss_mult;
         // PaletteTint (0..3): which palette entry tints the layer (CONFIRMED).  Whether the diffuse and / or the specular is tinted
