@@ -436,6 +436,16 @@ struct RideRec {
     att: bool,
 }
 
+/// The turret joint an item follows: its parent's, or (turret entity, joint) of the helper it hangs on.
+fn joint_under(rd: &RideRec, rider_root: &HashMap<Key, Option<(usize, usize)>>, ents_by_uid: &HashMap<Key, usize>, tagged: &[Tagged]) -> Option<(usize, usize)> {
+    let parent = rd.parent.as_ref()?;
+    rider_root.get(parent).copied().flatten().or_else(|| {
+        let &e = ents_by_uid.get(parent)?;
+        let j = tagged[e].dg.as_ref()?.jof.get(&rd.helper.clone().unwrap_or_default().to_lowercase()).copied()?;
+        Some((e, j))
+    })
+}
+
 /// Where the instance index of a split record is recorded (the target record and the instance index).
 #[derive(Debug, Clone, Copy)]
 enum LinkTo {
@@ -1255,8 +1265,16 @@ impl<'a> Zone<'a> {
                 (Some(t), Some(c)) if matches!(t.d.kind, "seat" | "turret" | "aim") => c.seat_groups(&src, &r.name, &t.d), // a seat whose model has a chair part that moves, or a turret's rotating joints
                 _ => None,
             };
+            // a dashboard is no interaction of its own: its class says nothing, its model has the animation
+            let dash = match cat {
+                // (one on a turret joint stays whole: it has to turn with the joint)
+                Some(c) if tag.is_none() && r.name.to_lowercase().ends_with(".cga") && !r.ride.as_ref().is_some_and(|rd| joint_under(rd, &rider_root, &ents_by_uid, &tagged).is_some()) => c.dash_groups(&src, &r.name),
+                _ => None,
+            };
+            let tag = tag.or_else(|| dash.as_ref().map(|_| inter::dash_tag(&r.name)));
+            let dg = dg.or(dash);
             if let Some(dg) = dg {
-                // a door (or seat) with an animation: its moving parts become instances of their own (same matrix), the rest stays
+                // a door (or seat, or dashboard) with an animation: its moving parts become instances of their own (same matrix), the rest stays
                 let t = tag.unwrap();
                 let ei = tagged.len();
                 if let Some(rd) = &r.ride {
@@ -1289,15 +1307,9 @@ impl<'a> Zone<'a> {
             }
             let mut link = clink;
             if let Some(rd) = &r.ride {
-                if let Some(parent) = &rd.parent {
+                if rd.parent.is_some() {
                     // an item on a turret joint (a gun on the pitch joint) follows that joint
-                    let mut root = rider_root.get(parent).copied().flatten();
-                    if root.is_none() {
-                        root = ents_by_uid.get(parent).and_then(|&e| {
-                            let j = tagged[e].dg.as_ref().and_then(|dg| dg.jof.get(&rd.helper.clone().unwrap_or_default().to_lowercase()).copied());
-                            j.map(|j| (e, j))
-                        });
-                    }
+                    let root = joint_under(rd, &rider_root, &ents_by_uid, &tagged);
                     rider_root.insert(rd.uid.clone(), root);
                     if let Some((e, j)) = root {
                         link = Some(Link { to: LinkTo::Riders(e), gi: Some(j) });
@@ -1653,7 +1665,8 @@ impl<'a> Zone<'a> {
     }
 
     /// JSON `{items, models, ladders, turrets, opsets, approx}` for `k=inter`: doors ({leaves: [{i: instance, g: group}], m: model, t:
-    /// open seconds, tc: close seconds, open}), `models[m]` = {joints, groups}, seats and turret seats ({eye, yaw, exit, lim}), panels,
+    /// open seconds, tc: close seconds, open}), `models[m]` = {joints, groups}, dashboards with a take-the-controls animation ({k: "dash", p,
+    /// t, tc, m, leaves}; open = deployed), seats and turret seats ({eye, yaw, exit, lim}), panels,
     /// ladders; all in compile (world) coordinates.  `approx` is a note when some door uses the approximate slide, else ''.
     pub fn interactions(&self) -> &[u8] {
         &self.inter

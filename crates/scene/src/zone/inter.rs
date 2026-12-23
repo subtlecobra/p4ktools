@@ -159,6 +159,13 @@ pub(super) struct Ctx<'c, 'a> {
     pub panel_geos: &'c mut HashMap<String, bool>,
 }
 
+/// The tag of a dashboard whose model moves (`Catalog::dash_groups`): a `dash` item of the feed, named after the model.
+pub(super) fn dash_tag(geo: &str) -> Tag {
+    let file = geo.rsplit('/').next().unwrap_or(geo);
+    let cls = file.rsplit_once('.').map_or(file, |(stem, _)| stem).to_string();
+    Tag { cls, name: None, d: Arc::new(Desc { kind: "dash", ..Default::default() }), scope: None, guid: None, links: vec![], uid: None, parent: None }
+}
+
 /// The `models[]` entry (joints and groups, shared by every instance of a door / seat / turret model) of a split model.
 fn model_of_dg(dg: &Dg) -> Value {
     dg.model_json()
@@ -324,6 +331,17 @@ pub(super) fn compile_interactables(ctx: &mut Ctx, tagged: &[Tagged], ladders_in
                 t["leaves"] = Value::Array(ent.leaves.iter().map(Leaf::json).collect());
                 turrets.push(t);
             }
+            continue;
+        }
+        if d.kind == "dash" {
+            let Some(dg) = ent.dg.as_ref() else { continue };
+            let mi = *model_of.entry(format!("dash|{}", ent.geo)).or_insert_with(|| {
+                models.push(model_of_dg(dg));
+                models.len() - 1
+            });
+            *counts.entry("dash").or_insert(0) += 1;
+            items.push(json!({"id": items.len(), "k": "dash", "cls": tag.cls, "label": nice, "p": rv(&ivo::xform(m, dg.centre), 3), "t": r(dg.seconds, 3),
+                "tc": r(dg.seconds_close, 3), "m": mi, "leaves": ent.leaves.iter().map(Leaf::json).collect::<Vec<_>>()}));
             continue;
         }
         if d.kind == "panel" {
@@ -617,4 +635,16 @@ pub(super) fn compile_elevators(items: &[Value], tagged: &[Tagged], cars: &[Car]
         if approx > 0 { format!("; {} of them have their manager outside this zone and were found by matching tags and destination names", approx) } else { String::new() }
     );
     (Some(doc), vec![note])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dash_tag;
+
+    #[test]
+    fn a_dashboard_is_named_after_its_model() {
+        let tag = dash_tag("Objects/Ships/invented/invented_dashboard_pilot.cga");
+        assert_eq!((tag.cls.as_str(), tag.d.kind), ("invented_dashboard_pilot", "dash"));
+        assert!(tag.guid.is_none() && tag.links.is_empty());
+    }
 }

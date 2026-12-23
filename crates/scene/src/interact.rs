@@ -29,6 +29,9 @@ pub type V3 = [f64; 3];
 pub const IDENT: Mat = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 
 pub const SEAT_EYE: f64 = 0.62;
+/// The animation names a dashboard's .chrparams gives the taking and the leaving of the controls.
+const DASH_DEPLOY: &str = "dashboard_deploy";
+const DASH_RETRACT: &str = "dashboard_retract";
 pub const EXIT_BACK: f64 = 0.9;
 pub const APPROX_NOTE: &str = "some doors move approximately: their animation has no decodable key track, so each animated part slides along the long side of its bounding box by its own width";
 pub const REACH_STEPS: usize = 24;
@@ -60,7 +63,7 @@ struct Regexes {
 /// What an entity class is, as `Catalog::describe` answers (a `kind` and kind-specific fields).
 #[derive(Debug, Clone, Default)]
 pub struct Desc {
-    /// door | seat | turret | aim | ladder | panel
+    /// door | seat | turret | aim | ladder | panel | dash (a cockpit dashboard that moves, found by its model, not its class)
     pub kind: &'static str,
     pub radius: f64,
     // door
@@ -1371,6 +1374,25 @@ impl<'a> Catalog<'a> {
             _ => None,
         };
         self.c.lock().unwrap().groups.insert(geo_name.to_string(), res.clone());
+        res
+    }
+
+    /// How to split a cockpit dashboard into the parts that move when a pilot takes the controls (`dashboard_deploy` of its
+    /// .chrparams: flight sticks and throttle come to the hands, monitors to the eyes), the rest pose being the stowed one; None
+    /// for any other model.  "Open" is deployed.
+    pub fn dash_groups(&self, src: &GeoSource, geo_name: &str) -> Option<Arc<Dg>> {
+        let key = format!("{DASH_DEPLOY}|{geo_name}");
+        if let Some(v) = self.c.lock().unwrap().groups.get(&key) {
+            return v.clone();
+        }
+        let named = |anim: &str| self.clip_named(src, geo_name, anim, "");
+        let res = self
+            .cgf(src, geo_name)
+            .zip(named(DASH_DEPLOY))
+            .filter(|(cg, o)| !cg.nodes.is_empty() && !o.bones.is_empty())
+            .and_then(|(cg, o)| split_door(&cg.nodes, Some(&o), named(DASH_RETRACT).as_deref(), false, None))
+            .map(Arc::new);
+        self.c.lock().unwrap().groups.insert(key, res.clone());
         res
     }
 
