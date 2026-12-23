@@ -1,4 +1,5 @@
-//! The landing gear of a ship, baked into its two end poses (retracted, extended) so the page can draw one of them per ship.
+//! The landing gear of a ship as a rig: the meshes at their bind pose and, for samples of the extend animation from retracted to extended, one
+//! matrix per bone, so the page draws either end pose or any moment between them.
 //!
 //! * CONFIRMED on the archive (Cutlass): the gear are `.cdf` models (a `.chr` skeleton and one `CA_SKIN` part each) hung on the hull's
 //!   `hardpoint_Landing_Gear_*` helpers (`Ships::gear_pieces`); the `.chrparams` next to the `.chr` names the clip `landing_gear_extend` (a `.caf` in a `.dba`).  The
@@ -15,16 +16,18 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use base64::Engine;
 use p4k::P4k;
 use p4k_formats::skeleton::{self, Bone, Q, V};
 use p4k_formats::socpak::compose;
 use p4k_formats::{cdf, dba, ivo};
 
-use crate::heldskin::local_pose;
+use crate::heldskin::{local_pose, top4};
 use crate::builder::GeoSource;
 use crate::interact::{inv34, Catalog, local_matrix, mat_to_quat};
 use crate::itemmaterials::ItemMaterials;
-use crate::weaponmodel::{cgf_model_nodes, move_part, skin_own_material, skin_parts, strip_mtl, Mat, MPart, Scene, ScenePart, Slot};
+use serde_json::{json, Value};
+use crate::weaponmodel::{cgf_model_nodes, model_json, move_part, skin_own_material, skin_parts, strip_mtl, Mat, MPart, Scene, ScenePart, Slot};
 
 /// The animation the engine plays to put the gear down (ADB `Landing_Gear` Deploy; Retract is the same clip backwards).  CONFIRMED on the
 /// archive: the `.chrparams` names it `landing_gear_extend` (Cutlass), `landing_gear_deploy` (Hornet, Zeus, Idris, Talon) or
@@ -35,20 +38,35 @@ const CGA_EXT: &str = ".cga";
 /// Slot source of the gear parts: their material is the one the files name (no per-attachment look).
 const SLOT_SOURCE: &str = "body";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GearPose {
-    Retracted,
-    Extended,
+/// Samples of the movement after the first: sample 0 is the retracted pose (the clip's first frame), sample `GEAR_STEPS` the extended one
+/// (its last).  The page interpolates between two samples, which over a thirtieth of the movement turns a bone by very little.
+pub const GEAR_STEPS: usize = 30;
+/// Most bones of one ship's gear: a vertex names its bones in a byte.
+const MAX_BONES: usize = 256;
+const FULL_WEIGHT: [u8; 4] = [255, 0, 0, 0];
+const IDENTITY: Mat = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+/// Every vertex goes to the origin: what has no retracted pose is not seen before it is out.
+const HIDDEN: Mat = [0.0; 12];
+
+/// The bones of one scene part, four per vertex: indices and weights (the weights of a vertex add to 255).
+#[derive(Debug, Clone, Default)]
+pub struct PartSkin {
+    pub bi: Vec<u8>,
+    pub bw: Vec<u8>,
 }
 
-impl GearPose {
-    pub fn parse(text: &str) -> Option<GearPose> {
-        match text {
-            "up" => Some(GearPose::Retracted),
-            "down" => Some(GearPose::Extended),
-            _ => None,
-        }
-    }
+/// The gear of one ship, ready to move.
+#[derive(Debug, Clone, Default)]
+pub struct GearRig {
+    /// The meshes at their bind pose, in the hull's space.
+    pub scene: Scene,
+    /// Parallel to `scene.parts`.
+    pub skins: Vec<PartSkin>,
+    pub bones: usize,
+    /// `GEAR_STEPS + 1` samples, retracted first: one matrix per bone, in the hull's space.
+    pub samples: Vec<Vec<Mat>>,
+    /// How long the longest extend clip of the ship's gear takes (0 when no piece has a clip).
+    pub seconds: f64,
 }
 
 fn read(p4k: &P4k, path: &str, ext: &str) -> Result<Vec<u8>, String> {
@@ -95,14 +113,6 @@ fn extend_names(info: &dba::ChrParams) -> Vec<&str> {
     info.anims.iter().map(|(k, _)| k.as_str()).filter(|k| !k.contains(COMPRESS_WORD) && EXTEND_WORDS.iter().any(|w| k.contains(w))).collect()
 }
 
-/// The frame of `clip` that is the pose `pose` (the first = retracted, the last = extended).
-fn frame_of(clip: &dba::Clip, pose: GearPose) -> f64 {
-    match pose {
-        GearPose::Retracted => 0.0,
-        GearPose::Extended => clip.frames as f64,
-    }
-}
-
 fn pairs(v: &[[f32; 7]]) -> Vec<(Q, V)> {
     v.iter().map(|x| ([x[0] as f64, x[1] as f64, x[2] as f64, x[3] as f64], [x[4] as f64, x[5] as f64, x[6] as f64])).collect()
 }
@@ -125,25 +135,80 @@ fn bone_map(full: &[Bone], part: &[Bone]) -> Vec<usize> {
         .collect()
 }
 
-fn rotate(m: &(Q, V), v: V) -> V {
-    skeleton::qrot(m.0, v)
+/// `move_part`, and the normals turned too when the part has no tangents (`move_part` turns them with the tangent frame only).
+fn move_part_with_normals(part: &MPart, m: &Mat) -> MPart {
+    let mut out = move_part(part, m);
+    if part.tan.is_empty() && !part.nrm.is_empty() {
+        out.nrm = part
+            .nrm
+            .iter()
+            .map(|n| {
+                let v = [m[0] * n[0] + m[1] * n[1] + m[2] * n[2], m[4] * n[0] + m[5] * n[1] + m[6] * n[2], m[8] * n[0] + m[9] * n[1] + m[10] * n[2]];
+                let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                if len > 0.0 { [v[0] / len, v[1] / len, v[2] / len] } else { *n }
+            })
+            .collect();
+    }
+    out
 }
 
-fn apply(m: &(Q, V), v: V) -> V {
-    let r = rotate(m, v);
-    [r[0] + m.1[0], r[1] + m.1[1], r[2] + m.1[2]]
+/// One gear model file, read and not yet sampled.
+struct Piece {
+    /// The parts at the bind pose, in the model's space, with their skins in the piece's own bone numbers.
+    parts: Vec<(MPart, PartSkin)>,
+    motion: Motion,
 }
 
-/// One skinned part of a `.cdf` in `pose`, in the model space of the `.chr`: each vertex is the weighted sum of its bones' skinning transforms.
-fn pose_parts(p4k: &P4k, items: &ItemMaterials, cdf_path: &str, pose: GearPose) -> Result<Vec<MPart>, String> {
+/// What moves the bones of a piece.
+enum Motion {
+    /// A `.cdf`: a skeleton; `used` are the bones of the `.chr` the vertices name, in the piece's bone order.
+    Bones { bones: Vec<Bone>, used: Vec<usize>, clip: Arc<dba::Clip> },
+    /// A `.cga`: one bone per node.
+    Nodes { nodes: Vec<ivo::Node>, clip: Arc<dba::Clip> },
+    /// One bone that stands still: seen only once extended.
+    Still,
+}
+
+impl Motion {
+    fn seconds(&self) -> f64 {
+        match self {
+            Motion::Bones { clip, .. } | Motion::Nodes { clip, .. } => clip.seconds,
+            Motion::Still => 0.0,
+        }
+    }
+
+    /// The skinning matrix of every bone of the piece, in the model's space, at the share `at` (0 retracted .. 1 extended) of its clip.
+    fn matrices(&self, at: f64) -> Vec<Mat> {
+        match self {
+            Motion::Bones { bones, used, clip } => {
+                let local = pairs(&local_pose(bones, clip, at * clip.frames as f64));
+                let world = skeleton::world_poses(bones, &local);
+                let bind: Vec<(Q, V)> = bones.iter().map(|b| (b.aq, b.ap)).collect();
+                let skin = skeleton::skin_matrices(&world, &bind);
+                used.iter().map(|&i| local_matrix(skin[i].0, skin[i].1)).collect()
+            }
+            Motion::Nodes { nodes, clip } => {
+                let rest = node_worlds(nodes, None, 0.0);
+                let posed = node_worlds(nodes, Some(clip), at * clip.frames as f64);
+                posed.iter().zip(rest.iter()).map(|(p, r)| compose(p, &inv34(r))).collect()
+            }
+            Motion::Still => vec![if at < 1.0 { HIDDEN } else { IDENTITY }],
+        }
+    }
+}
+
+/// A skin that hangs every one of `n` vertices on `bone`.
+fn rigid(bone: u8, n: usize) -> PartSkin {
+    PartSkin { bi: [bone, 0, 0, 0].repeat(n), bw: FULL_WEIGHT.repeat(n) }
+}
+
+/// The skinned parts of a `.cdf` at the bind pose of its `.chr`.
+fn skinned_piece(p4k: &P4k, items: &ItemMaterials, cdf_path: &str) -> Result<Piece, String> {
     let c = cdf::parse_cdf(&read(p4k, cdf_path, ".cdf")?).map_err(|e| e.to_string())?;
     let bones = skeleton::parse_bones(&read(p4k, &c.model, ".chr")?).map_err(|e| e.to_string())?;
     let clip = extend_clip(p4k, items, &c.model)?;
-    let local = pairs(&local_pose(&bones, &clip, frame_of(&clip, pose)));
-    let world = skeleton::world_poses(&bones, &local);
-    let bind: Vec<(Q, V)> = bones.iter().map(|b| (b.aq, b.ap)).collect();
-    let skin_mats = skeleton::skin_matrices(&world, &bind);
-    let mut out = vec![];
+    let mut used: Vec<usize> = vec![];
+    let mut parts = vec![];
     for a in c.attachments.iter().filter(|a| a.atype == "CA_SKIN" && !a.binding.is_empty()) {
         let skin_bytes = read(p4k, &a.binding, ".skin")?;
         let part_bones = skeleton::parse_bones(&skin_bytes).map_err(|e| e.to_string())?;
@@ -158,37 +223,34 @@ fn pose_parts(p4k: &P4k, items: &ItemMaterials, cdf_path: &str, pose: GearPose) 
         if mtl.is_empty() {
             mtl = skin_own_material(p4k, items, &a.binding);
         }
-        for mut p in skin_parts(p4k, &a.binding, &mtl) {
-            for (k, &s) in p.src.iter().enumerate() {
-                let (Some(bi), Some(bw)) = (idx.get(s as usize), wts.get(s as usize)) else { continue };
-                let total: f64 = bw.iter().map(|w| *w as f64).sum();
-                if total <= 0.0 {
-                    continue;
-                }
-                let (v, n) = (p.verts[k], p.nrm.get(k).copied());
-                let (mut pv, mut pn) = ([0.0; 3], [0.0; 3]);
-                for (i, w) in bi.iter().zip(bw.iter()).filter(|(_, w)| **w != 0) {
-                    let m = &skin_mats[map.get(*i as usize).copied().unwrap_or(0)];
-                    let f = *w as f64 / total;
-                    let moved = apply(m, v);
-                    let turned = n.map(|n| rotate(m, n));
-                    for d in 0..3 {
-                        pv[d] += f * moved[d];
-                        pn[d] += f * turned.map_or(0.0, |t| t[d]);
+        for p in skin_parts(p4k, &a.binding, &mtl) {
+            let mut skin = PartSkin::default();
+            for &s in &p.src {
+                // a vertex without weights follows the root bone of the skeleton
+                let (full, weights) = match (idx.get(s as usize), wts.get(s as usize)) {
+                    (Some(i), Some(w)) => {
+                        let (local, weights) = top4(i, w, &map);
+                        (local.map(usize::from), weights)
                     }
-                }
-                p.verts[k] = pv;
-                if n.is_some() {
-                    let len = (pn[0] * pn[0] + pn[1] * pn[1] + pn[2] * pn[2]).sqrt();
-                    p.nrm[k] = if len > 0.0 { [pn[0] / len, pn[1] / len, pn[2] / len] } else { n.unwrap_or(pn) };
+                    _ => ([0; 4], FULL_WEIGHT),
+                };
+                for (bone, weight) in full.into_iter().zip(weights) {
+                    let at = match used.iter().position(|u| *u == bone) {
+                        Some(at) => at,
+                        None if weight == 0 => 0,
+                        None => {
+                            used.push(bone);
+                            used.len() - 1
+                        }
+                    };
+                    skin.bi.push(u8::try_from(at).map_err(|_| "too many bones")?);
+                    skin.bw.push(weight);
                 }
             }
-            // the stored tangent frame no longer matches the moved surface: the renderer derives its own
-            p.tan.clear();
-            out.push(p);
+            parts.push((p, skin));
         }
     }
-    Ok(out)
+    Ok(Piece { parts, motion: Motion::Bones { bones, used, clip } })
 }
 
 /// The world matrix of every node of a `.cga` with the clip's tracks applied at `frame`: a node with a track takes the track's rotation and
@@ -229,8 +291,8 @@ fn node_worlds(nodes: &[ivo::Node], clip: Option<&dba::Clip>, frame: f64) -> Vec
     (0..nodes.len()).map(|i| world_of(i, nodes, &parent, &local, &mut worlds, 0)).collect()
 }
 
-/// The parts of a `.cga` gear in `pose`, in the model space of the file: each part moves by the pose of its node relative to its rest pose.
-fn pose_cga(p4k: &P4k, items: &ItemMaterials, cga_path: &str, pose: GearPose) -> Result<Vec<MPart>, String> {
+/// The parts of a `.cga` gear as stored, each hung on the bone of its node.
+fn node_piece(p4k: &P4k, items: &ItemMaterials, cga_path: &str) -> Result<Piece, String> {
     let model = cgf_model_nodes(p4k, items, cga_path, None)?;
     if model.model.parts.is_empty() {
         return Err(format!("no part in {}", cga_path));
@@ -238,80 +300,115 @@ fn pose_cga(p4k: &P4k, items: &ItemMaterials, cga_path: &str, pose: GearPose) ->
     let clip = match extend_clip(p4k, items, cga_path) {
         Ok(c) => c,
         // INFERRED: a gear whose clip is in no file of the archive and whose model has no node to move (the Nomad's four legs name arm
-        // clips that were never shipped) is modelled as it stands on the ground, so it is drawn as stored when extended, and not at all retracted
-        Err(_) if model.nodes.is_empty() && pose == GearPose::Extended => return Ok(model.model.parts),
+        // clips that were never shipped) is modelled as it stands on the ground, so it is drawn as stored when extended, and not at all before
+        Err(_) if model.nodes.is_empty() => {
+            let parts = model.model.parts.into_iter().map(|p| (p.clone(), rigid(0, p.verts.len()))).collect();
+            return Ok(Piece { parts, motion: Motion::Still });
+        }
         Err(e) => return Err(e),
     };
-    let rest = node_worlds(&model.nodes, None, 0.0);
-    let posed = node_worlds(&model.nodes, Some(&clip), frame_of(&clip, pose));
-    let mut out = vec![];
+    // one bone past the nodes stands still, for a part of no node
+    let still = model.nodes.len();
+    let mut parts = vec![];
     for (part, ni) in model.model.parts.iter().zip(model.part_nodes.iter()) {
-        let Some(i) = usize::try_from(*ni).ok().filter(|i| *i < rest.len()) else {
-            out.push(part.clone());
-            continue;
-        };
-        out.push(move_part_with_normals(part, &compose(&posed[i], &inv34(&rest[i]))));
+        let bone = usize::try_from(*ni).ok().filter(|i| *i < still).unwrap_or(still);
+        let bone = u8::try_from(bone).map_err(|_| "too many nodes")?;
+        parts.push((part.clone(), rigid(bone, part.verts.len())));
     }
-    Ok(out)
+    Ok(Piece { parts, motion: Motion::Nodes { nodes: model.nodes, clip } })
 }
 
-/// `move_part`, and the normals turned too when the part has no tangents (`move_part` turns them with the tangent frame only).
-fn move_part_with_normals(part: &MPart, m: &Mat) -> MPart {
-    let mut out = move_part(part, m);
-    if part.tan.is_empty() && !part.nrm.is_empty() {
-        out.nrm = part
-            .nrm
-            .iter()
-            .map(|n| {
-                let v = [m[0] * n[0] + m[1] * n[1] + m[2] * n[2], m[4] * n[0] + m[5] * n[1] + m[6] * n[2], m[8] * n[0] + m[9] * n[1] + m[10] * n[2]];
-                let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-                if len > 0.0 { [v[0] / len, v[1] / len, v[2] / len] } else { *n }
-            })
-            .collect();
-    }
-    out
-}
-
-/// The parts of one gear model file in `pose`: a `.cga` is posed by its nodes, a `.cdf` by its skeleton.
-fn gear_parts(p4k: &P4k, items: &ItemMaterials, path: &str, pose: GearPose) -> Result<Vec<MPart>, String> {
+fn piece_of(p4k: &P4k, items: &ItemMaterials, path: &str) -> Result<Piece, String> {
     if path.to_lowercase().ends_with(CGA_EXT) {
-        pose_cga(p4k, items, path, pose)
+        node_piece(p4k, items, path)
     } else {
-        pose_parts(p4k, items, path, pose)
+        skinned_piece(p4k, items, path)
     }
 }
 
-/// The gear of one ship in `pose`: each piece is `(cdf path, item matrix on the hull)`.  Parts are in the hull's space.
-pub fn gear_scene(p4k: &P4k, items: &ItemMaterials, pieces: &[(String, Mat)], pose: GearPose) -> Result<Scene, String> {
-    let mut sc = Scene::default();
+/// The gear of one ship: each piece is `(model path, item matrix on the hull)`.  Parts and bone matrices are in the hull's space.
+pub fn gear_rig(p4k: &P4k, items: &ItemMaterials, pieces: &[(String, Mat)]) -> Result<GearRig, String> {
     let mut failed = vec![];
+    let mut built: Vec<(Piece, Mat)> = vec![];
     for (path, m) in pieces {
         // a gear that cannot be built (a missing file, no clip) is left out: the others of the ship are still drawn
-        let parts = match gear_parts(p4k, items, path, pose) {
-            Ok(p) => p,
-            Err(e) => {
-                failed.push(e);
-                continue;
-            }
-        };
-        for p in parts {
-            let p = move_part(&p, m);
-            let key = p.key.clone().unwrap_or_default();
-            let slot = Slot { src: SLOT_SOURCE.into(), cls: None, mtl: Some(key.0).filter(|m| !m.is_empty()), sub: key.1 };
-            let at = match sc.slots.iter().position(|s| *s == slot) {
-                Some(i) => i,
-                None => {
-                    sc.slots.push(slot);
-                    sc.slots.len() - 1
-                }
-            };
-            sc.parts.push(ScenePart { name: p.name, verts: p.verts, tris: p.tris, uv: p.uv, slot: at, nrm: p.nrm, tan: p.tan, vc: p.vc });
+        match piece_of(p4k, items, path) {
+            Ok(p) => built.push((p, *m)),
+            Err(e) => failed.push(e),
         }
     }
-    match failed.first() {
-        Some(e) if sc.parts.is_empty() => Err(e.clone()),
-        _ => Ok(sc),
+    let mut rig = GearRig { samples: vec![vec![]; GEAR_STEPS + 1], seconds: built.iter().map(|(p, _)| p.motion.seconds()).fold(0.0, f64::max), ..GearRig::default() };
+    for (piece, m) in built {
+        // a shorter clip has ended before the longest one: every piece starts to move at once and keeps its own speed
+        let own = piece.motion.seconds();
+        let back = inv34(&m);
+        let mut samples: Vec<Vec<Mat>> = (0..=GEAR_STEPS)
+            .map(|k| {
+                let share = k as f64 / GEAR_STEPS as f64;
+                let at = if own > 0.0 { (share * rig.seconds / own).min(1.0) } else { share };
+                piece.motion.matrices(at).iter().map(|b| compose(&m, &compose(b, &back))).collect()
+            })
+            .collect();
+        if let Motion::Nodes { .. } = piece.motion {
+            samples.iter_mut().for_each(|s| s.push(IDENTITY));
+        }
+        let count = samples.first().map_or(0, Vec::len);
+        if rig.bones + count > MAX_BONES {
+            failed.push("too many bones".to_string());
+            continue;
+        }
+        for (all, own_sample) in rig.samples.iter_mut().zip(samples) {
+            all.extend(own_sample);
+        }
+        for (p, mut skin) in piece.parts {
+            skin.bi.iter_mut().for_each(|b| *b = (usize::from(*b) + rig.bones) as u8);
+            let p = move_part_with_normals(&p, &m);
+            let key = p.key.clone().unwrap_or_default();
+            let slot = Slot { src: SLOT_SOURCE.into(), cls: None, mtl: Some(key.0).filter(|m| !m.is_empty()), sub: key.1 };
+            let at = match rig.scene.slots.iter().position(|s| *s == slot) {
+                Some(i) => i,
+                None => {
+                    rig.scene.slots.push(slot);
+                    rig.scene.slots.len() - 1
+                }
+            };
+            rig.scene.parts.push(ScenePart { name: p.name, verts: p.verts, tris: p.tris, uv: p.uv, slot: at, nrm: p.nrm, tan: p.tan, vc: p.vc });
+            rig.skins.push(skin);
+        }
+        rig.bones += count;
     }
+    match failed.first() {
+        Some(e) if rig.scene.parts.is_empty() => Err(e.clone()),
+        _ => Ok(rig),
+    }
+}
+
+/// Column-major 4x4 floats, as the page's bone textures take them.
+fn bone_bytes<'a>(matrices: impl Iterator<Item = &'a Mat>) -> Vec<u8> {
+    matrices
+        .flat_map(|m| [m[0], m[4], m[8], 0.0, m[1], m[5], m[9], 0.0, m[2], m[6], m[10], 0.0, m[3], m[7], m[11], 1.0])
+        .flat_map(|v| (v as f32).to_le_bytes())
+        .collect()
+}
+
+/// A rig as JSON: the model (`weaponmodel::model_json`) with the skin of every part (`bi`, `bw`) and the movement, `anim` = {seconds, bones,
+/// samples, frames: base64 of the samples' column-major 4x4 matrices, sample after sample}.
+pub fn rig_json(rig: &GearRig) -> Value {
+    let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+    let mut out = model_json(&rig.scene);
+    if let Some(parts) = out["parts"].as_array_mut() {
+        for (part, skin) in parts.iter_mut().zip(&rig.skins) {
+            part["bi"] = json!(b64(&skin.bi));
+            part["bw"] = json!(b64(&skin.bw));
+        }
+    }
+    out["anim"] = json!({
+        "seconds": rig.seconds,
+        "bones": rig.bones,
+        "samples": rig.samples.len(),
+        "frames": b64(&bone_bytes(rig.samples.iter().flatten())),
+    });
+    out
 }
 
 #[cfg(test)]
@@ -325,11 +422,42 @@ mod tests {
         assert_eq!(extend_names(&info), vec!["x_landinggear_extend", "landing_gear_deploy"]);
     }
 
+    /// The lowest point of what is seen of a rig at a sample.
+    fn low(rig: &GearRig, sample: usize) -> f64 {
+        let mats = &rig.samples[sample];
+        let mut lowest = f64::MAX;
+        for (part, skin) in rig.scene.parts.iter().zip(&rig.skins) {
+            for (k, v) in part.verts.iter().enumerate() {
+                let mut z = 0.0;
+                let mut seen = false;
+                for c in 4 * k..4 * k + 4 {
+                    let m = &mats[usize::from(skin.bi[c])];
+                    let w = f64::from(skin.bw[c]) / 255.0;
+                    seen |= w > 0.0 && *m != HIDDEN;
+                    z += w * (m[8] * v[0] + m[9] * v[1] + m[10] * v[2] + m[11]);
+                }
+                if seen {
+                    lowest = lowest.min(z);
+                }
+            }
+        }
+        lowest
+    }
+
+    const UP: usize = 0;
+    const DOWN: usize = GEAR_STEPS;
+
     #[test]
-    fn poses_are_parsed() {
-        assert_eq!(GearPose::parse("up"), Some(GearPose::Retracted));
-        assert_eq!(GearPose::parse("down"), Some(GearPose::Extended));
-        assert_eq!(GearPose::parse("half"), None);
+    fn a_rig_names_its_bones_per_vertex_and_its_samples() {
+        let rig = GearRig { skins: vec![rigid(3, 2)], bones: 1, samples: vec![vec![IDENTITY]; 2], seconds: 2.5, ..GearRig::default() };
+        assert_eq!(rig.skins[0].bi, [3, 0, 0, 0, 3, 0, 0, 0]);
+        assert_eq!(rig.skins[0].bw, [255, 0, 0, 0, 255, 0, 0, 0]);
+        // a matrix with a move goes out column by column, the move in the last one
+        let moved = [1.0, 0.0, 0.0, 7.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let bytes = bone_bytes([moved].iter());
+        assert_eq!((bytes.len(), f32::from_le_bytes(bytes[48..52].try_into().unwrap())), (64, 7.0));
+        let out = rig_json(&rig);
+        assert_eq!((out["anim"]["samples"].as_u64(), out["anim"]["bones"].as_u64()), (Some(2), Some(1)));
     }
 
     #[test]
@@ -347,12 +475,11 @@ mod tests {
         let Ok(p4k) = P4k::open(std::path::Path::new(&path)) else { return };
         let Ok(items) = ItemMaterials::load(&p4k) else { return };
         let cdf = "Data/Objects/Spaceships/Ships/DRAK/Cutlass/LandingGear/DRAK_Cutlass_Landing_Gear_Front.cdf";
-        let low = |pose| {
-            let parts = pose_parts(&p4k, &items, cdf, pose).expect("parts");
-            assert!(!parts.is_empty());
-            parts.iter().flat_map(|p| p.verts.iter().map(|v| v[2])).fold(f64::MAX, f64::min)
-        };
-        assert!(low(GearPose::Extended) < low(GearPose::Retracted) - 0.5);
+        let rig = gear_rig(&p4k, &items, &[(cdf.to_string(), IDENTITY)]).expect("rig");
+        assert!(!rig.scene.parts.is_empty());
+        assert!(low(&rig, DOWN) < low(&rig, UP) - 0.5);
+        // half way out it is between the two ends, and it takes a while
+        assert!(low(&rig, GEAR_STEPS / 2) > low(&rig, DOWN) && rig.seconds > 0.5);
     }
 
     /// Real archive: ships of other makers get their gear from the landing-system record (a Hornet's clip is `landing_gear_deploy`, a
@@ -366,9 +493,9 @@ mod tests {
         for cls in ["ANVL_Hornet_F7A_Mk2", "MISC_Prospector", "AEGS_Gladius"] {
             let pieces = ships.gear_pieces(cls);
             assert_eq!(pieces.len(), 3, "{}", cls);
-            let up = gear_scene(&p4k, &items, &pieces, GearPose::Retracted).expect("up");
-            let down = gear_scene(&p4k, &items, &pieces, GearPose::Extended).expect("down");
-            assert!(!up.parts.is_empty() && up.parts.len() == down.parts.len(), "{}", cls);
+            let rig = gear_rig(&p4k, &items, &pieces).expect("rig");
+            assert!(!rig.scene.parts.is_empty() && rig.skins.len() == rig.scene.parts.len(), "{}", cls);
+            assert!(rig.samples.iter().all(|s| s.len() == rig.bones), "{}", cls);
         }
     }
 
@@ -388,14 +515,12 @@ mod tests {
         for cls in ["CRUS_Spirit_A1", "DRAK_Ironclad", "GLSN_Basher", "RSI_Apollo_Medivac", "CRUS_Intrepid"] {
             let pieces = ships.gear_pieces(cls);
             assert!(!pieces.is_empty(), "{}", cls);
-            let up = gear_scene(&p4k, &items, &pieces, GearPose::Retracted).expect("up");
-            let down = gear_scene(&p4k, &items, &pieces, GearPose::Extended).expect("down");
-            assert!(!up.parts.is_empty() && up.parts.len() == down.parts.len(), "{}", cls);
-            let low = |s: &Scene| s.parts.iter().flat_map(|p| p.verts.iter().map(|v| v[2])).fold(f64::MAX, f64::min);
-            assert!(low(&down) < low(&up) - 0.1, "{}: {} vs {}", cls, low(&down), low(&up));
+            let rig = gear_rig(&p4k, &items, &pieces).expect("rig");
+            assert!(!rig.scene.parts.is_empty(), "{}", cls);
+            assert!(low(&rig, DOWN) < low(&rig, UP) - 0.1, "{}: {} vs {}", cls, low(&rig, DOWN), low(&rig, UP));
         }
         let pieces = ships.gear_pieces("CNOU_Nomad");
-        assert!(!gear_scene(&p4k, &items, &pieces, GearPose::Extended).expect("down").parts.is_empty());
+        assert!(!gear_rig(&p4k, &items, &pieces).expect("rig").scene.parts.is_empty());
     }
 
     #[test]
@@ -405,7 +530,7 @@ mod tests {
         assert_eq!([w[0][3], w[1][3], w[2][3]], [1.0, 3.0, 7.0]);
     }
 
-    /// Real archive: gear that is a `.cga` model (node-animated, no skeleton) builds in both poses and reaches lower extended.  Skips without
+    /// Real archive: gear that is a `.cga` model (node-animated, no skeleton) moves and reaches lower extended.  Skips without
     /// the archive.
     #[test]
     fn real_archive_cga_gear_goes_down() {
@@ -416,11 +541,9 @@ mod tests {
         for cls in ["CRUS_Starlifter_M2", "RSI_Perseus", "ANVL_Paladin", "RSI_Aurora_Mk2", "RSI_Constellation_Andromeda_GS"] {
             let pieces = ships.gear_pieces(cls);
             assert!(!pieces.is_empty(), "{}", cls);
-            let up = gear_scene(&p4k, &items, &pieces, GearPose::Retracted).expect("up");
-            let down = gear_scene(&p4k, &items, &pieces, GearPose::Extended).expect("down");
-            assert!(!up.parts.is_empty() && up.parts.len() == down.parts.len(), "{}", cls);
-            let low = |s: &Scene| s.parts.iter().flat_map(|p| p.verts.iter().map(|v| v[2])).fold(f64::MAX, f64::min);
-            assert!(low(&down) < low(&up) - 0.3, "{}: {} vs {}", cls, low(&down), low(&up));
+            let rig = gear_rig(&p4k, &items, &pieces).expect("rig");
+            assert!(!rig.scene.parts.is_empty(), "{}", cls);
+            assert!(low(&rig, DOWN) < low(&rig, UP) - 0.3, "{}: {} vs {}", cls, low(&rig, DOWN), low(&rig, UP));
         }
     }
 }
