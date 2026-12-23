@@ -493,7 +493,7 @@ pub fn collect_instances_cat(
         let canvas = cat.zip(cls).and_then(|(c, cl)| c.canvas_class(cl));
         out.push(Instance { geometry: gname, matrix: m, mtl: en.mtl.clone(), pal: en.pal.clone(), ride, tag, canvas });
         if let (Some(c), Some(it)) = (cls, items.and_then(|i| i.item_records())) {
-            place_loadout(p4k, it, c, &m, out, stats);
+            place_loadout(p4k, it, cat, c, &m, out, stats);
         }
     }
 }
@@ -501,7 +501,7 @@ pub fn collect_instances_cat(
 /// The default-loadout items of an entity class, drawn where the game hangs them: the console of a hospital bed, the stools of a bar
 /// table, the extinguisher of a cabinet.  The items are not entities of the container (the game spawns them when the entity streams
 /// in), so they are placed on the helper nodes of the entity's model, in the entity's frame.  Items whose port has no node are left out.
-fn place_loadout(p4k: &P4k, it: &crate::itemmaterials::ItemMaterials, cls: &str, m: &[f64; 12], out: &mut Vec<Instance>, stats: &mut Stats) {
+fn place_loadout(p4k: &P4k, it: &crate::itemmaterials::ItemMaterials, cat: Option<&Catalog>, cls: &str, m: &[f64; 12], out: &mut Vec<Instance>, stats: &mut Stats) {
     if !stats.loadouts.contains_key(cls) {
         let mut unplaced = 0;
         let items = Ships::new(it, p4k).loadout_items(cls, &mut unplaced, None, None);
@@ -525,7 +525,9 @@ fn place_loadout(p4k: &P4k, it: &crate::itemmaterials::ItemMaterials, cls: &str,
         }
         let gname = found.name.to_string();
         stats.geo_cls.entry(gname.clone()).or_insert((x.cls.clone(), flat));
-        out.push(Instance { geometry: gname, matrix: compose(m, &x.matrix), mtl: None, pal: None, ride: None, tag: None, canvas: None });
+        // an item with a screen of its own (a bed's console) shows its canvas like any entity
+        let canvas = cat.and_then(|c| c.canvas_class(&x.cls));
+        out.push(Instance { geometry: gname, matrix: compose(m, &x.matrix), mtl: None, pal: None, ride: None, tag: None, canvas });
         stats.loadout_drawn += 1;
     }
 }
@@ -693,11 +695,11 @@ mod tests {
         let Ok(p4k) = P4k::open(&path) else { return };
         let items = crate::itemmaterials::ItemMaterials::load(&p4k).unwrap();
         let (mut out, mut stats) = (vec![], Stats::with_max(100));
-        place_loadout(&p4k, &items, "bed_hospital_2_a", &IDENT, &mut out, &mut stats);
+        place_loadout(&p4k, &items, None, "bed_hospital_2_a", &IDENT, &mut out, &mut stats);
         assert!(out.iter().any(|i| i.geometry.contains("console_medical")), "{:?}", out.iter().map(|i| &i.geometry).collect::<Vec<_>>());
         assert_eq!((stats.loadout_entities, stats.loadout_drawn), (1, out.len()));
         let before = out.len();
-        place_loadout(&p4k, &items, "no_such_class_for_the_test", &IDENT, &mut out, &mut stats);
+        place_loadout(&p4k, &items, None, "no_such_class_for_the_test", &IDENT, &mut out, &mut stats);
         assert_eq!((out.len(), stats.loadout_entities), (before, 1));
     }
 

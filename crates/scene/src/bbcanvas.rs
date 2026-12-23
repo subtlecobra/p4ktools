@@ -12,6 +12,12 @@
 //! * the Component widgets (`ComponentLabelCaptionPair`, `ComponentGeneralButtonLarge`, `WidgetSeparator`, `WidgetBodyBackground`)
 //!   are drawn by style kits that are not in the canvas; only their sizes, texts and styles are given here.
 //!
+//! What is drawn (INFERRED: the data gives the pieces, not which one an idle screen shows): a canvas that holds a sub-canvas
+//! with `Attract` in its name shows that one (a kiosk nobody uses), otherwise the canvas itself.  The style entries of the brand
+//! the class names (`defaultStyle`, else the picked one) are applied to the widgets (switch them on and off, give pictures,
+//! texts, sizes, places and nested canvases), and the widgets of nested canvases are listed under the widget that holds them;
+//! popups, dialogs and error overlays are left out.
+//!
 //! The default state: a widget is active as authored, except where an `IsActive` binding takes its value from a tag switch, which
 //! gives the switch's default value when no state tag is set.  Text that game code pushes at run time (the location) stays empty, but the widget says under which key (`bind`, the name of the binding), so that a viewer can give it.
 
@@ -49,6 +55,25 @@ pub const PALETTE_ORDER: [&str; 17] = [
     "MissionObjectives",
 ];
 const PALETTE_COLOUR_MAX: f64 = 255.0;
+/// The part of a sub-canvas's name that marks the screen of a kiosk nobody uses.
+const ATTRACT_NAME: &str = "Attract";
+/// Sub-canvases with one of these in their name are dialogs shown on demand, never by default.
+const HIDDEN_CANVASES: [&str; 7] = ["Popup", "PopUp", "Modal", "Offline", "Tooltip", "ContextMenu", "Confirm"];
+/// How many canvases deep nested canvases are read.
+const MAX_CANVAS_DEPTH: usize = 4;
+const WIDGET_CANVAS: &str = "WidgetCanvas";
+const WIDGET_BODY: &str = "WidgetBodyBackground";
+const WIDGET_TEXT: &str = "WidgetText";
+const WIDGET_TEXT_FIELD: &str = "WidgetTextField";
+const WIDGET_IMAGE: &str = "WidgetImage";
+const WIDGET_SHAPE: &str = "WidgetCustomShape";
+const WIDGET_CIRCLE: &str = "WidgetCircle";
+const LABEL_PAIR: &str = "ComponentLabelCaptionPair";
+const BUTTON_PREFIX: &str = "ComponentGeneralButton";
+const MODIFIER_PREFIX: &str = "BuildingBlocks_FieldModifier";
+const CONDITION_PREFIX: &str = "BuildingBlocks_StyleSelectorCondition";
+/// The type a `Type` condition gives a text (a text field's own text is one).
+const TEXT_TYPE: &str = "Text";
 /// Placeholder text key of a text that game code fills in.
 pub(crate) const PLACEHOLDER_KEY: &str = "@LOC_PLACEHOLDER";
 
@@ -85,14 +110,39 @@ fn vec_of(v: Option<&Value>, keys: [&str; 2]) -> [f64; 2] {
     [num(v.and_then(|o| o.get(keys[0])), 0.0), num(v.and_then(|o| o.get(keys[1])), 0.0)]
 }
 
-/// The canvas record an entity class shows by default, `None` when the class has no such canvas.
-pub fn class_canvas(d: &Dcb, class: &str) -> Option<usize> {
+/// The screen an entity class shows: its canvas record and the style record its component names, `None` without a canvas.  The
+/// view is `_default`, else the layer's default view, else its first one (a commodity kiosk names none: `Attract`, `Open`).
+fn class_screen(d: &Dcb, class: &str, resolve: &dyn Fn(Option<&Value>) -> Option<usize>) -> Option<(usize, Option<usize>)> {
     let rec = d.record(*d.find_records(&format!("EntityClassDefinition.{class}"), true).first()?).ok()?;
     let comp = d.record_components(&rec, &[COMPONENT_NAME], 4).ok()?.into_iter().next()?;
     let layers = comp.get("layers")?.as_list()?;
     let layer = layers.iter().find(|l| text(l.get("layerName")) == MAIN_LAYER).or_else(|| layers.first())?;
-    let view = layer.get("views")?.as_list()?.iter().find(|v| text(v.get("name")) == DEFAULT_VIEW).or_else(|| layer.get("defaultView"))?;
-    ref_index(d, view.get("component")?.get("canvas"))
+    let views = layer.get("views").and_then(Value::as_list).unwrap_or(&[]);
+    let view = views
+        .iter()
+        .find(|v| text(v.get("name")) == DEFAULT_VIEW)
+        .or_else(|| layer.get("defaultView").filter(|v| v.get("component").is_some()))
+        .or_else(|| views.first())?;
+    let canvas = resolve(view.get("component")?.get("canvas"))?;
+    Some((canvas, resolve(comp.get("defaultStyle"))))
+}
+
+/// The canvas record an entity class shows by default, `None` when the class has no such canvas.
+pub fn class_canvas(d: &Dcb, class: &str) -> Option<usize> {
+    class_screen(d, class, &|v| ref_index(d, v)).map(|(canvas, _)| canvas)
+}
+
+/// The GUID a reference value holds, `None` for a null one.
+fn ref_guid(v: &Value) -> Option<&str> {
+    match v {
+        Value::Ref(i, guid) if *i != NULL_INDEX => Some(guid),
+        _ => None,
+    }
+}
+
+/// The records by GUID, so that the many references of a canvas and its styles are not each searched through the whole database.
+fn guid_index(d: &Dcb) -> HashMap<String, usize> {
+    (0..d.n_rec).filter_map(|r| Some((guid_str(d.record_guid_bytes(r).ok()?), r))).collect()
 }
 
 /// The palette of a style record: `PALETTE_ORDER` name -> colour.
@@ -110,12 +160,12 @@ fn palette(d: &Dcb, style: usize) -> HashMap<&'static str, Rgba> {
 /// The style whose palette the canvas is drawn with, with its short name.  INFERRED: the first brand of the canvas named like
 /// `PREFERRED_BRAND`, else its first brand; a canvas with no brands takes its own `style`, else the first of its `defaultStyles`, else the
 /// style record `FALLBACK_STYLE`.
-fn pick_brand(d: &Dcb, canvas: &Value) -> Option<(usize, String)> {
-    let brands: Vec<usize> = canvas.get("brandStyles").and_then(Value::as_list).unwrap_or(&[]).iter().filter_map(|b| ref_index(d, b.get("brandIdentifier"))).collect();
+fn pick_brand(d: &Dcb, canvas: &Value, resolve: &dyn Fn(Option<&Value>) -> Option<usize>) -> Option<(usize, String)> {
+    let brands: Vec<usize> = canvas.get("brandStyles").and_then(Value::as_list).unwrap_or(&[]).iter().filter_map(|b| resolve(b.get("brandIdentifier"))).collect();
     let name = |i: usize| d.record_name(i).map(|n| n.rsplit('.').next().unwrap_or("").to_string()).unwrap_or_default();
     let own = || {
         let defaults = canvas.get("defaultStyles").and_then(Value::as_list).unwrap_or(&[]);
-        std::iter::once(canvas.get("style")).chain(defaults.iter().map(|s| Some(s.get("style").unwrap_or(s)))).find_map(|s| ref_index(d, s))
+        std::iter::once(canvas.get("style")).chain(defaults.iter().map(|s| Some(s.get("style").unwrap_or(s)))).find_map(resolve)
     };
     let best = brands
         .iter()
@@ -148,8 +198,121 @@ pub(crate) fn colour_of(v: &Value, pal: &HashMap<&'static str, Rgba>) -> Option<
     }
 }
 
-fn size_of(v: Option<&Value>) -> Json {
-    json!({"v": num(v.and_then(|o| o.get("value")), 0.0), "m": text(v.and_then(|o| o.get("behavior")))})
+/// A size with the value and the behaviour a style gave, each in place of the widget's own, and fixed sizes scaled.
+fn size_of(v: Option<&Value>, value: Option<&Value>, behaviour: Option<&Value>, scale: f64) -> Json {
+    let m = behaviour.and_then(Value::as_str).unwrap_or_else(|| text(v.and_then(|o| o.get("behavior"))));
+    let n = num(value.or_else(|| v.and_then(|o| o.get("value"))), 0.0);
+    json!({"v": if m == "Fixed" { n * scale } else { n }, "m": m})
+}
+
+/// What the style entries of a canvas give a widget, by field name.
+type Given = HashMap<String, Value>;
+
+/// The parts of a widget the style conditions look at.
+struct Face<'a> {
+    kind: &'a str,
+    tags: Vec<&'a str>,
+    parent: Option<usize>,
+}
+
+/// The object a pointer or an element of a class array names, with `depth` more levels of its own pointers read; other values as they are.
+fn read(d: &Dcb, v: &Value, depth: usize) -> Option<Value> {
+    match v {
+        Value::Strong(s, i) | Value::Weak(s, i) | Value::ClassRef(s, i) if *s != NULL_INDEX => d.read_instance(*s as usize, *i as usize, 0, depth).ok(),
+        v => Some(v.clone()),
+    }
+}
+
+/// Whether one condition holds for the widget `face`, whose parents are in `all`.
+fn holds(d: &Dcb, c: &Value, face: &Face, all: &[Face]) -> bool {
+    let Some(c) = read(d, c, 1) else { return false };
+    let Some(name) = c.as_obj().map(|o| o.struct_name.as_str()) else { return false };
+    let has = |v: Option<&Value>| v.and_then(ref_guid).is_some_and(|g| face.tags.contains(&g));
+    let list = |k: &str| c.get(k).and_then(Value::as_list).unwrap_or(&[]).to_vec();
+    let all_of = |conditions: &[Value], f: &Face| conditions.iter().all(|x| holds(d, x, f, all));
+    match name.strip_prefix(CONDITION_PREFIX).unwrap_or(name) {
+        "Tag" => has(c.get("tag")),
+        "NotTag" => !has(c.get("tag")),
+        "AllOfTag" => list("tags").iter().all(|t| has(Some(t))),
+        "Type" => text(c.get("type")) == face.kind.strip_prefix("Widget").unwrap_or(face.kind),
+        "AnyOfCondition" => list("conditions").iter().any(|x| holds(d, x, face, all)),
+        "Parent" => face.parent.and_then(|p| all.get(p)).is_some_and(|p| all_of(&list("conditions"), p)),
+        "Ancestor" => {
+            let (conditions, breaks) = (list("conditions"), list("breakConditions"));
+            let mut at = face.parent;
+            while let Some(p) = at.and_then(|p| all.get(p)) {
+                if all_of(&conditions, p) {
+                    return true;
+                }
+                if !breaks.is_empty() && all_of(&breaks, p) {
+                    break;
+                }
+                at = p.parent;
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+/// Puts what one modifier sets into `out`, under its field's name.
+fn apply(d: &Dcb, modifier: &Value, out: &mut Given) {
+    let Some(m) = read(d, modifier, 3) else { return };
+    let Some(name) = m.as_obj().map(|o| o.struct_name.as_str()) else { return };
+    match name.strip_prefix(MODIFIER_PREFIX).unwrap_or(name) {
+        "Boolean" | "Number" | "String" | "Localization" => {
+            if let Some(v) = m.get("value") {
+                out.insert(text(m.get("field")).to_string(), v.clone());
+            }
+        }
+        "Color" => {
+            if let Some(v) = m.get("color") {
+                out.insert(text(m.get("field")).to_string(), v.clone());
+            }
+        }
+        // the field is itself the typed value: its struct says which field it is
+        "Enumerated" | "RecordRef" => {
+            let Some(f) = m.get("field").and_then(|f| read(d, f, 2)) else { return };
+            let kind = f.as_obj().map(|o| o.struct_name.as_str()).unwrap_or("");
+            let Some(v) = f.get("value") else { return };
+            for (end, field) in [("CanvasReferenceRecord", "canvas"), ("WidthBehavior", "WidthBehavior"), ("HeightBehavior", "HeightBehavior"), ("CaseModifier", "CaseModifier")] {
+                if kind.ends_with(end) {
+                    out.insert(field.to_string(), v.clone());
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The style entries of the brand's styles in a canvas, as (condition lists, modifiers).
+fn style_entries(d: &Dcb, canvas: &Value, brand: usize, resolve: &dyn Fn(Option<&Value>) -> Option<usize>) -> Vec<(Vec<Value>, Vec<Value>)> {
+    let brands = canvas.get("brandStyles").and_then(Value::as_list).unwrap_or(&[]);
+    let chosen = brands.iter().find(|b| resolve(b.get("brandIdentifier")) == Some(brand));
+    let list = |v: &Value, k: &str| v.get(k).and_then(Value::as_list).unwrap_or(&[]).to_vec();
+    chosen
+        .map(|b| list(b, "entries"))
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|e| read(d, e, 1))
+        .map(|e| (list(&e, "conditionsList"), list(&e, "modifiers")))
+        .collect()
+}
+
+/// What the entries that hold for `face` set.
+fn styled(d: &Dcb, entries: &[(Vec<Value>, Vec<Value>)], face: &Face, all: &[Face]) -> Given {
+    let mut out = Given::new();
+    for (lists, modifiers) in entries {
+        let matched = lists.iter().any(|l| {
+            let Some(l) = read(d, l, 1) else { return false };
+            let conditions = l.get("conditions").and_then(Value::as_list).unwrap_or(&[]);
+            !conditions.is_empty() && conditions.iter().all(|c| holds(d, c, face, all))
+        });
+        if matched {
+            modifiers.iter().for_each(|m| apply(d, m, &mut out));
+        }
+    }
+    out
 }
 
 /// A label or caption of a Component widget: key, both texts, style name and upper-case flag.
@@ -162,8 +325,27 @@ fn label_of(props: Option<&Value>, key_field: &str, loc: TextOf) -> Json {
     json!({"key": key, "en": en, "es": es, "style": text(p.get("style")), "upper": text(p.get("caseModifier")) == "Upper"})
 }
 
-/// Widgets switched by a tag switch, by (struct, instance) of the widget pointer: the switch's default value.
-fn default_active(d: &Dcb, ops: &[Value]) -> HashMap<(u32, u32), bool> {
+/// A text of its own (a `Text` widget, or one a style gives): its key, both texts and upper-case flag.
+fn text_of_widget(key: &str, upper: bool, loc: TextOf) -> Json {
+    let [en, es] = if key.is_empty() || key == PLACEHOLDER_KEY { [String::new(), String::new()] } else { loc(key).unwrap_or_default() };
+    json!({"key": key, "en": en, "es": es, "style": "", "upper": upper})
+}
+
+/// What a widget that writes a text carries beside its label: the text's colour (the painter's default without one), alignment and
+/// size in canvas units (the label style's without one).
+fn lettering(o: &mut Map<String, Json>, colour: Option<Rgba>, align: &str, size: f64) {
+    if let Some(c) = colour {
+        o.insert("color".into(), json!(c));
+    }
+    o.insert("textAlign".into(), json!(align));
+    if size > 0.0 {
+        o.insert("size".into(), json!(size));
+    }
+}
+
+/// Widgets switched by a binding, by (struct, instance) of the widget pointer: the default value of a tag switch, `None` for any
+/// other binding (a state the game sets at run time: no power, an override).
+fn default_active(d: &Dcb, ops: &[Value]) -> HashMap<(u32, u32), Option<bool>> {
     let mut out = HashMap::new();
     for op in ops {
         if op.as_obj().map(|o| o.struct_name.as_str()) != Some("BuildingBlocks_BindingsBooleanField") || text(op.get("field")) != "IsActive" {
@@ -172,7 +354,9 @@ fn default_active(d: &Dcb, ops: &[Value]) -> HashMap<(u32, u32), bool> {
         let (Some(Value::Weak(ws, wi) | Value::Strong(ws, wi)), Some(input)) = (op.get("widget"), op.get("input")) else { continue };
         let Ok(input) = d.deref(input.clone(), 0, 1) else { continue };
         if input.as_obj().map(|o| o.struct_name.as_str()) == Some("BuildingBlocks_BindingsBooleanFromTagSwitch") {
-            out.insert((*ws, *wi), flag(input.get("defaultValue"), false));
+            out.insert((*ws, *wi), Some(flag(input.get("defaultValue"), false)));
+        } else {
+            out.entry((*ws, *wi)).or_insert(None);
         }
     }
     out
@@ -216,99 +400,231 @@ fn text_bindings(d: &Dcb, ops: &[Value]) -> HashMap<(u32, u32), Map<String, Json
     out
 }
 
-/// The widgets of a canvas in scene order; `parent` is the position of the parent widget, -1 for a top-level one.
-fn widgets(d: &Dcb, canvas: &Value, ids: &[Value], pal: &HashMap<&'static str, Rgba>, loc: TextOf) -> Vec<Json> {
-    let items = canvas.get("scene").and_then(Value::as_list).unwrap_or(&[]);
-    let ops = canvas.get("operations").and_then(Value::as_list).unwrap_or(&[]);
-    let switched = default_active(d, ops);
-    let bound = text_bindings(d, ops);
-    let pos_of = |id: &Value| ids.iter().position(|x| x == id);
-    let key_of = |v: &Value| match v {
-        Value::Strong(s, i) | Value::Weak(s, i) => Some((*s, *i)),
-        _ => None,
-    };
-    let mut out = vec![];
-    for (n, w) in items.iter().enumerate() {
-        let Some(st) = w.as_obj().map(|o| o.struct_name.as_str()) else { continue };
-        let kind = st.strip_prefix(CANVAS_STRUCT_PREFIX).unwrap_or(st);
-        let sizing = w.get("sizing");
-        let parent = w.get("parent").and_then(|p| match p {
-            Value::Weak(s, i) | Value::Strong(s, i) if *s != NULL_INDEX => pos_of(&Value::Strong(*s, *i)),
-            _ => None,
-        });
-        let active = ids.get(n).and_then(key_of).and_then(|k| switched.get(&k).copied()).unwrap_or_else(|| flag(w.get("isActive"), true));
-        let flex = d.deref(w.get("layoutPolicy").cloned().unwrap_or(Value::Null), 0, 1).ok().filter(|f| text(f.get("direction")) != "");
-        let item = d.deref(w.get("layoutPolicyItem").cloned().unwrap_or(Value::Null), 0, 1).ok().filter(|i| i.as_obj().is_some());
-        let (grow, shrink) = item.map_or((0.0, 0.0), |i| (num(i.get("growProportion"), 0.0), num(i.get("shrinkProportion"), 0.0)));
-        let bg = w.get("background").filter(|b| flag(b.get("enable"), false));
-        let pad = w.get("padding");
-        let mut o = Map::new();
-        o.insert("kind".into(), json!(kind));
-        o.insert("name".into(), json!(text(w.get("name"))));
-        o.insert("parent".into(), json!(parent.map_or(-1, |p| p as i64)));
-        o.insert("active".into(), json!(active));
-        o.insert("w".into(), size_of(sizing.and_then(|s| s.get("width"))));
-        o.insert("h".into(), size_of(sizing.and_then(|s| s.get("height"))));
-        o.insert("pad".into(), json!(["top", "right", "bottom", "left"].map(|k| num(pad.and_then(|p| p.get(k)), 0.0))));
-        o.insert("anchor".into(), json!(vec_of(w.get("anchor"), ["x", "y"])));
-        o.insert("pivot".into(), json!(vec_of(w.get("pivot"), ["x", "y"])));
-        o.insert("pos".into(), json!(vec_of(w.get("position"), ["x", "y"])));
-        o.insert("layer".into(), json!(num(w.get("layer"), 0.0)));
-        o.insert("alpha".into(), json!(num(w.get("alpha"), 1.0)));
-        o.insert("inLayout".into(), json!(flag(w.get("affectsLayout"), true)));
-        o.insert("grow".into(), json!(grow));
-        o.insert("shrink".into(), json!(shrink));
-        o.insert(
-            "flex".into(),
-            flex.map_or(Json::Null, |f| {
-                json!({"dir": text(f.get("direction")), "main": text(f.get("axisJustification")), "cross": text(f.get("crossAxisJustification")),
-                       "item": text(f.get("itemAlignment")), "col": num(f.get("columnSpacing"), 0.0), "row": num(f.get("rowSpacing"), 0.0)})
-            }),
-        );
-        // a widget with renderer None draws no background
-        o.insert("bg".into(), bg.filter(|_| text(w.get("rendererType")) != "None").and_then(|b| colour(d, b.get("color"), pal)).map_or(Json::Null, |c| json!(c)));
-        if kind == "WidgetImage" {
-            o.insert("image".into(), json!(text(w.get("imagePath"))));
-            o.insert("tint".into(), colour(d, w.get("color"), pal).map_or(Json::Null, |c| json!(c)));
-        }
-        if kind == "ComponentLabelCaptionPair" {
-            let label = label_of(w.get("labelProperties"), "label", loc);
-            let caption = label_of(w.get("captionProperties"), "caption", loc);
-            // a bound text fills a label that has none of its own (a placeholder), it never replaces a text the canvas gives
-            let binds: Map<String, Json> = ids
-                .get(n)
-                .and_then(key_of)
-                .and_then(|k| bound.get(&k))
-                .into_iter()
-                .flatten()
-                .filter(|(part, _)| (if part.as_str() == "label" { &label } else { &caption })["key"] == PLACEHOLDER_KEY)
-                .map(|(p, k)| (p.clone(), k.clone()))
-                .collect();
-            if !binds.is_empty() {
-                o.insert("bind".into(), Json::Object(binds));
-            }
-            o.insert("label".into(), label);
-            o.insert("caption".into(), caption);
-        }
-        if kind == "ComponentGeneralButtonLarge" {
-            o.insert("label".into(), label_of(w.get("labelProperties"), "label", loc));
-        }
-        out.push(Json::Object(o));
-    }
-    out
+/// What reading the widgets of a canvas and its nested canvases needs.
+struct Reader<'a> {
+    d: &'a Dcb,
+    pal: &'a HashMap<&'static str, Rgba>,
+    loc: TextOf<'a>,
+    brand: usize,
+    resolve: &'a dyn Fn(Option<&Value>) -> Option<usize>,
 }
 
-/// The default picture of the class's canvas as JSON (see the module doc), `None` when the class has no canvas.
-pub fn canvas_json(d: &Dcb, class: &str, loc: TextOf) -> Option<Json> {
-    let rec_index = class_canvas(d, class)?;
+impl Reader<'_> {
+    /// Appends the widgets of a canvas in scene order to `out`; the top-level ones get `under` as parent, and fixed sizes, places
+    /// and text sizes are multiplied by `scale`.
+    fn widgets(&self, canvas: &Value, ids: &[Value], under: i64, scale: f64, depth: usize, out: &mut Vec<Json>) {
+        let (d, pal, loc) = (self.d, self.pal, self.loc);
+        let items = canvas.get("scene").and_then(Value::as_list).unwrap_or(&[]);
+        let ops = canvas.get("operations").and_then(Value::as_list).unwrap_or(&[]);
+        let switched = default_active(d, ops);
+        let bound = text_bindings(d, ops);
+        let entries = style_entries(d, canvas, self.brand, self.resolve);
+        let pos_of = |id: &Value| ids.iter().position(|x| x == id);
+        let key_of = |v: &Value| match v {
+            Value::Strong(s, i) | Value::Weak(s, i) => Some((*s, *i)),
+            _ => None,
+        };
+        let faces: Vec<Face> = items
+            .iter()
+            .map(|w| {
+                let st = w.as_obj().map_or("", |o| o.struct_name.as_str());
+                let tags = w.get("styleTags").and_then(Value::as_list).unwrap_or(&[]).iter().filter_map(ref_guid).collect();
+                let parent = w.get("parent").and_then(|p| match p {
+                    Value::Weak(s, i) | Value::Strong(s, i) if *s != NULL_INDEX => pos_of(&Value::Strong(*s, *i)),
+                    _ => None,
+                });
+                Face { kind: st.strip_prefix(CANVAS_STRUCT_PREFIX).unwrap_or(st), tags, parent }
+            })
+            .collect();
+        let base = out.len();
+        let mut nested: Vec<(usize, usize, f64, f64)> = vec![];
+        for (n, w) in items.iter().enumerate() {
+            if w.as_obj().is_none() {
+                out.push(json!({"kind": "", "parent": under, "active": false}));
+                continue;
+            }
+            let face = &faces[n];
+            let kind = face.kind;
+            let given = styled(d, &entries, face, &faces);
+            let got = |k: &str| given.get(k);
+            let sizing = w.get("sizing");
+            let parent = face.parent.map_or(under, |p| (base + p) as i64);
+            // a widget a run-time state switches is taken to be off where it is a text or in a nested canvas (INFERRED: the idle screen
+            // is in no such state), and as authored otherwise
+            let authored = || flag(got("IsActive").or_else(|| w.get("isActive")), true);
+            let active = match ids.get(n).and_then(key_of).and_then(|k| switched.get(&k).copied()) {
+                Some(Some(value)) => value,
+                Some(None) if depth > 0 || kind == WIDGET_TEXT || kind == WIDGET_TEXT_FIELD => false,
+                _ => authored(),
+            };
+            let flex = d.deref(w.get("layoutPolicy").cloned().unwrap_or(Value::Null), 0, 1).ok().filter(|f| text(f.get("direction")) != "");
+            let item = d.deref(w.get("layoutPolicyItem").cloned().unwrap_or(Value::Null), 0, 1).ok().filter(|i| i.as_obj().is_some());
+            let (grow, shrink) = item.map_or((0.0, 0.0), |i| (num(i.get("growProportion"), 0.0), num(i.get("shrinkProportion"), 0.0)));
+            let bg = w.get("background").filter(|b| flag(got("EnableBackground").or_else(|| b.get("enable")), false));
+            let pad = w.get("padding");
+            let at = |part: &str, axis: &str, name: &str| num(got(name).or_else(|| w.get(part).and_then(|p| p.get(axis))), 0.0);
+            let mut o = Map::new();
+            o.insert("kind".into(), json!(kind));
+            o.insert("name".into(), json!(text(w.get("name"))));
+            o.insert("parent".into(), json!(parent));
+            o.insert("active".into(), json!(active));
+            // the body background fills its parent whatever size the data gives it (INFERRED: it is given 64 x 64, and whole layouts hang under it)
+            let fill = (kind == WIDGET_BODY).then(|| json!({"v": 1.0, "m": "Percent"}));
+            o.insert("w".into(), fill.clone().unwrap_or_else(|| size_of(sizing.and_then(|s| s.get("width")), got("SizeX"), got("WidthBehavior"), scale)));
+            o.insert("h".into(), fill.unwrap_or_else(|| size_of(sizing.and_then(|s| s.get("height")), got("SizeY"), got("HeightBehavior"), scale)));
+            o.insert("pad".into(), json!(["top", "right", "bottom", "left"].map(|k| num(pad.and_then(|p| p.get(k)), 0.0) * scale)));
+            o.insert("anchor".into(), json!(vec_of(w.get("anchor"), ["x", "y"])));
+            o.insert("pivot".into(), json!(vec_of(w.get("pivot"), ["x", "y"])));
+            o.insert("pos".into(), json!([("x", "PosX", "PosXOffset"), ("y", "PosY", "PosYOffset")].map(|(a, p, q)| (at("position", a, p) + at("positionOffset", a, q)) * scale)));
+            let stretch = [("x", "ScaleX"), ("y", "ScaleY")].map(|(a, p)| num(got(p).or_else(|| w.get("scale").and_then(|s| s.get(a))), 1.0));
+            if stretch != [1.0, 1.0] {
+                o.insert("scale".into(), json!(stretch));
+            }
+            o.insert("layer".into(), json!(num(w.get("layer"), 0.0)));
+            o.insert("alpha".into(), json!(num(got("Alpha").or_else(|| w.get("alpha")), 1.0)));
+            o.insert("inLayout".into(), json!(flag(w.get("affectsLayout"), true)));
+            o.insert("grow".into(), json!(grow));
+            o.insert("shrink".into(), json!(shrink));
+            o.insert(
+                "flex".into(),
+                flex.map_or(Json::Null, |f| {
+                    json!({"dir": text(f.get("direction")), "main": text(f.get("axisJustification")), "cross": text(f.get("crossAxisJustification")),
+                           "item": text(f.get("itemAlignment")), "col": num(f.get("columnSpacing"), 0.0) * scale, "row": num(f.get("rowSpacing"), 0.0) * scale})
+                }),
+            );
+            // a widget with renderer None draws no background
+            o.insert("bg".into(), bg.filter(|_| text(w.get("rendererType")) != "None").and_then(|b| colour(d, b.get("color"), pal)).map_or(Json::Null, |c| json!(c)));
+            let tint = colour(d, got("FillColor").or_else(|| w.get("color")), pal);
+            let upper = |own: Option<&Value>| text(got("CaseModifier").or(own)) == "Upper";
+            match kind {
+                WIDGET_IMAGE | WIDGET_SHAPE => {
+                    let (field, set) = if kind == WIDGET_IMAGE { ("imagePath", "ImagePath") } else { ("svgPath", "SvgPath") };
+                    let path = text(got(set).or_else(|| w.get(field)));
+                    if !path.is_empty() {
+                        o.insert("image".into(), json!(path));
+                        o.insert("tint".into(), json!(tint));
+                    }
+                    if !path.is_empty() && kind == WIDGET_SHAPE {
+                        // a shape keeps its proportions, and one with a colour other than white is painted in it
+                        o.insert("contain".into(), json!(true));
+                        if let Some(c) = tint.filter(|c| c[..3].iter().any(|&x| x < PALETTE_COLOUR_MAX)) {
+                            o.insert("color".into(), json!([c[0], c[1], c[2], 1.0]));
+                        }
+                    }
+                }
+                WIDGET_CIRCLE => {
+                    let part = |on: &str, field: &str| flag(w.get(on), false).then(|| colour(d, w.get(field), pal)).flatten();
+                    o.insert("circle".into(), json!({"fill": part("doFill", "fillColor"), "stroke": part("doStroke", "strokeColor"), "width": num(w.get("strokeWidth"), 1.0) * scale}));
+                }
+                WIDGET_TEXT => {
+                    let px = num(got("FontSize").or_else(|| w.get("fontSize")), 0.0) * scale;
+                    o.insert("label".into(), text_of_widget(text(got("Text").or_else(|| w.get("locString"))), upper(w.get("caseModifier")), loc));
+                    lettering(&mut o, tint, text(w.get("textAlignment")), px);
+                }
+                WIDGET_TEXT_FIELD => {
+                    // the field's own text is a widget the data does not list: a style reaches it as a `Text` whose parent is the field
+                    let mut with_self: Vec<Face> = faces.iter().map(|f| Face { kind: f.kind, tags: f.tags.clone(), parent: f.parent }).collect();
+                    with_self.push(Face { kind: TEXT_TYPE, tags: vec![], parent: Some(n) });
+                    let inner = with_self.last().map(|f| styled(d, &entries, f, &with_self)).unwrap_or_default();
+                    let props = w.get("labelProperties");
+                    let key = text(inner.get("Text").or_else(|| got("Text")).or_else(|| props.and_then(|p| p.get("label"))));
+                    let mut label = label_of(props, "label", loc);
+                    if !label.is_null() {
+                        let up = text(inner.get("CaseModifier").or_else(|| props.and_then(|p| p.get("caseModifier")))) == "Upper";
+                        let mut own = text_of_widget(key, up, loc);
+                        own["style"] = label["style"].take();
+                        label = own;
+                    }
+                    o.insert("label".into(), label);
+                    lettering(&mut o, tint, text(w.get("textAlignment")), num(inner.get("FontSize"), 0.0) * scale);
+                }
+                LABEL_PAIR => {
+                    let label = label_of(w.get("labelProperties"), "label", loc);
+                    let caption = label_of(w.get("captionProperties"), "caption", loc);
+                    // a bound text fills a label that has none of its own (a placeholder), it never replaces a text the canvas gives
+                    let binds: Map<String, Json> = ids
+                        .get(n)
+                        .and_then(key_of)
+                        .and_then(|k| bound.get(&k))
+                        .into_iter()
+                        .flatten()
+                        .filter(|(part, _)| (if part.as_str() == "label" { &label } else { &caption })["key"] == PLACEHOLDER_KEY)
+                        .map(|(p, k)| (p.clone(), k.clone()))
+                        .collect();
+                    if !binds.is_empty() {
+                        o.insert("bind".into(), Json::Object(binds));
+                    }
+                    o.insert("label".into(), label);
+                    o.insert("caption".into(), caption);
+                }
+                k if k.starts_with(BUTTON_PREFIX) => {
+                    o.insert("label".into(), label_of(w.get("labelProperties"), "label", loc));
+                }
+                WIDGET_CANVAS if active && depth < MAX_CANVAS_DEPTH => {
+                    if let Some(sub) = (self.resolve)(got("canvas").or_else(|| w.get("canvas"))) {
+                        let width = sizing.and_then(|s| s.get("width"));
+                        let slot = (text(width.and_then(|v| v.get("behavior"))) == "Fixed").then(|| num(got("SizeX").or_else(|| width.and_then(|v| v.get("value"))), 0.0));
+                        nested.push((base + n, sub, slot.unwrap_or(0.0), scale));
+                    }
+                }
+                _ => {}
+            }
+            out.push(Json::Object(o));
+        }
+        // the nested canvases after all of this one's widgets, so that the parents above stay the positions in this list
+        for (parent, rec_index, slot, scale) in nested {
+            let name = d.record_name(rec_index).map(|n| n.into_owned()).unwrap_or_default();
+            if HIDDEN_CANVASES.iter().any(|h| name.contains(h)) {
+                continue;
+            }
+            let Some((canvas, ids)) = read_canvas(d, rec_index) else { continue };
+            let width = num(canvas.get("size").and_then(|s| s.get("x")), 0.0);
+            // a canvas in a box of a fixed width is scaled to it
+            let inner = if slot > 0.0 && width > 0.0 { scale * slot / width } else { scale };
+            self.widgets(&canvas, &ids, parent as i64, inner, depth + 1, out);
+        }
+    }
+}
+
+/// A canvas record's data and the pointers of its widgets.
+fn read_canvas(d: &Dcb, rec_index: usize) -> Option<(Value, Vec<Value>)> {
     let rec = d.record(rec_index).ok()?;
     let canvas = d.record_data(&rec, 1).ok()?;
     let top = d.record_data(&rec, 0).ok()?;
     let ids = top.get("scene").and_then(Value::as_list).unwrap_or(&[]).to_vec();
-    let (brand_rec, brand) = pick_brand(d, &canvas)?;
+    Some((canvas, ids))
+}
+
+/// The sub-canvas of a canvas that shows a screen nobody uses, when it has one.
+fn attract_of(d: &Dcb, canvas: &Value, resolve: &dyn Fn(Option<&Value>) -> Option<usize>) -> Option<usize> {
+    canvas
+        .get("scene")
+        .and_then(Value::as_list)?
+        .iter()
+        .filter(|w| w.as_obj().is_some_and(|o| o.struct_name.ends_with(WIDGET_CANVAS)))
+        .filter_map(|w| resolve(w.get("canvas")))
+        .find(|&r| d.record_name(r).is_ok_and(|n| n.contains(ATTRACT_NAME)))
+}
+
+/// The default picture of the class's canvas as JSON (see the module doc), `None` when the class has no canvas.
+pub fn canvas_json(d: &Dcb, class: &str, loc: TextOf) -> Option<Json> {
+    let guids = guid_index(d);
+    let resolve = |v: Option<&Value>| v.and_then(ref_guid).and_then(|g| guids.get(g).copied());
+    let (mut rec_index, style) = class_screen(d, class, &resolve)?;
+    let (mut canvas, mut ids) = read_canvas(d, rec_index)?;
+    // the brand is the class's own style, else one picked from the canvas the class names
+    let (brand_rec, brand) = match style {
+        Some(s) => (s, d.record_name(s).ok()?.rsplit('.').next().unwrap_or("").to_string()),
+        None => pick_brand(d, &canvas, &resolve)?,
+    };
+    if let Some(sub) = attract_of(d, &canvas, &resolve) {
+        (rec_index, (canvas, ids)) = (sub, read_canvas(d, sub)?);
+    }
     let pal = palette(d, brand_rec);
     let size = canvas.get("size");
     let colours: Map<String, Json> = PALETTE_ORDER.iter().filter_map(|n| pal.get(n).map(|c| (n.to_string(), json!(c)))).collect();
+    let mut widgets = vec![];
+    Reader { d, pal: &pal, loc, brand: brand_rec, resolve: &resolve }.widgets(&canvas, &ids, -1, 1.0, 0, &mut widgets);
     Some(json!({
         "class": class,
         "canvas": d.record_name(rec_index).ok()?.rsplit('.').next().unwrap_or(""),
@@ -317,7 +633,7 @@ pub fn canvas_json(d: &Dcb, class: &str, loc: TextOf) -> Option<Json> {
         "brand": brand,
         "brandInferred": true,
         "palette": colours,
-        "widgets": widgets(d, &canvas, &ids, &pal, loc),
+        "widgets": widgets,
     }))
 }
 
@@ -387,8 +703,56 @@ mod tests {
             struct_name: "S".into(),
             fields: vec![("value".into(), Value::Float(0.5)), ("behavior".into(), Value::Str("Percent".into()))],
         });
-        assert_eq!(size_of(Some(&sz)), json!({"v": 0.5, "m": "Percent"}));
-        assert_eq!(size_of(None), json!({"v": 0.0, "m": ""}));
+        assert_eq!(size_of(Some(&sz), None, None, 0.5), json!({"v": 0.5, "m": "Percent"}));
+        assert_eq!(size_of(None, None, None, 1.0), json!({"v": 0.0, "m": ""}));
+        // a style's value and behaviour win, and only fixed sizes are scaled
+        assert_eq!(size_of(Some(&sz), Some(&Value::Float(200.0)), Some(&Value::Str("Fixed".into())), 0.5), json!({"v": 100.0, "m": "Fixed"}));
         assert_eq!(vec_of(None, ["x", "y"]), [0.0, 0.0]);
+    }
+
+    /// A DataCore with no structs and no records: enough for values that are given inline.
+    fn empty_dcb() -> Dcb {
+        let mut bytes = vec![0; 4096];
+        bytes[4] = 8;
+        Dcb::open(bytes).expect("an empty DataCore opens")
+    }
+
+    fn obj(name: &str, fields: &[(&str, Value)]) -> Value {
+        Value::Obj(p4k_formats::dcb::Obj { struct_name: name.into(), fields: fields.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() })
+    }
+
+    #[test]
+    fn style_conditions_look_at_the_widget_and_its_parents() {
+        let d = empty_dcb();
+        let all = [Face { kind: "WidgetCard", tags: vec![], parent: None }, Face { kind: "WidgetTextField", tags: vec![], parent: Some(0) }];
+        let kind = |k: &str| obj("BuildingBlocks_StyleSelectorConditionType", &[("type", Value::Str(k.into()))]);
+        let under = |name: &str, k: &str| obj(&format!("{CONDITION_PREFIX}{name}"), &[("conditions", Value::List(vec![kind(k)]))]);
+        assert!(holds(&d, &kind("TextField"), &all[1], &all));
+        assert!(!holds(&d, &kind("Card"), &all[1], &all));
+        assert!(holds(&d, &under("Parent", "Card"), &all[1], &all));
+        assert!(holds(&d, &under("Ancestor", "Card"), &all[1], &all));
+        assert!(!holds(&d, &under("Parent", "Card"), &all[0], &all));
+        assert!(!holds(&d, &obj("Unknown", &[]), &all[1], &all));
+    }
+
+    #[test]
+    fn a_modifier_sets_its_field() {
+        let d = empty_dcb();
+        let mut out = Given::new();
+        apply(&d, &obj("BuildingBlocks_FieldModifierNumber", &[("field", Value::Str("Alpha".into())), ("value", Value::Float(0.5))]), &mut out);
+        let canvas = obj("BuildingBlocks_FieldCanvasReferenceRecord", &[("value", Value::Str("x".into()))]);
+        apply(&d, &obj("BuildingBlocks_FieldModifierRecordRef", &[("field", canvas)]), &mut out);
+        assert_eq!((out.get("Alpha"), out.get("canvas")), (Some(&Value::Float(0.5)), Some(&Value::Str("x".into()))));
+    }
+
+    #[test]
+    fn a_widget_bound_to_a_state_has_no_default() {
+        let d = empty_dcb();
+        let op = |widget: u32, input: &str| {
+            let fields = [("field", Value::Str("IsActive".into())), ("widget", Value::Weak(1, widget)), ("input", obj(input, &[("defaultValue", Value::Bool(true))]))];
+            obj("BuildingBlocks_BindingsBooleanField", &fields)
+        };
+        let out = default_active(&d, &[op(1, "BuildingBlocks_BindingsBooleanFromTagSwitch"), op(2, "Other")]);
+        assert_eq!((out.get(&(1, 1)), out.get(&(1, 2))), (Some(&Some(true)), Some(&None)));
     }
 }
