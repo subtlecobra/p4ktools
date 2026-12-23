@@ -137,6 +137,19 @@ pub struct PlacedItem {
 
 type PortHelpers = HashMap<String, (String, Option<Mat>)>;
 
+/// Where a port holds its item on a model with these nodes: the helper node the port's definition names (with its offset), else the node
+/// of the port's own name. Gives the node's name as written and the matrix; `None` when the model has neither.
+fn mount_of(nodes: &HashMap<String, Mat>, helpers: &PortHelpers, port: &str) -> Option<(String, Mat)> {
+    let (helper, offset) = helpers.get(port).cloned().unwrap_or_else(|| (port.to_string(), None));
+    if let Some(node) = nodes.get(&helper.to_lowercase()) {
+        return Some((helper, offset.map_or(*node, |o| compose(node, &o))));
+    }
+    if helper.to_lowercase() == port {
+        return None;
+    }
+    nodes.get(port).map(|node| (helper, *node))
+}
+
 /// Ship records and loadouts over one `ItemMaterials` (with their caches).
 pub struct Ships<'a> {
     pub items: &'a ItemMaterials,
@@ -380,6 +393,20 @@ impl<'a> Ships<'a> {
         a
     }
 
+    /// Where each port of a class holds what is mounted on it, in the class's own frame: {port name (lower case): 3x4 matrix}, for the
+    /// ports its model has a node for, whether or not what the default loadout puts there has a model (a cargo grid has none).
+    pub fn port_mounts(&self, cls: &str) -> HashMap<String, Mat> {
+        let Some(geo) = self.items.class_geometry(cls) else { return HashMap::new() };
+        let nodes = self.nodes_of(&geo);
+        let helpers = self.port_helpers(cls);
+        let entries = self.own_loadout(cls);
+        let named = entries.iter().filter_map(|e| match e {
+            Dv::Obj(eo) => eo.get("itemPortName").and_then(Dv::as_str).map(str::to_lowercase),
+            _ => None,
+        });
+        named.chain(helpers.keys().cloned()).filter_map(|port| mount_of(&nodes, &helpers, &port).map(|(_, at)| (port, at))).collect()
+    }
+
     fn own_loadout(&self, cls: &str) -> Arc<Vec<Dv>> {
         if let Some(v) = self.own.lock().unwrap().get(cls) {
             return v.clone();
@@ -474,26 +501,17 @@ impl<'a> Ships<'a> {
                 ecls = swaps.unwrap()[&here].clone();
             }
             let geo = if !ecls.is_empty() { self.items.class_geometry(&ecls) } else { None };
-            let (hn, off) = helpers.get(&port).cloned().unwrap_or((port.clone(), None));
-            let mut node = parent_nodes.as_ref().and_then(|n| n.get(&hn.to_lowercase())).copied();
-            let mut off = off;
-            if node.is_none() && hn.to_lowercase() != port {
-                node = parent_nodes.as_ref().and_then(|n| n.get(&port)).copied();
-                off = None;
-            }
-            if node.is_none() {
+            let (hn, at) = match parent_nodes.as_ref().and_then(|n| mount_of(n, &helpers, &port)) {
+                Some((hn, at)) => (Some(hn), Some(at)),
+                None => (None, None),
+            };
+            if at.is_none() {
                 if inherited {
                     continue; // an item's own default loadout is only shown where its model has the port node
                 }
                 *unplaced += 1;
             }
-            let m = node.map(|n| {
-                let m = compose(&parent_matrix, &n);
-                match off {
-                    Some(o) => compose(&m, &o),
-                    None => m,
-                }
-            });
+            let m = at.map(|at| compose(&parent_matrix, &at));
             let mut sub: Option<Vec<Dv>> = match eo.get("loadout") {
                 Some(l @ Dv::Obj(_)) => {
                     let ent = list(l.get("entries"));
@@ -532,7 +550,7 @@ impl<'a> Ships<'a> {
                         (Some(m), Some(_)) => Some(m.map(|v| round_n(v, 4))),
                         _ => None,
                     },
-                    helper: if node.is_some() { Some(hn) } else { None },
+                    helper: hn,
                     sel: "",
                 });
             }
@@ -669,5 +687,20 @@ mod gear_tests {
         assert_eq!(super::gear_cdf(&paths, "A_Ship_Blue", "front").as_deref(), Some("data/o/x/a_ship_landing_gear_front.cdf"));
         assert_eq!(super::gear_cdf(&paths, "A_Ship_Blue", "left"), None);
         assert_eq!(super::gear_cdf(&paths, "Other", "front"), None);
+    }
+}
+
+#[cfg(test)]
+mod mount_tests {
+    use super::*;
+
+    #[test]
+    fn a_port_mounts_at_its_helper_with_the_offset_else_at_its_own_node() {
+        let at = |x: f64| offset_matrix([x, 0.0, 0.0], [0.0; 3]);
+        let nodes: HashMap<String, Mat> = [("helper".to_string(), at(1.0)), ("plain".to_string(), at(2.0))].into_iter().collect();
+        let helpers: PortHelpers = [("a".to_string(), ("Helper".to_string(), Some(at(10.0)))), ("plain".to_string(), ("gone".to_string(), Some(at(10.0))))].into_iter().collect();
+        assert_eq!(mount_of(&nodes, &helpers, "a"), Some(("Helper".to_string(), at(11.0))));
+        assert_eq!(mount_of(&nodes, &helpers, "plain"), Some(("gone".to_string(), at(2.0))));
+        assert_eq!(mount_of(&nodes, &helpers, "other"), None);
     }
 }
