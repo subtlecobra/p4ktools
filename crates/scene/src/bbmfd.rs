@@ -31,7 +31,7 @@ const VAR_CANVAS: &str = "landscapecanvasguid";
 const VAR_VIEW_NAME: &str = "mfdviewname";
 const VAR_BACKGROUND: &str = "backgroundenabled";
 /// A display is drawn powered (INFERRED: the captures do not say, and a dark screen shows nothing).
-const VAR_POWER: &str = "/seatdashboard/powerstate";
+const VAR_POWER: &str = "seatdashboard/powerstate";
 const POWERED: f64 = 1.0;
 
 /// The parts of a display key: maker, view and aspect in hundredths.
@@ -105,7 +105,7 @@ pub fn mfd_json(d: &Dcb, key: &str, loc: TextOf) -> Option<Json> {
         (VAR_BACKGROUND.to_string(), Var::Bool(true)),
         (VAR_POWER.to_string(), Var::Num(POWERED)),
     ]);
-    let ctx = Ctx { d, loc, brand: brand.clone(), palette: pal, vars };
+    let ctx = Ctx { d, loc, brand: brand.clone(), palette: pal, vars, deep_styles: false };
     let widgets = flatten(&ctx, content);
     let colours: Map<String, Json> = PALETTE_ORDER.iter().filter_map(|n| ctx.palette.get(n).map(|c| (n.to_string(), json!(c)))).collect();
     Some(json!({

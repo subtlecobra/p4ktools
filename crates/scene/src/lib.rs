@@ -4,6 +4,7 @@
 pub mod atl;
 pub mod bbcanvas;
 pub mod bbflat;
+pub mod bbhud;
 pub mod bbmfd;
 pub mod bed;
 pub mod builder;

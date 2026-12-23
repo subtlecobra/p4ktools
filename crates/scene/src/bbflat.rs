@@ -25,16 +25,28 @@ const DECODE_DEPTH: usize = 16;
 const MAX_DEPTH: usize = 8;
 const NULL_INDEX: u32 = u32::MAX;
 const EMPTY_KEY: &str = "@LOC_EMPTY";
+/// Marks a bound value as a ready text, and parts its English from its Spanish.
+const LIT_MARK: char = '\u{1}';
+const LANGUAGE_SEPARATOR: char = '\u{2}';
+/// The brand styles given apply in this order when a context names several (`Ctx::brand`).
+const BRAND_SEPARATOR: char = ',';
 const PARAM_PREFIX: &str = "ParamInput";
 const BINDING_PREFIX: &str = "BuildingBlocks_Bindings";
 const CONDITION_PREFIX: &str = "BuildingBlocks_StyleSelectorCondition";
-const OPERATION_PREFIX: &str = "BindingsOperation_";
+const OPERATION_PREFIXES: [&str; 2] = ["BindingsOperation_", "BindingsOperations_"];
 const TAG_FIELDS: [&str; 5] = ["PrimaryStateTag", "SecondaryStateTag", "TertiaryStateTag", "QuarternaryStateTag", "QuinaryStateTag"];
 /// The text size of a heading style on a ship display, in canvas units, for a text field the records give no size. INFERRED: the
 /// display header's own size entry is 36; the other headings keep the steps between them.
 const HEADING_PX: [(&str, f64); 6] = [("Heading1", 36.0), ("Heading2", 32.0), ("Heading3", 28.0), ("Heading4", 24.0), ("Heading5", 21.0), ("Heading6", 18.0)];
 const DEFAULT_TEXT_PX: f64 = 20.0;
+/// The line of a ring the records give no width. INFERRED.
+/// The material of a surface other widgets are rendered into.
+const RTT_MATERIAL: &str = "default_rtt.mtl";
+const METER_STROKE: f64 = 4.0;
+/// The most component parameters a canvas widget hands down.
+const PARAM_SLOTS: usize = 16;
 const ANIMATION_MODIFIER: &str = "FieldModifierAnimation";
+const REVERSE_DIRECTION: &str = "Reverse";
 const RECORD_REF_FIELD: &str = "CanvasReferenceRecord";
 
 /// The value a binding variable is given (a text, a key or a record name, a flag, a number).
@@ -43,6 +55,8 @@ pub enum Var {
     Bool(bool),
     Num(f64),
     Str(String),
+    /// A text ready to show (a formatted number), not a localization key.
+    Lit(String),
 }
 
 impl Var {
@@ -50,19 +64,19 @@ impl Var {
         match self {
             Var::Bool(b) => *b,
             Var::Num(n) => *n != 0.0,
-            Var::Str(s) => !s.is_empty(),
+            Var::Str(s) | Var::Lit(s) => !s.is_empty(),
         }
     }
     fn num(&self) -> f64 {
         match self {
             Var::Bool(b) => f64::from(*b),
             Var::Num(n) => *n,
-            Var::Str(_) => 0.0,
+            Var::Str(_) | Var::Lit(_) => 0.0,
         }
     }
     fn text(&self) -> String {
         match self {
-            Var::Str(s) => s.clone(),
+            Var::Str(s) | Var::Lit(s) => s.clone(),
             Var::Num(n) => format!("{n}"),
             Var::Bool(_) => String::new(),
         }
@@ -78,6 +92,51 @@ pub struct Ctx<'a> {
     pub palette: HashMap<&'static str, Rgba>,
     /// Binding variables by lower-case name.
     pub vars: HashMap<String, Var>,
+    /// Whether the styles of a canvas reach the canvases nested in it, an animation whose timeline is a record of its own is run to
+    /// its end, the colours the styles give are applied and the empty inputs of a binding are passed over.  The head-up display needs all of it.  A cockpit display does not ask for it: its pages fade in from nothing by such
+    /// animations, which this reading would leave unseen.  It also turns a reversed animation to its start.
+    pub deep_styles: bool,
+}
+
+/// What the bindings of one canvas read: the parameters its canvas widget hands down, and the namespace its own variables are
+/// under (the `urlPostfix` of the canvas widgets around it, lower-case, ending in `/`; empty at the root).
+#[derive(Clone, Copy)]
+struct Scope<'a> {
+    params: &'a [Option<Var>],
+    ns: &'a str,
+}
+
+/// The variable a binding node names: under the canvas's namespace when the node inherits it and the name is not absolute.
+fn variable_name(node: &Value, ns: &str) -> String {
+    let name = text(node.get("binding")).to_lowercase();
+    match name.strip_prefix('/') {
+        Some(absolute) => absolute.to_string(),
+        None if flag(node.get("inheritsNamespace"), false) => format!("{ns}{name}"),
+        None => name,
+    }
+}
+
+/// The namespace under the one `ns` of a canvas widget with this `urlPostfix`.
+fn namespace(ns: &str, postfix: &str) -> String {
+    let postfix = postfix.trim_matches('/').to_lowercase();
+    if postfix.is_empty() {
+        ns.to_string()
+    } else {
+        format!("{ns}{postfix}/")
+    }
+}
+
+/// A number as a binding writes it: `places` decimals, at least `zeros` integer digits, trailing zeros kept or cut.
+fn number_text(x: f64, places: usize, zeros: usize, trailing: bool) -> String {
+    let mut t = format!("{x:.places$}");
+    if !trailing && t.contains('.') {
+        t = t.trim_end_matches('0').trim_end_matches('.').to_string();
+    }
+    let digits = t.trim_start_matches('-').split('.').next().map_or(0, str::len);
+    if digits < zeros {
+        t.insert_str(usize::from(t.starts_with('-')), &"0".repeat(zeros - digits));
+    }
+    t
 }
 
 /// What a style condition sees of a widget.
@@ -149,28 +208,29 @@ impl Ctx<'_> {
 
     // ---- bindings
 
-    fn input(&self, op: &Value, key: &str, params: &[Option<Var>], depth: usize) -> Option<Var> {
+    fn input(&self, op: &Value, key: &str, sc: Scope, depth: usize) -> Option<Var> {
         let v = op.get(key)?;
         let node = self.follow(v);
         node.as_obj()?;
-        self.eval(&node, params, depth + 1)
+        self.eval(&node, sc, depth + 1)
     }
 
     /// The value of a binding node, `None` for a node not read here (the field then keeps what the canvas gives).
-    fn eval(&self, node: &Value, params: &[Option<Var>], depth: usize) -> Option<Var> {
+    fn eval(&self, node: &Value, sc: Scope, depth: usize) -> Option<Var> {
         if depth > MAX_DEPTH {
             return None;
         }
         let name = struct_of(node);
-        let kind = name.strip_prefix(BINDING_PREFIX).or_else(|| name.strip_prefix(OPERATION_PREFIX))?;
-        let variable = || self.vars.get(&text(node.get("binding")).to_lowercase()).cloned();
+        let kind = name.strip_prefix(BINDING_PREFIX).or_else(|| OPERATION_PREFIXES.iter().find_map(|p| name.strip_prefix(p)))?;
+        let variable = || self.vars.get(&variable_name(node, sc.ns)).cloned();
+        let params = sc.params;
         let inputs = |key: &str| -> Vec<bool> {
             list(node, key)
                 .iter()
-                .map(|i| {
-                    let n = self.follow(i);
-                    self.eval(&n, params, depth + 1).is_some_and(|v| v.truthy())
-                })
+                .map(|i| self.follow(i))
+                // an empty slot of the list is no input
+                .filter(|n| n.as_obj().is_some() || !self.deep_styles)
+                .map(|n| self.eval(&n, sc, depth + 1).is_some_and(|v| v.truthy()))
                 .collect()
         };
         Some(match kind {
@@ -188,12 +248,12 @@ impl Ctx<'_> {
                     },
                 }
             }
-            "BooleanInvert" => Var::Bool(!self.input(node, "input", params, depth).is_some_and(|v| v.truthy())),
+            "BooleanInvert" => Var::Bool(!self.input(node, "input", sc, depth).is_some_and(|v| v.truthy())),
             "BooleanEvaluateAnd" => Var::Bool(inputs("inputs").iter().all(|&b| b)),
             "BooleanEvaluateOr" => Var::Bool(inputs("inputs").iter().any(|&b| b)),
-            "BooleanFromStringIsEmpty" => Var::Bool(self.input(node, "input", params, depth).map_or(true, |v| v.text().is_empty())),
+            "BooleanFromStringIsEmpty" => Var::Bool(self.input(node, "input", sc, depth).map_or(true, |v| v.text().is_empty())),
             "BooleanFromInteger" => {
-                let side = |k: &str| self.input(node, k, params, depth).map_or_else(|| num(node.get("value")), |v| v.num());
+                let side = |k: &str| self.input(node, k, sc, depth).map_or_else(|| num(node.get("value")), |v| v.num());
                 let (l, r) = (side("inputL"), side("inputR"));
                 Var::Bool(match text(node.get("type")) {
                     "Equal" => l == r,
@@ -206,27 +266,108 @@ impl Ctx<'_> {
                 })
             }
             "NumberFromBoolean" | "IntegerFromBoolean" => {
-                let (key, fallback) = if self.input(node, "input", params, depth)?.truthy() { ("inputTrue", "isTrue") } else { ("inputFalse", "isFalse") };
-                self.input(node, key, params, depth).unwrap_or_else(|| Var::Num(num(node.get(fallback))))
+                let (key, fallback) = if self.input(node, "input", sc, depth)?.truthy() { ("inputTrue", "isTrue") } else { ("inputFalse", "isFalse") };
+                self.input(node, key, sc, depth).unwrap_or_else(|| Var::Num(num(node.get(fallback))))
+            }
+            "BooleanFromNumber" => {
+                let l = self.input(node, "input", sc, depth).map_or(0.0, |v| v.num());
+                let r = self.input(node, "inputB", sc, depth).map_or_else(|| num(node.get("number")), |v| v.num());
+                Var::Bool(match text(node.get("type")) {
+                    "Equal" => l == r,
+                    "NotEqual" => l != r,
+                    "Greater" => l > r,
+                    "GreaterOrEqual" => l >= r,
+                    "Less" => l < r,
+                    "LessOrEqual" => l <= r,
+                    _ => return None,
+                })
+            }
+            "NumberArithmatic" | "IntegerArithmatic" => {
+                // one side may be the constant `amount`
+                let side = |keys: [&str; 2]| keys.iter().find_map(|k| self.input(node, k, sc, depth)).map_or_else(|| num(node.get("amount")), |v| v.num());
+                let (l, r) = (side(["input", "inputL"]), side(["inputB", "inputR"]));
+                Var::Num(match text(node.get("type")) {
+                    "Add" => l + r,
+                    "Sub" => l - r,
+                    "Mul" => l * r,
+                    "Div" if r != 0.0 => l / r,
+                    "Div" => 0.0,
+                    "Min" => l.min(r),
+                    "Max" => l.max(r),
+                    _ => return None,
+                })
+            }
+            "NumberClamp" => {
+                let x = self.input(node, "input", sc, depth).map_or(0.0, |v| v.num());
+                Var::Num(x.max(num(node.get("minValue"))).min(num(node.get("maxValue"))))
             }
             "TagFromBoolean" => {
-                let key = if self.input(node, "input", params, depth)?.truthy() { "isTrue" } else { "isFalse" };
-                Var::Str(node.get(key).and_then(tag_id).unwrap_or_default())
+                let on = self.input(node, "input", sc, depth)?.truthy();
+                let (nested, own) = if on { ("inputTrue", "isTrue") } else { ("inputFalse", "isFalse") };
+                self.input(node, nested, sc, depth).unwrap_or_else(|| Var::Str(node.get(own).and_then(tag_id).unwrap_or_default()))
             }
-            "TagFromIntegerSwitch" | "LocalizationFromIntegerSwitch" => {
-                let at = self.input(node, "input", params, depth).map_or(0.0, |v| v.num());
+            "TagFromIntegerSwitch" | "LocalizationFromIntegerSwitch" | "StringFromIntegerSwitch" | "BooleanFromIntegerSwitch" => {
+                let at = self.input(node, "input", sc, depth).map_or(0.0, |v| v.num());
                 // a case is a pair: the number and what it gives
                 let hit = list(node, "values").iter().map(|p| self.follow(p)).find(|p| num(p.get("first")) == at).and_then(|p| p.get("second").cloned());
                 let v = hit.or_else(|| node.get("defaultValue").cloned())?;
                 match (&v, kind) {
-                    (Value::Str(key), "LocalizationFromIntegerSwitch") => Var::Str(key.clone()),
+                    (v, "BooleanFromIntegerSwitch") => Var::Bool(matches!(v, Value::Bool(true))),
+                    (Value::Str(key), "LocalizationFromIntegerSwitch" | "StringFromIntegerSwitch") => Var::Str(key.clone()),
                     _ => Var::Str(tag_id(&v).unwrap_or_default()),
                 }
             }
-            // a number written as text would be a value nobody gave
-            "LocalizedFromInteger" | "LocalizedFromNumber" => Var::Str(String::new()),
+            "BooleanFromLocalizationIsEmpty" => Var::Bool(self.input(node, "input", sc, depth).map_or(true, |v| v.text().is_empty())),
+            // a number nobody gave writes no text
+            "LocalizedFromInteger" | "LocalizedFromNumber" => {
+                if !self.given(node, sc, depth) {
+                    return Some(Var::Lit(String::new()));
+                }
+                let x = self.input(node, "input", sc, depth).map_or(0.0, |v| v.num());
+                let places = num(node.get("nPlaces")) as usize;
+                let zeros = num(node.get("nZeros")).max(num(node.get("defaultNZeros"))) as usize;
+                Var::Lit(number_text(x, places, zeros, flag(node.get("trailingZeros"), false)))
+            }
+            "LocalizationCombine" => {
+                let side = |k: &str| self.input(node, k, sc, depth).map(|v| self.words(&v));
+                let value = self.words(&Var::Str(text(node.get("value")).to_string()));
+                let space = if flag(node.get("withSpace"), false) { " " } else { "" };
+                let (left, right) = (side("inputL"), side("inputR"));
+                // a unit alone, with nothing to measure, is not written
+                if [&left, &right].iter().any(|s| s.as_ref().is_some_and(|w| w[0].is_empty())) {
+                    return Some(Var::Lit(String::new()));
+                }
+                let join = |lang: usize| {
+                    let parts = [left.as_ref().map(|w| w[lang].clone()), Some(value[lang].clone()), right.as_ref().map(|w| w[lang].clone())];
+                    parts.into_iter().flatten().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(space)
+                };
+                Var::Lit([join(0), join(1)].join(&LANGUAGE_SEPARATOR.to_string()))
+            }
             _ => return None,
         })
+    }
+
+    /// Whether every variable read by the node's input tree was given.
+    fn given(&self, node: &Value, sc: Scope, depth: usize) -> bool {
+        if depth > MAX_DEPTH {
+            return true;
+        }
+        if node.get("binding").is_some() {
+            return self.vars.contains_key(&variable_name(node, sc.ns));
+        }
+        ["input", "inputB", "inputL", "inputR"].iter().filter_map(|k| node.get(k)).map(|v| self.follow(v)).all(|n| n.as_obj().is_none() || self.given(&n, sc, depth + 1))
+    }
+
+    /// The text of a value in English and Spanish: a ready text as it is (one per language when it holds both), a key looked up.
+    fn words(&self, v: &Var) -> [String; 2] {
+        match v {
+            Var::Lit(s) => {
+                let (en, es) = s.split_once(LANGUAGE_SEPARATOR).unwrap_or((s, s));
+                [en.to_string(), es.to_string()]
+            }
+            Var::Str(key) if key.starts_with('@') && key != PLACEHOLDER_KEY && key != EMPTY_KEY => (self.loc)(key).unwrap_or_default(),
+            _ => Default::default(),
+        }
     }
 
     // ---- styles
@@ -267,15 +408,24 @@ impl Ctx<'_> {
         })
     }
 
-    /// The values an animation holds after it ended: those of its last keyframe, none for one that loops or does not hold.
+    /// The values an animation holds after it ended: those of its last keyframe (the first of one that runs backwards), none for one that
+    /// loops or does not hold.
     fn end_values(&self, modifier: &Value) -> Vec<(String, Value)> {
         let Some(a) = modifier.get("value").map(|v| self.follow(v)) else { return Vec::new() };
         if text(a.get("fillMode")) != "Forward" || flag(a.get("loopIndefinitely"), false) {
             return Vec::new();
         }
-        let Some(timeline) = a.get("animationTimeline").map(|t| self.follow(t)) else { return Vec::new() };
+        let Some(mut timeline) = a.get("animationTimeline").map(|t| self.follow(t)) else { return Vec::new() };
+        // a timeline kept in a record of its own
+        if let Some(record) = timeline.get("timelineRecord").and_then(|r| self.record(r)).filter(|_| self.deep_styles) {
+            let value = self.record_value(record, DECODE_DEPTH);
+            let Some(inner) = value.get("timeline").map(|t| self.follow(t)) else { return Vec::new() };
+            timeline = inner;
+        }
         let frames: Vec<Value> = list(&timeline, "keyframes").iter().map(|k| self.follow(k)).collect();
-        let Some(last) = frames.iter().max_by(|x, y| num(x.get("percent")).total_cmp(&num(y.get("percent")))) else { return Vec::new() };
+        let in_order = |x: &&Value, y: &&Value| num(x.get("percent")).total_cmp(&num(y.get("percent")));
+        let end = if self.deep_styles && text(a.get("direction")) == REVERSE_DIRECTION { frames.iter().min_by(in_order) } else { frames.iter().max_by(in_order) };
+        let Some(last) = end else { return Vec::new() };
         list(last, "modifiers")
             .iter()
             .filter_map(|d| {
@@ -307,8 +457,10 @@ impl Ctx<'_> {
             .filter_map(|b| Some((self.short_name(self.record(self.follow(b).get("brandIdentifier")?)?), b)))
             .collect();
         let names: Vec<&str> = brands.iter().map(|(n, _)| n.as_str()).collect();
-        if let Some(pick) = brand_among(&self.brand, &names) {
-            out.extend(self.entries_of(brands.get(pick).map(|(_, b)| *b)));
+        for wanted in self.brand.split(BRAND_SEPARATOR) {
+            if let Some(pick) = brand_among(wanted, &names) {
+                out.extend(self.entries_of(brands.get(pick).map(|(_, b)| *b)));
+            }
         }
         out.extend(list(canvas, "embeddedStyles").iter().map(|e| self.follow(e)));
         out
@@ -358,6 +510,9 @@ struct Place<'a> {
     parent: i64,
     around: &'a [Sel],
     params: &'a [Option<Var>],
+    ns: &'a str,
+    /// The styles of the canvases around: they reach the widgets of the canvases nested in them, under those canvases' own.
+    inherited: &'a [Value],
 }
 
 fn size_json(w: Option<&Value>, over: Option<f64>) -> Json {
@@ -407,7 +562,18 @@ fn label_json(ctx: &Ctx, w: &Value, fields: &Fields) -> Json {
     if p.is_some_and(|p| !flag(p.get("show"), true)) {
         return Json::Null;
     }
-    let bound = fields.get("ParamInput0").and_then(Value::as_str);
+    let style = || json!({"style": text(p.and_then(|p| p.get("style"))), "upper": text(p.and_then(|p| p.get("caseModifier"))) == "Upper"});
+    let bound = fields.get("ParamInput0").or_else(|| fields.get("Text")).and_then(Value::as_str);
+    if let Some(ready) = bound.and_then(|b| b.strip_prefix(LIT_MARK)) {
+        let [en, es] = ctx.words(&Var::Lit(ready.to_string()));
+        if en.is_empty() {
+            return Json::Null;
+        }
+        let mut o = style();
+        o["en"] = json!(en);
+        o["es"] = json!(es);
+        return o;
+    }
     let key = bound.unwrap_or_else(|| text(p.and_then(|p| p.get("label"))));
     // a bound empty text shows nothing; a placeholder nobody filled shows nothing either
     if key.is_empty() || key == PLACEHOLDER_KEY || key == EMPTY_KEY {
@@ -442,7 +608,8 @@ fn expand(ctx: &Ctx, rec: usize, place: &Place, depth: usize, out: &mut Vec<Json
     let ids: Vec<(u32, u32)> = list(&ctx.record_value(rec, 0), "scene").iter().map(|v| pointer(Some(v)).unwrap_or((NULL_INDEX, 0))).collect();
     let scene = list(&canvas, "scene");
     let skip = templates(scene);
-    let entries = ctx.style_entries(&canvas);
+    let mut entries = place.inherited.to_vec();
+    entries.extend(ctx.style_entries(&canvas));
     let pos: HashMap<(u32, u32), usize> = ids.iter().enumerate().map(|(n, &id)| (id, n)).collect();
     let mut ops: HashMap<usize, Vec<&Value>> = HashMap::new();
     for op in list(&canvas, "operations") {
@@ -467,9 +634,9 @@ fn expand(ctx: &Ctx, rec: usize, place: &Place, depth: usize, out: &mut Vec<Json
     for v in kids.values_mut() {
         v.sort_by(|&a, &b| num(scene[a].get("layer")).total_cmp(&num(scene[b].get("layer"))).then(a.cmp(&b)));
     }
-    let tree = Tree { scene, kids, ops, entries };
+    let tree = Tree { scene, kids, ops, entries, pos };
     for &n in tree.kids.get(&None).map_or(&[][..], Vec::as_slice) {
-        widget(ctx, &tree, n, place.parent, place.around, place.params, depth, out);
+        widget(ctx, &tree, n, place.parent, place.around, Scope { params: place.params, ns: place.ns }, depth, out);
     }
 }
 
@@ -478,10 +645,11 @@ struct Tree<'a> {
     kids: HashMap<Option<usize>, Vec<usize>>,
     ops: HashMap<usize, Vec<&'a Value>>,
     entries: Vec<Value>,
+    pos: HashMap<(u32, u32), usize>,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], params: &[Option<Var>], depth: usize, out: &mut Vec<Json>) {
+fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], sc: Scope, depth: usize, out: &mut Vec<Json>) {
     let Some(w) = tree.scene.get(n) else { return };
     let kind = struct_of(w).strip_prefix(CANVAS_STRUCT_PREFIX).unwrap_or("");
     let mut sel = Sel { kind: selector_kind(kind), tags: list(w, "styleTags").iter().filter_map(tag_id).collect() };
@@ -489,7 +657,7 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], params:
     let mut bound: Vec<(&str, Var)> = vec![];
     for op in tree.ops.get(&n).into_iter().flatten() {
         let field = text(op.get("field"));
-        let Some(value) = op.get("input").map(|i| ctx.follow(i)).and_then(|node| ctx.eval(&node, params, 0)) else { continue };
+        let Some(value) = op.get("input").map(|i| ctx.follow(i)).and_then(|node| ctx.eval(&node, sc, 0)) else { continue };
         if TAG_FIELDS.contains(&field) {
             sel.tags.extend(Some(value.text()).filter(|t| !t.is_empty()));
         } else {
@@ -511,7 +679,8 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], params:
             }
             match m.get("field") {
                 Some(Value::Str(name)) => {
-                    if let Some(v) = m.get("value") {
+                    // a colour is given as such, not as a value
+                    if let Some(v) = m.get("value").or_else(|| m.get("color").filter(|_| ctx.deep_styles)) {
                         fields.values.insert(name.clone(), v.clone());
                     }
                 }
@@ -534,6 +703,7 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], params:
             Var::Bool(b) => Value::Bool(*b),
             Var::Num(x) => Value::Float(*x),
             Var::Str(s) => Value::Str(s.clone()),
+            Var::Lit(s) => Value::Str(format!("{LIT_MARK}{s}")),
         };
         // an empty reference keeps the canvas's own
         if *field == RECORD_REF_FIELD && !value.truthy() {
@@ -560,6 +730,9 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], params:
     let background = w.get("background");
     // a picture the game renders while it runs has nothing to show, not even its background
     let shows_bg = kind != "WidgetRuntimeImage" && on("EnableBackground", background.is_some_and(|b| flag(b.get("enable"), false))) && text(w.get("rendererType")) != "None";
+    // A surface of the render-to-texture material shows what is drawn into it (the widgets it holds), not its own colour.
+    let holder = text(w.get("primitiveSettings").and_then(|p| p.get("primitiveMaterialPath"))).to_ascii_lowercase().ends_with(RTT_MATERIAL);
+    let shows_bg = shows_bg && !(holder && kind == "WidgetCard");
     let bg = shows_bg.then(|| colour_field(ctx, &fields, "BackgroundColor", background.and_then(|b| b.get("color")))).flatten();
     let mut o = Map::new();
     o.insert("kind".into(), json!(kind));
@@ -574,6 +747,10 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], params:
     o.insert("pos".into(), json!(xy("position", "PositionX", "PositionY")));
     // the list is already in painting order
     o.insert("layer".into(), json!(0));
+    let turn = fields.num("OrientationZ").unwrap_or_else(|| num(w.get("orientation").and_then(|o| o.get("z"))));
+    if turn != 0.0 {
+        o.insert("rot".into(), json!(turn));
+    }
     // alpha is inherited from the widgets around
     let inherited = usize::try_from(parent).ok().filter(|_| flag(w.get("inheritsAlpha"), true)).and_then(|p| out.get(p)).and_then(|p: &Json| p["alpha"].as_f64());
     let alpha = fields.num("Alpha").unwrap_or_else(|| w.get("alpha").and_then(Value::as_f64).unwrap_or(1.0));
@@ -595,23 +772,43 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], params:
     }
     let fill = || colour_field(ctx, &fields, "FillColor", w.get("colorStyleOverride"));
     match kind {
-        "WidgetTextField" => {
+        "WidgetCircle" | "WidgetRadialProgressMeter" => {
+            let meter = kind == "WidgetRadialProgressMeter";
+            let number = |field: &str, own: &str, or: f64| fields.num(field).unwrap_or_else(|| w.get(own).and_then(Value::as_f64).unwrap_or(or));
+            let paint = |flag_field: &str, own: &str, field: &str, colour: &str| {
+                (meter || on(flag_field, flag(w.get(own), false))).then(|| colour_field(ctx, &fields, field, w.get(colour))).flatten()
+            };
+            // a meter's value is its component's first parameter
+            let progress = if meter { fields.num("ParamInput0").unwrap_or_else(|| number("Progress", "progress", 1.0)) } else { number("Progress", "progress", 1.0) };
+            let stroke = paint("DoStroke", "doStroke", "StrokeColor", "strokeColor").or_else(|| meter.then(|| ctx.palette.get("Base").copied()).flatten());
+            o.insert(
+                "circle".into(),
+                json!({"fill": paint("DoFill", "doFill", "FillColor", "fillColor").filter(|_| !meter), "stroke": stroke,
+                    "width": number("StrokeWidth", "strokeWidth", METER_STROKE), "start": number("StartAngle", "startAngle", 0.0), "progress": progress,
+                    "segments": number("Segments", "segments", 1.0), "gap": number("GapAngle", "gapAngle", 0.0), "flip": on("Flip", flag(w.get("flip"), false))}),
+            );
+        }
+        "WidgetTextField" | "WidgetText" => {
             let label = label_json(ctx, w, &fields);
             if !label.is_null() {
                 o.insert("label".into(), label);
                 o.insert("color".into(), json!(fill().or_else(|| ctx.palette.get("Base").copied())));
                 o.insert("textAlign".into(), json!(text(w.get("textAlignment"))));
+                let font = w.get("fontStyle").and_then(|f| ctx.record(f)).map_or_else(String::new, |r| ctx.short_name(r));
+                o.insert("font".into(), json!(font));
                 let heading = text(w.get("labelProperties").and_then(|p| p.get("style")));
                 let px = fields.num("FontSize").filter(|_| !on("AutoFontSize", false));
                 o.insert("size".into(), json!(px.unwrap_or_else(|| HEADING_PX.iter().find(|(h, _)| *h == heading).map_or(DEFAULT_TEXT_PX, |(_, px)| *px))));
             }
         }
         "WidgetCustomShape" | "WidgetIcon" | "WidgetImage" => {
-            let svg_fill = w.get("svgFill");
+            // a custom shape names its picture itself, other widgets in their fill
+            let svg_fill = if text(w.get("svgPath")).is_empty() { w.get("svgFill") } else { Some(w) };
             let svg = fields.get("SvgPath").and_then(Value::as_str).unwrap_or_else(|| text(svg_fill.and_then(|s| s.get("svgPath"))));
             // a style can give an icon its picture through the component's first parameter
             let icon = fields.get("ParamInput0").and_then(Value::as_str).filter(|p| p.ends_with(".svg"));
-            let path = [icon.unwrap_or(""), svg, fields.get("ImagePath").and_then(Value::as_str).unwrap_or_else(|| text(w.get("imagePath")))]
+            let custom = w.get("iconProperties").map_or("", |p| text(p.get("customIcon")));
+            let path = [icon.unwrap_or(""), svg, custom, fields.get("ImagePath").and_then(Value::as_str).unwrap_or_else(|| text(w.get("imagePath")))]
                 .into_iter()
                 .find(|p| !p.is_empty());
             if let Some(path) = path {
@@ -625,6 +822,9 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], params:
                     o.insert("contain".into(), json!(text(svg_fill.and_then(|s| s.get("scalingBehavior"))) == "Contain"));
                     let flip = |field: &str, own: &str| on(field, svg_fill.is_some_and(|s| flag(s.get(own), false)));
                     o.insert("flip".into(), json!([flip("SvgFlipHorizontal", "flipHorizontal"), flip("SvgFlipVertical", "flipVertical")]));
+                } else if let Some(c) = fill().filter(|_| ctx.deep_styles) {
+                    // a picture is multiplied by the colour a style gives it
+                    o.insert("tint".into(), json!(c));
                 }
             }
         }
@@ -636,23 +836,44 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], params:
     let mut inside: Vec<Sel> = around.to_vec();
     inside.push(sel);
     for &k in tree.kids.get(&Some(n)).map_or(&[][..], Vec::as_slice) {
-        widget(ctx, tree, k, at, &inside, params, depth, out);
+        widget(ctx, tree, k, at, &inside, sc, depth, out);
+    }
+    // a clone draws the widget it copies, with that one's children
+    if kind == "WidgetClone" && depth < MAX_DEPTH {
+        if let Some(&target) = pointer(w.get("target")).and_then(|p| tree.pos.get(&p)) {
+            widget(ctx, tree, target, at, &inside, sc, depth + 1, out);
+        }
     }
     if kind == "WidgetCanvas" && depth < MAX_DEPTH && on("Instantiated", flag(w.get("instantiated"), true)) {
         let reference = fields.get(RECORD_REF_FIELD).or_else(|| w.get("canvas"));
         if let Some(child) = reference.and_then(|r| ctx.record(r)) {
             // the parameters the canvas widget hands down, by slot
             let mut handed: Vec<Option<Var>> = vec![];
-            for (field, value) in &bound {
-                if let Some(slot) = field.strip_prefix(PARAM_PREFIX).and_then(|s| s.parse::<usize>().ok()).filter(|&s| s < 16) {
+            let mut hand = |field: &str, value: Var| {
+                if let Some(slot) = field.strip_prefix(PARAM_PREFIX).and_then(|s| s.parse::<usize>().ok()).filter(|&s| s < PARAM_SLOTS) {
                     if handed.len() <= slot {
                         handed.resize(slot + 1, None);
                     }
-                    handed[slot] = Some(value.clone());
+                    handed[slot] = Some(value);
                 }
+            };
+            // the values the widget itself gives, and over them what its bindings write
+            for given in list(w, "paramInputValues") {
+                let given = ctx.follow(given);
+                let value = match given.get("value") {
+                    Some(Value::Bool(b)) => Var::Bool(*b),
+                    Some(Value::Str(s)) => Var::Str(s.clone()),
+                    Some(v) => Var::Num(v.as_f64().unwrap_or(0.0)),
+                    None => continue,
+                };
+                hand(text(given.get("parameter")), value);
+            }
+            for (field, value) in &bound {
+                hand(field, value.clone());
             }
             // the nested canvas fills the widget's box
-            let root = Place { parent: at, around: &inside, params: &handed };
+            let ns = namespace(sc.ns, text(w.get("urlPostfix")));
+            let root = Place { parent: at, around: &inside, params: &handed, ns: &ns, inherited: if ctx.deep_styles { &tree.entries } else { &[] } };
             expand(ctx, child, &root, depth + 1, out);
         }
     }
@@ -661,7 +882,7 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], params:
 /// The widgets of the canvas `rec` drawn on a canvas of its own.
 pub fn flatten(ctx: &Ctx, rec: usize) -> Vec<Json> {
     let mut out = vec![];
-    expand(ctx, rec, &Place { parent: -1, around: &[], params: &[] }, 0, &mut out);
+    expand(ctx, rec, &Place { parent: -1, around: &[], params: &[], ns: "", inherited: &[] }, 0, &mut out);
     out
 }
 
@@ -709,5 +930,23 @@ mod tests {
         assert_eq!(tag_id(&Value::Str("Tag.ab-cd".into())).as_deref(), Some("ab-cd"));
         assert_eq!(tag_id(&Value::Ref(NULL_INDEX, "x".into())), None);
         assert_eq!(tag_id(&Value::Str("null".into())), None);
+    }
+
+    #[test]
+    fn numbers_are_written_as_the_binding_asks() {
+        assert_eq!(number_text(36.5, 1, 0, false), "36.5");
+        assert_eq!(number_text(36.0, 1, 0, false), "36");
+        assert_eq!(number_text(36.0, 1, 0, true), "36.0");
+        assert_eq!(number_text(-7.0, 0, 3, false), "-007");
+    }
+
+    #[test]
+    fn a_variable_is_under_the_namespace_of_its_canvas_unless_absolute() {
+        let node = |name: &str, inherits: bool| obj("N", vec![("binding", Value::Str(name.into())), ("inheritsNamespace", Value::Bool(inherits))]);
+        let ns = namespace(&namespace("", "/stateattributes/[0007]"), "");
+        assert_eq!(ns, "stateattributes/[0007]/");
+        assert_eq!(variable_name(&node("MainState", true), &ns), "stateattributes/[0007]/mainstate");
+        assert_eq!(variable_name(&node("MainState", false), &ns), "mainstate");
+        assert_eq!(variable_name(&node("/Visor.IsActive", true), &ns), "visor.isactive");
     }
 }
