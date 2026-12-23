@@ -56,6 +56,9 @@ use crate::texserve::{self, TexRef, TextureHost};
 /// The numbers of the materials made for screens with a display canvas start here, above every material of a model.
 const DISPLAY_MATERIALS: i64 = 1_000_000;
 
+/// The longest chain of loadout items on items followed up to the hull.
+const EXTRA_DEPTH: usize = 8;
+
 /// per geometry; zones are drawn from the GPU.  EMPIRICAL: the ANVL Lightning F8 hull has 354,651 render triangles, and the former
 /// 200,000 cut dropped the nodes at the end of the file (both wings)
 pub const ZONE_RENDER_TRIS: usize = 4_000_000;
@@ -251,6 +254,9 @@ pub struct ZoneSpec {
     /// archive path of the exterior model (drawn at the origin)
     pub hull: Option<String>,
     pub extras: Vec<Extra>,
+    /// Groups of hull parts (the CRC-32 of each part's node name, see `split`) that are compiled as geometries of their own,
+    /// so that a viewer can take one off the hull or move it; the loadout items on a group go with it.
+    pub splits: Vec<Vec<u32>>,
     /// Containers that place `entry` among others (its parent's file, a plain zone only): the containers they place at the very same
     /// spot as `entry` light it too, because the game places a room's shell and its lamps as sibling containers (see `companion_lights`).
     pub lights_in: Vec<String>,
@@ -324,6 +330,8 @@ pub struct Geom {
 pub struct SubSpec {
     pub inside: bool,
     pub nodes: Vec<usize>,
+    /// the group of hull parts these nodes are (`ZoneSpec::splits`), by its first hash
+    pub part: Option<u32>,
 }
 
 impl SubSpec {
@@ -361,6 +369,9 @@ impl Geom {
         if let Some(s) = &self.sub {
             g.insert("sub".into(), json!([if s.inside { "in" } else { "out" }, s.nodes]));
         }
+        if let Some(p) = self.sub.as_ref().and_then(|s| s.part) {
+            g.insert("part".into(), json!(p));
+        }
         if let Some(u) = &self.ui {
             g.insert("ui".into(), json!(u));
         }
@@ -376,6 +387,7 @@ impl Geom {
             Some(s) => Some(SubSpec {
                 inside: s.get(0)?.as_str()? == "in",
                 nodes: s.get(1)?.as_array()?.iter().map(|n| n.as_u64().map(|n| n as usize)).collect::<Option<Vec<_>>>()?,
+                part: v.get("part").and_then(Value::as_u64).and_then(|p| u32::try_from(p).ok()),
             }),
             None => None,
         };
@@ -417,6 +429,8 @@ struct Rec {
     car: Option<usize>,
     /// a loadout item (hangs on a helper of its parent item) or an entity hung on a helper of another entity of its container
     ride: Option<RideRec>,
+    /// the group of hull parts a loadout item goes with (`ZoneSpec::splits`)
+    part: Option<u32>,
 }
 
 /// Identity of an entity / loadout item for the `ride` links: the loadout uid, or ("e", container instance, entity GUID).
@@ -505,7 +519,7 @@ fn place_cars(p4k: &P4k, out: &mut Vec<Rec>, stats: &mut Stats, isrc: Option<&dy
         let n = recs.len();
         cars.push(Car { box_: elevator::car_box(&vols, &s0), plan: pl, leaves: vec![], id, panel, n });
         for r in recs {
-            out.push(Rec { name: r.geometry, m: r.matrix, mtl: r.mtl, pal: r.pal, tag: r.tag, canvas: r.canvas, car: Some(id), ride: None });
+            out.push(Rec { name: r.geometry, m: r.matrix, mtl: r.mtl, pal: r.pal, tag: r.tag, canvas: r.canvas, car: Some(id), ride: None, part: None });
         }
     }
     cars
@@ -1016,7 +1030,10 @@ impl<'a> Zone<'a> {
         let mut wear_floor: HashMap<String, Option<(f64, f64)>> = HashMap::new(); // geometry name -> (wear, dirt) authored on a loadout item's record
         let ship_pal = spec.livery.as_ref().and_then(|l| l.palette.clone());
         let mut out: Vec<Rec> = vec![];
+        // the hull compiled in pieces (`ZoneSpec::splits`): its record's name and its nodes' groups
+        let mut cut: Option<(String, crate::split::Split)> = None;
         let to_rec = |i: Instance| Rec {
+            part: None,
             name: i.geometry,
             m: i.matrix,
             mtl: i.mtl,
@@ -1081,7 +1098,7 @@ impl<'a> Zone<'a> {
                 // and gets its logo, without it a grey placeholder).
                 for x in &spec.extras {
                     match gidx_get(p4k, &x.path) {
-                        Some(ge) => out.push(Rec { name: ge.name.to_string(), m: x.matrix, mtl: None, pal: x.pal.clone().filter(|p| !p.is_empty()), tag: None, canvas: None, car: None, ride: None }),
+                        Some(ge) => out.push(Rec { name: ge.name.to_string(), m: x.matrix, mtl: None, pal: x.pal.clone().filter(|p| !p.is_empty()), tag: None, canvas: None, car: None, ride: None, part: None }),
                         None => stats.notes.push(format!("the added model {} is not in the archive", x.path)),
                     }
                 }
@@ -1102,8 +1119,24 @@ impl<'a> Zone<'a> {
                     }
                 }
                 let hull = spec.hull.as_deref().filter(|h| !h.is_empty()).and_then(|h| gidx_get(p4k, h));
+                // a hull compiled in pieces: which group each of its nodes, and so each item hung on them, belongs to
+                cut = hull.filter(|_| !spec.splits.is_empty()).and_then(|h| {
+                    let cgf = ivo::parse_cgf(&p4k.read(h).ok()?, false).ok()?;
+                    Some((h.name.to_string(), crate::split::Split::new(&cgf.nodes, &spec.splits)))
+                });
+                let part_of = |x: &Extra| -> Option<u32> {
+                    let (_, split) = cut.as_ref()?;
+                    let mut top = x;
+                    for _ in 0..EXTRA_DEPTH {
+                        match top.parent.and_then(|p| spec.extras.iter().find(|o| o.uid == Some(p))) {
+                            Some(up) => top = up,
+                            None => break,
+                        }
+                    }
+                    [&top.helper, &top.port].into_iter().flatten().find_map(|n| split.group_at(n))
+                };
                 if let Some(h) = hull {
-                    out.push(Rec { name: h.name.to_string(), m: IDENT, mtl: spec.livery.as_ref().and_then(|l| l.material.clone()), pal: ship_pal.clone(), tag: None, canvas: None, car: None, ride: None });
+                    out.push(Rec { name: h.name.to_string(), m: IDENT, mtl: spec.livery.as_ref().and_then(|l| l.material.clone()), pal: ship_pal.clone(), tag: None, canvas: None, car: None, ride: None, part: None });
                 } else if let Some(h) = spec.hull.as_deref().filter(|h| !h.is_empty()) {
                     stats.notes.push(format!("the ship's hull model {} is not in the archive", h));
                 }
@@ -1122,7 +1155,7 @@ impl<'a> Zone<'a> {
                     let ride = x.uid.map(|u| RideRec { uid: Key::U(u), parent: x.parent.map(Key::U), helper: x.helper.clone(), att: false });
                     let tag = desc.map(|d| Tag { cls: cls.unwrap().to_string(), name: x.port.clone(), d, scope: None, guid: None, links: vec![], uid: x.uid, parent: x.parent });
                     let ipal = x.pal.clone().filter(|p| !p.is_empty()).or_else(|| ship_pal.clone()); // an item's own palette first
-                    out.push(Rec { name: ge.name.to_string(), m: x.matrix, mtl: None, pal: ipal, tag, canvas: None, car: None, ride });
+                    out.push(Rec { name: ge.name.to_string(), m: x.matrix, mtl: None, pal: ipal, tag, canvas: None, car: None, ride, part: part_of(x) });
                 }
             }
         }
@@ -1260,6 +1293,16 @@ impl<'a> Zone<'a> {
             if let Some(p) = r.pal.as_deref().filter(|p| !p.is_empty()) {
                 pal_count.add(p);
             }
+            if let Some((_, split)) = cut.as_ref().filter(|(name, _)| *name == r.name && r.part.is_none() && r.ride.is_none() && tag.is_none() && r.m == IDENT) {
+                // the hull in pieces: a geometry for each group of parts and one for what is in none
+                for (part, nodes) in split.groups() {
+                    let sub = Some(SubSpec { inside: true, nodes, part: Some(part) });
+                    by_key.entry((r.name.clone(), ov.clone(), sub, ui.clone())).or_default().push((i, clink));
+                }
+                let rest = Some(SubSpec { inside: false, nodes: split.grouped(), part: None });
+                by_key.entry((r.name.clone(), ov.clone(), rest, ui.clone())).or_default().push((i, clink));
+                continue;
+            }
             let dg: Option<Arc<Dg>> = match (&tag, cat) {
                 (Some(t), Some(c)) if t.d.kind == "door" => c.door_groups(&src, &r.name),
                 (Some(t), Some(c)) if matches!(t.d.kind, "seat" | "turret" | "aim") => c.seat_groups(&src, &r.name, &t.d), // a seat whose model has a chair part that moves, or a turret's rotating joints
@@ -1285,11 +1328,11 @@ impl<'a> Zone<'a> {
                     ents_by_uid.insert(Key::E(t.scope.unwrap_or(0), g.to_lowercase()), ei);
                 }
                 for (gi, grp) in dg.groups.iter().enumerate() {
-                    let sub = Some(SubSpec { inside: true, nodes: grp.nodes.clone() });
+                    let sub = Some(SubSpec { inside: true, nodes: grp.nodes.clone(), part: r.part });
                     by_key.entry((r.name.clone(), ov.clone(), sub, ui.clone())).or_default().push((i, Some(Link { to: LinkTo::Leaves(ei), gi: Some(gi) })));
                 }
                 if dg.rest.as_ref().map_or(false, |v| !v.is_empty()) {
-                    let sub = Some(SubSpec { inside: false, nodes: dg.moving.clone() });
+                    let sub = Some(SubSpec { inside: false, nodes: dg.moving.clone(), part: r.part });
                     by_key.entry((r.name.clone(), ov.clone(), sub, ui.clone())).or_default().push((i, clink));
                 }
                 tagged.push(Tagged { tag: t, m: r.m, geo: r.name.clone(), dg: Some(dg), leaves: vec![], car: r.car, riders: vec![] });
@@ -1316,7 +1359,8 @@ impl<'a> Zone<'a> {
                     }
                 }
             }
-            by_key.entry((r.name.clone(), ov.clone(), None, ui.clone())).or_default().push((i, link));
+            let whole = r.part.map(|p| SubSpec { inside: false, nodes: Vec::new(), part: Some(p) });
+            by_key.entry((r.name.clone(), ov.clone(), whole, ui.clone())).or_default().push((i, link));
         }
         st.mark("split (overrides, door/seat groups)");
         let slots: HashMap<&str, usize> = pal_count.sorted_desc().into_iter().take(PAL_SLOTS - 1).enumerate().map(|(i, (p, _))| (p, i + 1)).collect();
@@ -1383,7 +1427,9 @@ impl<'a> Zone<'a> {
                     let g = register(name, n, -1, &mut geoms);
                     let dot = name.rfind('.').unwrap_or(name.len());
                     let (stem, ext) = (&name[..dot], &name[dot + 1..]);
-                    for k in 1..=LOD_MAX {
+                    // (the groups of a hull in pieces are told by node numbers, which a detail file need not share)
+                    let grouped = sub.is_some() && cut.as_ref().is_some_and(|c| c.0 == *name);
+                    for k in 1..=if grouped { 0 } else { LOD_MAX } {
                         let lod = format!("{}_lod{}.{}", stem, k, ext);
                         if !src.contains(&lod) {
                             break;
@@ -2628,9 +2674,9 @@ mod tests {
     fn sub_keys_sort() {
         // the geometry keys sort by the key text of the sub tuple: "('in'..." < "('out'..." < "None"
         assert_eq!(SubSpec::repr(&None), "None");
-        assert_eq!(SubSpec::repr(&Some(SubSpec { inside: true, nodes: vec![7] })), "('in', (7,))");
-        assert_eq!(SubSpec::repr(&Some(SubSpec { inside: false, nodes: vec![1, 2, 3] })), "('out', (1, 2, 3))");
-        assert!(SubSpec::repr(&Some(SubSpec { inside: true, nodes: vec![1] })) < SubSpec::repr(&None));
+        assert_eq!(SubSpec::repr(&Some(SubSpec { inside: true, nodes: vec![7], part: None })), "('in', (7,))");
+        assert_eq!(SubSpec::repr(&Some(SubSpec { inside: false, nodes: vec![1, 2, 3], part: None })), "('out', (1, 2, 3))");
+        assert!(SubSpec::repr(&Some(SubSpec { inside: true, nodes: vec![1], part: None })) < SubSpec::repr(&None));
     }
 
     #[test]
