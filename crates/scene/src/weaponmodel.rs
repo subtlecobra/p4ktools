@@ -551,8 +551,15 @@ fn glow_re() -> &'static Regex {
     R.get_or_init(|| Regex::new(r"(?i)glow|emiss|light|lamp|\bled\b|illum|screen|display").unwrap())
 }
 
+/// Whether a material description is a head-up plane with no picture of its own: a `UIPlane` (the holographic panel above a multi-tool's
+/// head), on which the game draws a UI while the item is used.  Nothing draws that UI on an item here, so the plane would be a bare
+/// dark quad sticking out of the item.
+fn is_empty_hud(base: &Value) -> bool {
+    base["rtt"].as_str() == Some("hud") && base["tex"].as_i64().map_or(true, |t| t < 0)
+}
+
 /// `{materials: [{color, emissive, opacity, alpha_test, tex, name, ...}], textures: [...]}` for `slots` with the tint palette `palette` and, for
-/// the 'body' slots, the material file `material` instead of the model's.  NoDraw slots get opacity 0.  `looks` = {slot src: look} for the
+/// the 'body' slots, the material file `material` instead of the model's.  NoDraw slots and empty head-up planes get opacity 0.  `looks` = {slot src: look} for the
 /// attachments (a src without an entry is tinted with nothing).  `lazy` (the item pages): textures are not embedded; layered materials carry
 /// `layered` and `pal`, plain ones their diffuse map as `tex`.
 pub fn slot_materials(p4k: &P4k, items: &ItemMaterials, slots: &[Slot], palette: Option<&str>, material: Option<&str>, with_textures: bool,
@@ -593,7 +600,7 @@ pub fn slot_materials(p4k: &P4k, items: &ItemMaterials, slots: &[Slot], palette:
         for k in ["name", "color", "emissive", "opacity", "alpha_test", "tex"] {
             m.insert(k.into(), base[k].clone());
         }
-        if base.get("nodraw") == Some(&Value::Bool(true)) {
+        if base.get("nodraw") == Some(&Value::Bool(true)) || is_empty_hud(&base) {
             m.insert("opacity".into(), json!(0.0));
         }
         if lazy {
@@ -724,6 +731,14 @@ pub fn slot_materials(p4k: &P4k, items: &ItemMaterials, slots: &[Slot], palette:
 mod tests {
     use super::*;
     use p4k_formats::mtl::SubMaterial;
+
+    #[test]
+    fn only_a_head_up_plane_without_a_picture_is_hidden() {
+        assert!(is_empty_hud(&json!({"rtt": "hud", "tex": -1})));
+        assert!(!is_empty_hud(&json!({"rtt": "hud", "tex": 3})));
+        assert!(!is_empty_hud(&json!({"rtt": "screen", "tex": -1})));
+        assert!(!is_empty_hud(&json!({"tex": -1})));
+    }
 
     #[test]
     fn a_material_file_names_the_palette_of_an_object_with_none() {
