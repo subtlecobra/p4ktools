@@ -53,6 +53,7 @@ pub mod shaders;
 pub mod planet;
 pub mod planetbase;
 pub mod planetsurface;
+pub mod planetweather;
 pub mod planetsky;
 pub mod ships;
 pub mod skybox;
