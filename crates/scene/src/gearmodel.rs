@@ -25,6 +25,10 @@ use crate::weapons::Weapons;
 type SlotIndex = HashMap<(String, Option<(String, i64)>), usize>;
 
 pub const SKIN_TONE: [f64; 3] = [0.78, 0.60, 0.50];
+/// The file types of a model that is one rigid piece.
+const RIGID_EXTS: [&str; 2] = [".cga", ".cgf"];
+/// The body whose bones say what a skeleton of the player's has (both sexes name them alike).
+const BODY_SKELETON_SEX: &str = "male";
 pub const BACK_ROTATION: Mat = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
 pub fn body_file(sex: &str) -> &'static str {
@@ -172,6 +176,35 @@ pub fn skeleton_frames(p4k: &P4k, sex: &str) -> HashMap<String, Mat> {
     bones.iter().map(|b| (b.name.to_lowercase(), wm::row_major(b.aq, b.ap))).collect()
 }
 
+/// Whether a model is made of parts that a character's bone or port carries as one, in a frame of its own, not in the body's bind pose: a
+/// rigid model (`.cga`, `.cgf`), or a character definition (`.cdf`) on such a model or on a skeleton with none of the player's bones
+/// (EMPIRICAL: the CLDA heavy backpack, whose `.skin` lies about its own origin).  The backpacks are made so.
+pub fn own_frame(p4k: &P4k, path: &str) -> bool {
+    let low = path.to_lowercase();
+    if is_rigid_file(&low) {
+        return true;
+    }
+    if !low.ends_with(".cdf") {
+        return false;
+    }
+    let Some(cdf) = p4k.find_path(path, ".cdf").and_then(|e| p4k.read(e).ok()).and_then(|d| p4k_formats::cdf::parse_cdf(&d).ok()) else { return false };
+    if is_rigid_file(&cdf.model.to_lowercase()) {
+        return true;
+    }
+    let Some(bones) = p4k.find_path(&cdf.model, ".chr").and_then(|e| p4k.read(e).ok()).and_then(|b| skeleton::parse_bones(&b).ok()) else { return false };
+    let body = skeleton_frames(p4k, BODY_SKELETON_SEX);
+    shares_no_bone(bones.iter().map(|b| b.name.as_str()), &body)
+}
+
+fn is_rigid_file(low: &str) -> bool {
+    RIGID_EXTS.iter().any(|e| low.ends_with(e))
+}
+
+/// Whether there are bones and none of them is one of `body` (lower-case names); false when either is unknown.
+fn shares_no_bone<'a>(mut bones: impl ExactSizeIterator<Item = &'a str>, body: &HashMap<String, Mat>) -> bool {
+    !body.is_empty() && bones.len() > 0 && !bones.any(|b| body.contains_key(&b.to_lowercase()))
+}
+
 /// Moves the parts together so that they stand on their origin: centred on it, the lowest point at its height.
 fn lay_down(parts: &mut [ScenePart]) {
     let mut lo = [f64::INFINITY; 3];
@@ -260,7 +293,7 @@ fn att_src(palette: &Option<String>) -> String {
 
 /// The scene of the item `entry` (a gear index entry): parts, slots (src "body" for the item, "human" for the player body), notes, reason.
 /// An entry with `loose: true` is a thing on its own (not worn), drawn with its own model (see `gear::look_loose`).
-/// A rigid backpack model is moved onto the back of the player's bind pose; other rigid models stay at their own origin.
+/// A backpack model in its own frame (`own_frame`) is moved onto the back of the player's bind pose; other rigid models stay at their own origin.
 #[allow(clippy::too_many_arguments)]
 pub fn build_scene(p4k: &P4k, items: &ItemMaterials, stats: &ItemStats, weapons: &Weapons, entry: &Value, sex: &str, worn: bool, material: Option<&str>) -> Result<Scene, String> {
     let lk = if g(entry, "loose").as_bool() == Some(true) { gear::look_loose(items, stats, weapons, p4k, s(g(entry, "cls")), sex) } else { gear::look(items, stats, weapons, p4k, s(g(entry, "cls")), sex, true) };
@@ -282,7 +315,7 @@ pub fn build_scene(p4k: &P4k, items: &ItemMaterials, stats: &ItemStats, weapons:
     if low.ends_with(".skin") && g(entry, "loose").as_bool() == Some(true) {
         lay_down(&mut sc.parts);
     }
-    if (low.ends_with(".cga") || low.ends_with(".cgf")) && !sc.parts.is_empty() {
+    if !sc.parts.is_empty() && own_frame(p4k, &path) {
         if s(g(entry, "slot")) == "backpack" {
             let frame = back_frame(&skeleton_frames(p4k, sex));
             sc.parts = sc.parts.iter().map(|p| move_scene_part(p, &frame)).collect();
@@ -367,6 +400,16 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_skeleton_with_none_of_the_body_bones_is_a_frame_of_its_own() {
+        let body = HashMap::from([("spine2".to_owned(), BACK_ROTATION)]);
+        assert!(shares_no_bone(["World", "cannister"].into_iter(), &body));
+        assert!(!shares_no_bone(["World", "Spine2"].into_iter(), &body));
+        assert!(!shares_no_bone(std::iter::empty(), &body));
+        assert!(!shares_no_bone(["World"].into_iter(), &HashMap::new()));
+        assert!(is_rigid_file("a/pack.cga") && !is_rigid_file("a/pack.cdf"));
+    }
 
     #[test]
     fn a_skin_texture_is_scaled_from_its_mean_to_the_tone() {
