@@ -7,7 +7,10 @@
 //!   body has lightning (Pyro I and Nyx I), and the `PlanetWeatherParams` (`Weather/@maximumWindSpeed`, metres a second INFERRED).
 //! * An `AtmosphereBehavior` lists `weather.effects`; `WeatherEffects_Atmosphere_PlanetRain` / `_PlanetSnow` name a particle effect
 //!   of `Libs/Particles/master/planetary/weather_specific.xml`.
-//! * The definition's `groundFogParams.General.Enabled` says whether the body has ground fog.
+//! * The definition's `groundFogParams.General.Enabled` says whether the body has ground fog, and
+//!   `volCloudParams.Climate.Temperature.GroundWindSpeed` is the wind at the ground (metres a second INFERRED; absent on bodies without
+//!   volumetric cloud parameters).
+//! * No `AtmosphereBehavior` names a dust or sand storm (a `Bespoke.SandStorm` effect is in the planet editor's desert library only).
 
 use p4k::P4k;
 use p4k_formats::cryxml::{self, Element};
@@ -170,19 +173,35 @@ fn pivot(root: &Element) -> Pivot {
     }
 }
 
-fn combine(known: &Behaviors, pivot: &Pivot, fog: bool) -> Json {
+/// What the body's definition says of its ground: whether fog lies on it and how fast the wind is there.
+#[derive(Debug, Default, PartialEq)]
+struct Ground {
+    fog: bool,
+    wind_mps: Option<f64>,
+}
+
+fn ground(definition: &Json) -> Ground {
+    let data = &definition["data"];
+    Ground {
+        fog: data["groundFogParams"]["General"]["Enabled"].as_bool().unwrap_or(false),
+        wind_mps: data["volCloudParams"]["Climate"]["Temperature"]["GroundWindSpeed"].as_f64(),
+    }
+}
+
+fn combine(known: &Behaviors, pivot: &Pivot, ground: &Ground) -> Json {
     let effects = pivot.atmosphere.as_ref().and_then(|g| known.atmosphere.get(g));
     let layers = |name: Option<&String>| name.and_then(|n| known.particles.get(n)).cloned();
     json!({
         "rain": layers(effects.and_then(|e| e.rain.as_ref())),
         "snow": layers(effects.and_then(|e| e.snow.as_ref())),
-        "fog": fog,
+        "fog": ground.fog,
         "lightning": pivot.rooms.iter().find_map(|g| known.electrical.get(g)).cloned(),
         "wind_max_mps": pivot.wind_max_mps,
+        "wind_ground_mps": ground.wind_mps,
     })
 }
 
-/// `{ rain, snow, fog, lightning, wind_max_mps }` of a body: `rain` and `snow` are the particle layers or null, `lightning` the
+/// `{ rain, snow, fog, lightning, wind_max_mps, wind_ground_mps }` of a body: `rain` and `snow` are the particle layers or null, `lightning` the
 /// strikes' numbers or null.
 pub fn body_weather(p4k: &P4k, known: &Behaviors, b: &BodyFiles) -> Result<Json, String> {
     let name = b.container();
@@ -190,8 +209,7 @@ pub fn body_weather(p4k: &P4k, known: &Behaviors, b: &BodyFiles) -> Result<Json,
     let z = SocZip::open(&data).map_err(|e| e.to_string())?;
     let member = z.namelist().find(|n| n.to_lowercase().ends_with("pivot.entxml")).map(String::from).ok_or("the container has no pivot entity")?;
     let root = cryxml::parse(&z.read(&member).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let fog = read_parameters(p4k, b)?["data"]["groundFogParams"]["General"]["Enabled"].as_bool().unwrap_or(false);
-    Ok(combine(known, &pivot(&root), fog))
+    Ok(combine(known, &pivot(&root), &ground(&read_parameters(p4k, b)?)))
 }
 
 #[cfg(test)]
@@ -230,8 +248,9 @@ mod tests {
         known.atmosphere.insert("wet".into(), Precipitation { rain: Some("rain.a".into()), snow: None });
         known.particles.insert("rain.a".into(), json!([1]));
         known.electrical.insert("storm".into(), json!({"interval_s": 3.0}));
-        let out = combine(&known, &pivot(&root), true);
-        assert_eq!(out, json!({"rain": [1], "snow": null, "fog": true, "lightning": {"interval_s": 3.0}, "wind_max_mps": 60.0}));
-        assert_eq!(combine(&Behaviors::default(), &Pivot::default(), false)["rain"], Json::Null);
+        let definition = json!({"data": {"groundFogParams": {"General": {"Enabled": true}}, "volCloudParams": {"Climate": {"Temperature": {"GroundWindSpeed": 5.0}}}}});
+        let out = combine(&known, &pivot(&root), &ground(&definition));
+        assert_eq!(out, json!({"rain": [1], "snow": null, "fog": true, "lightning": {"interval_s": 3.0}, "wind_max_mps": 60.0, "wind_ground_mps": 5.0}));
+        assert_eq!(combine(&Behaviors::default(), &Pivot::default(), &ground(&Json::Null))["rain"], Json::Null);
     }
 }
