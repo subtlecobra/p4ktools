@@ -360,8 +360,9 @@ pub fn model_json(sc: &Scene, worn: bool) -> Value {
 /// `weaponmodel::slot_materials` for the item's own slots ('body') plus flat skin tone for the human ('human') slots.
 ///
 /// Default-loadout parts (`att:<palette>` slots) keep their own palette; `att_palette` (a chosen skin's palette) replaces it when given.
+/// `wear`: the authored wear of the item (see `weaponmodel::slot_materials_worn`), 0 for none.
 #[allow(clippy::too_many_arguments)]
-pub fn slot_materials(p4k: &P4k, items: &ItemMaterials, slots: &[Slot], palette: Option<&str>, att_palette: Option<&str>, material: Option<&str>, with_textures: bool, lazy: bool) -> Value {
+pub fn slot_materials(p4k: &P4k, items: &ItemMaterials, slots: &[Slot], palette: Option<&str>, att_palette: Option<&str>, material: Option<&str>, with_textures: bool, lazy: bool, wear: f64) -> Value {
     let mapped: Vec<Slot> = slots.iter().map(|x| Slot { src: if x.src == "body" || x.src.starts_with("att:") { x.src.clone() } else { "other".into() }, ..x.clone() }).collect();
     let mut looks = HashMap::new();
     looks.insert("other".to_string(), Look::default());
@@ -370,7 +371,7 @@ pub fn slot_materials(p4k: &P4k, items: &ItemMaterials, slots: &[Slot], palette:
         let pal = att_palette.map(str::to_string).or(Some(own).filter(|p| !p.is_empty()));
         looks.insert(x.src.clone(), Look { palette: pal, material: None });
     }
-    let mut res = wm::slot_materials(p4k, items, &mapped, palette, material, with_textures, 256, &looks, lazy);
+    let mut res = wm::slot_materials_worn(p4k, items, &mapped, palette, material, with_textures, 256, &looks, lazy, wear);
     if let Some(mats) = res["materials"].as_array_mut() {
         for (m, sl) in mats.iter_mut().zip(slots) {
             if sl.src == "human" {

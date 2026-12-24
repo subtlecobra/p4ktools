@@ -573,6 +573,14 @@ fn is_empty_hud(base: &Value) -> bool {
 #[allow(clippy::too_many_arguments)]
 pub fn slot_materials(p4k: &P4k, items: &ItemMaterials, slots: &[Slot], palette: Option<&str>, material: Option<&str>, with_textures: bool,
                       max_tex: usize, looks: &HashMap<String, Look>, lazy: bool) -> Value {
+    slot_materials_worn(p4k, items, slots, palette, material, with_textures, max_tex, looks, lazy, 0.0)
+}
+
+/// `slot_materials` of an item that the game authors with `wear` (0 to 1, see `itemwear`): above 0, the layered materials of a lazy
+/// answer keep their wear layers and every one carries the amount as `wear`.  At 0 the answer has no wear.
+#[allow(clippy::too_many_arguments)]
+pub fn slot_materials_worn(p4k: &P4k, items: &ItemMaterials, slots: &[Slot], palette: Option<&str>, material: Option<&str>, with_textures: bool,
+                           max_tex: usize, looks: &HashMap<String, Look>, lazy: bool, wear: f64) -> Value {
     let mut reg = MatRegistry::with_options(p4k, max_tex, with_textures, lazy);
     reg.items = Some(items);
     let mut palettes: Vec<Value> = vec![];
@@ -619,7 +627,11 @@ pub fn slot_materials(p4k: &P4k, items: &ItemMaterials, slots: &[Slot], palette:
             }
             if let Some(lv) = base.get("layered").filter(|l| truthy(Some(l))) {
                 let mut l = lv.clone();
-                l["wear"] = Value::Null;
+                if wear > 0.0 {
+                    m.insert("wear".into(), json!(wear));
+                } else {
+                    l["wear"] = Value::Null;
+                }
                 l["pom"] = Value::Null;
                 m.insert("layered".into(), l);
                 m.insert("tex".into(), json!(-1));

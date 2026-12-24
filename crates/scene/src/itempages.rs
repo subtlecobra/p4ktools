@@ -570,7 +570,7 @@ impl<'a> GearPages<'a> {
         let palette = sk.and_then(|k| k["palette"].as_str().map(str::to_string));
         // a skin other than the default also recolours the default-loadout parts (arms, legs)
         let att_palette = if skins.first().is_some_and(|d| sk.is_some_and(|k| k["id"] != d["id"])) { palette.as_deref() } else { None };
-        let mut res = gearmodel::slot_materials(self.ctx.p4k, self.ctx.items, &sc.slots, palette.as_deref(), att_palette, material.as_deref(), true, true);
+        let mut res = gearmodel::slot_materials(self.ctx.p4k, self.ctx.items, &sc.slots, palette.as_deref(), att_palette, material.as_deref(), true, true, 0.0);
         res["skin"] = json!(sk.map(|k| s(g(k, "id"))).unwrap_or(""));
         Ok(res)
     }
@@ -610,7 +610,7 @@ impl<'a> OutfitPages<'a> {
         let c = &self.gear.ctx;
         let parts = gearmodel::body_parts(c.p4k, sex);
         let slots = vec![wm::Slot { src: "human".into(), cls: None, mtl: None, sub: -1 }];
-        let mats = gearmodel::slot_materials(c.p4k, c.items, &slots, None, None, None, true, true);
+        let mats = gearmodel::slot_materials(c.p4k, c.items, &slots, None, None, None, true, true, 0.0);
         let sps: Vec<wm::ScenePart> = parts
             .iter()
             .map(|p| wm::ScenePart { name: p.name.clone(), verts: p.verts.clone(), tris: p.tris.clone(), uv: p.uv.clone(), slot: 0, nrm: p.nrm.clone(), tan: p.tan.clone(), vc: p.vc.clone() })
