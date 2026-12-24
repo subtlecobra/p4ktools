@@ -570,8 +570,6 @@ pub struct Zone<'a> {
     elev: Vec<u8>,
     /// geometry key (`mfd::geo_key`) -> does the panel model have a display (set by the compile, `inter::panel_display`)
     panel_geos: HashMap<String, bool>,
-    /// `mfd::dashboard_geometries`, built when the first geometry is (0.5 s)
-    dash: OnceLock<Map<String, Value>>,
     pal_slots: Vec<String>,
     livery_gids: Vec<usize>,
     geo_cache: Mutex<HashMap<usize, Arc<GeoBlobs>>>,
@@ -1708,7 +1706,6 @@ impl<'a> Zone<'a> {
             inter: inter_json,
             elev: elev_json,
             panel_geos,
-            dash: OnceLock::new(),
             pal_slots,
             livery_gids,
             geo_cache: Mutex::new(HashMap::new()),
@@ -1718,6 +1715,13 @@ impl<'a> Zone<'a> {
             reg_ns: Default::default(),
             instance_count: n_inst,
         })
+    }
+
+    /// Lets go of the geometry blobs kept for repeated requests. A later request builds its blob again, byte for byte: the
+    /// materials and textures it names stay registered.
+    pub fn forget_blobs(&self) {
+        lock(&self.geo_cache).clear();
+        lock(&self.liv_cache).clear();
     }
 
     fn src(&self) -> GeoSource<'_> {
@@ -1964,7 +1968,8 @@ impl<'a> Zone<'a> {
         // the dashboard of a seat model / a panel with a display: its render-target screens get an MFD role (`mfd`)
         let base = lod_base(&name).unwrap_or_else(|| name.clone());
         let gkey = mfd::geo_key(&base);
-        let dash_all = self.dash.get_or_init(|| self.items.map(mfd::dashboard_geometries).unwrap_or_default());
+        let none = Map::new();
+        let dash_all = self.items.map_or(&none, ItemMaterials::dashboards);
         let mut dash: Option<Value> = self.items.and_then(|_| dash_all.get(&gkey).cloned());
         let mut dash_role: Option<String> = dash.as_ref().and_then(|d| d["role"].as_str().map(str::to_string));
         if dash_role.is_none() && self.panel_geos.get(&gkey).copied().unwrap_or(false) {
@@ -2258,7 +2263,6 @@ impl<'a> Zone<'a> {
             inter: next()?,
             elev: next()?,
             panel_geos,
-            dash: OnceLock::new(),
             pal_slots,
             livery_gids,
             geo_cache: Mutex::new(HashMap::new()),
@@ -2828,5 +2832,9 @@ mod tests {
         let (_, nt) = z.registry_sizes();
         assert!((0..nt).all(|t| z.texture_entry(t).is_some()));
         assert!(Arc::ptr_eq(&z.geometry(order[0]).unwrap(), &z.geometry(order[0]).unwrap()));
+        let kept = z.geometry(order[0]).unwrap();
+        z.forget_blobs();
+        let again = z.geometry(order[0]).unwrap();
+        assert!(!Arc::ptr_eq(&kept, &again) && kept.mesh == again.mesh && kept.col == again.col, "a blob built again is the same");
     }
 }

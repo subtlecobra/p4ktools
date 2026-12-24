@@ -81,6 +81,8 @@ pub struct ItemMaterials {
     /// catalogue lives for one zone compile while this object lives as long as the archive is open: without them every ship compile
     /// read all 546 animation databases again.  An `ItemMaterials` is loaded from one archive and is only ever used with it.
     pub(crate) shared: crate::interact::Shared,
+    /// `mfd::dashboard_geometries`, the same for every zone: each one building its own cost half a second and tens of megabytes.
+    dashboards: OnceLock<serde_json::Map<String, serde_json::Value>>,
 }
 
 impl ItemMaterials {
@@ -131,12 +133,17 @@ impl ItemMaterials {
 
     fn from_dcb(d: Dcb) -> Result<ItemMaterials> {
         let by_geo = build_index(d.geometry_pairs()?.into_iter().map(|(_, _, g, m)| (g, m)));
-        Ok(ItemMaterials { dcb: Some(d), by_geo, class_geo: Mutex::new(HashMap::new()), guid_idx: OnceLock::new(), pal_files: OnceLock::new(), shared: Default::default() })
+        Ok(ItemMaterials { dcb: Some(d), by_geo, class_geo: Mutex::new(HashMap::new()), guid_idx: OnceLock::new(), pal_files: OnceLock::new(), shared: Default::default(), dashboards: OnceLock::new() })
     }
 
     /// Index from (geometry path, material path) pairs; for tests and for callers that already have them.
     pub fn from_pairs(pairs: Vec<(String, String)>) -> ItemMaterials {
-        ItemMaterials { dcb: None, by_geo: build_index(pairs), class_geo: Mutex::new(HashMap::new()), guid_idx: OnceLock::new(), pal_files: OnceLock::new(), shared: Default::default() }
+        ItemMaterials { dcb: None, by_geo: build_index(pairs), class_geo: Mutex::new(HashMap::new()), guid_idx: OnceLock::new(), pal_files: OnceLock::new(), shared: Default::default(), dashboards: OnceLock::new() }
+    }
+
+    /// The seat dashboards of the models, read from the DataCore on first use (`mfd::dashboard_geometries`).
+    pub fn dashboards(&self) -> &serde_json::Map<String, serde_json::Value> {
+        self.dashboards.get_or_init(|| crate::mfd::dashboard_geometries(self))
     }
 
     /// The shared DataCore reader, or None when the archive has no Game2.dcb (or the index was built from pairs).
