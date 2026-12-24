@@ -15,7 +15,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use p4k_formats::dcb::Value as Dv;
+use p4k_formats::cdf::parse_cdf;
 use p4k_formats::ivo;
+use p4k_formats::skeleton::parse_bones;
 use p4k_formats::socpak::{compose, quat_scale_pos_matrix, IDENT};
 use p4k::P4k;
 use serde_json::{json, Value};
@@ -23,6 +25,7 @@ use serde_json::{json, Value};
 use crate::bed::round_n;
 use crate::itemmaterials::ItemMaterials;
 use crate::paints;
+use crate::weaponmodel::row_major;
 use crate::station;
 use crate::zone::{Extra, Livery, ZoneSpec};
 
@@ -372,7 +375,8 @@ impl<'a> Ships<'a> {
         a
     }
 
-    /// {lower-case node name: world matrix} of a model path as written in a record (cached; unreadable = empty).
+    /// {lower-case node name: world matrix} of a model path as written in a record (cached; unreadable = empty). The nodes of a
+    /// `.cdf` are the bones of its skeleton in the bind pose.
     fn nodes_of(&self, path: &str) -> Arc<HashMap<String, Mat>> {
         if let Some(v) = self.nodes.lock().unwrap().get(path) {
             return v.clone();
@@ -392,15 +396,26 @@ impl<'a> Ships<'a> {
                 }
             }
         }
+        if key.ends_with(".cdf") {
+            table = self.bind_bones(&key).unwrap_or_default();
+        }
         let a = Arc::new(table);
         self.nodes.lock().unwrap().insert(path.to_string(), a.clone());
         a
     }
 
+    /// {lower-case bone name: bind matrix} of the skeleton a `.cdf` names.
+    fn bind_bones(&self, cdf: &str) -> Option<HashMap<String, Mat>> {
+        let read = |path: &str, ext: &str| self.p4k.find_path(path, ext).and_then(|e| self.p4k.read(e).ok());
+        let model = parse_cdf(&read(cdf, ".cdf")?).ok()?.model;
+        let bones = parse_bones(&read(&model, ".chr")?).ok()?;
+        Some(bones.iter().map(|b| (b.name.to_lowercase(), row_major(b.aq, b.ap))).collect())
+    }
+
     /// Where each port of a class holds what is mounted on it, in the class's own frame: {port name (lower case): 3x4 matrix}, for the
     /// ports its model has a node for, whether or not what the default loadout puts there has a model (a cargo grid has none).
     pub fn port_mounts(&self, cls: &str) -> HashMap<String, Mat> {
-        let Some(geo) = self.items.class_geometry(cls) else { return HashMap::new() };
+        let Some(geo) = self.items.class_geometry(cls).or_else(|| self.items.class_skeleton(cls)) else { return HashMap::new() };
         let nodes = self.nodes_of(&geo);
         let helpers = self.port_helpers(cls);
         let entries = self.own_loadout(cls);

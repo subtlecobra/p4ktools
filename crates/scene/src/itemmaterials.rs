@@ -196,6 +196,19 @@ impl ItemMaterials {
     }
 
     fn compute_class_geometry(&self, class_name: &str) -> Option<String> {
+        self.model_path(class_name).filter(|p| {
+            let low = p.to_lowercase();
+            low.ends_with(".cgf") || low.ends_with(".cga")
+        })
+    }
+
+    /// The character definition (`.cdf`: a skeleton with parts hung on it) of a class whose geometry is one, such as a power suit.
+    pub fn class_skeleton(&self, class_name: &str) -> Option<String> {
+        self.model_path(class_name).filter(|p| p.to_lowercase().ends_with(".cdf"))
+    }
+
+    /// The model file a class record names, of any kind.
+    fn model_path(&self, class_name: &str) -> Option<String> {
         let d = self.dcb.as_ref()?;
         let ids = d.record_index().get(&format!("EntityClassDefinition.{}", class_name))?;
         let rec: Record = d.record(*ids.first()?).ok()?;
@@ -217,8 +230,7 @@ impl ItemMaterials {
                 }
             }
         }
-        let low = path.to_lowercase();
-        if low.ends_with(".cgf") || low.ends_with(".cga") { Some(path) } else { None }
+        (!path.is_empty()).then_some(path)
     }
 
     /// Geometry path (relative to Data/, as written in the record) of an entity class, or None.
