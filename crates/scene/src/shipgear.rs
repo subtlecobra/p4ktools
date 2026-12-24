@@ -202,6 +202,25 @@ fn rigid(bone: u8, n: usize) -> PartSkin {
     PartSkin { bi: [bone, 0, 0, 0].repeat(n), bw: FULL_WEIGHT.repeat(n) }
 }
 
+/// Where a port of a skinned model is once the model's extend animation has run: `port` (in the model's space, at the bind pose) moved
+/// as the bone nearest to it moves.  For the cargo arms of the Hull C, whose cargo grid hangs on a bone that swings out from along the
+/// hull to across it when the arm deploys (CONFIRMED on the archive).  `None` for a model that has no such animation.
+pub fn extended_port(p4k: &P4k, items: &ItemMaterials, cdf_path: &str, port: &Mat) -> Option<Mat> {
+    let c = cdf::parse_cdf(&read(p4k, cdf_path, ".cdf").ok()?).ok()?;
+    let bones = skeleton::parse_bones(&read(p4k, &c.model, ".chr").ok()?).ok()?;
+    let clip = extend_clip(p4k, items, &c.model).ok()?;
+    let motion = Motion::Bones { used: (0..bones.len()).collect(), bones, clip };
+    let Motion::Bones { bones, .. } = &motion else { return None };
+    let at = nearest_bone(bones, [port[3], port[7], port[11]])?;
+    Some(compose(motion.matrices(1.0).get(at)?, port))
+}
+
+/// The bone whose bind position is nearest to `at`.
+fn nearest_bone(bones: &[Bone], at: [f64; 3]) -> Option<usize> {
+    let far = |b: &Bone| (0..3).map(|i| (b.ap[i] - at[i]).powi(2)).sum::<f64>();
+    (0..bones.len()).min_by(|&a, &b| far(&bones[a]).total_cmp(&far(&bones[b])))
+}
+
 /// The skinned parts of a `.cdf` at the bind pose of its `.chr`.
 fn skinned_piece(p4k: &P4k, items: &ItemMaterials, cdf_path: &str) -> Result<Piece, String> {
     let c = cdf::parse_cdf(&read(p4k, cdf_path, ".cdf")?).map_err(|e| e.to_string())?;
@@ -420,6 +439,14 @@ mod tests {
         let anims = ["landing_gear_compress", "x_landinggear_extend", "landing_gear_deploy", "door_open"];
         let info = dba::ChrParams { anims: anims.iter().map(|k| (k.to_string(), String::new())).collect(), ..Default::default() };
         assert_eq!(extend_names(&info), vec!["x_landinggear_extend", "landing_gear_deploy"]);
+    }
+
+    #[test]
+    fn a_port_moves_with_the_bone_nearest_to_it() {
+        let bone = |ap: [f64; 3]| Bone { name: String::new(), crc: 0, parent: -1, rq: [0.0, 0.0, 0.0, 1.0], rp: ap, aq: [0.0, 0.0, 0.0, 1.0], ap };
+        let bones = [bone([0.0, 0.0, 0.0]), bone([0.0, 7.0, 0.0]), bone([0.0, 10.5, -0.8])];
+        assert_eq!(nearest_bone(&bones, [0.0, 10.75, -0.8]), Some(2));
+        assert_eq!(nearest_bone(&[], [0.0; 3]), None);
     }
 
     /// The lowest point of what is seen of a rig at a sample.
