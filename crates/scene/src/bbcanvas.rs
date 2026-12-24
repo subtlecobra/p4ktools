@@ -78,6 +78,8 @@ const LABEL_PAIR: &str = "ComponentLabelCaptionPair";
 const BUTTON_PREFIX: &str = "ComponentGeneralButton";
 const MODIFIER_PREFIX: &str = "BuildingBlocks_FieldModifier";
 const CONDITION_PREFIX: &str = "BuildingBlocks_StyleSelectorCondition";
+/// The direction of an animation that runs there and back.
+const ALTERNATE: &str = "Alternate";
 /// The type a `Type` condition gives a text (a text field's own text is one).
 const TEXT_TYPE: &str = "Text";
 /// Placeholder text key of a text that game code fills in.
@@ -447,23 +449,120 @@ fn shown_share(keys: &[(f64, f64)]) -> f64 {
     span(0.0, first.0, first.1, first.1) + between + span(last.0, 1.0, last.1, last.1)
 }
 
-/// Whether the widget is only seen in passing: its looping animation hides it for most of the cycle (a ripple, a flash).  INFERRED:
-/// the still picture of a screen leaves such a widget out, and shows every other one as authored.
-fn passing(d: &Dcb, widget: &Value) -> bool {
+/// The looping animation of a widget: its cycle in seconds, the wait before it starts, whether every other cycle runs backwards, and
+/// its keyframes as (moment 0 to 1, field, modifier).
+struct Looping {
+    duration: f64,
+    delay: f64,
+    alternate: bool,
+    keys: Vec<(f64, String, Value)>,
+}
+
+fn looping(d: &Dcb, widget: &Value) -> Option<Looping> {
     let read = |v: Option<&Value>| v.and_then(|v| d.deref(v.clone(), 0, 4).ok());
-    let Some(animation) = read(widget.get("animation")).filter(|a| flag(a.get("loopIndefinitely"), false)) else { return false };
-    let Some(timeline) = read(animation.get("animationTimeline")) else { return false };
+    let animation = read(widget.get("animation")).filter(|a| flag(a.get("loopIndefinitely"), false))?;
+    let timeline = read(animation.get("animationTimeline"))?;
     let mut keys = vec![];
     for k in timeline.get("keyframes").and_then(Value::as_list).unwrap_or(&[]) {
         let Some(k) = read(Some(k)) else { continue };
         for m in k.get("modifiers").and_then(Value::as_list).unwrap_or(&[]) {
-            let Some(m) = read(Some(m)).and_then(|m| read(m.get("modifier"))) else { continue };
-            if text(m.get("field")) == "Alpha" {
-                keys.push((num(k.get("percent"), 0.0), num(m.get("value"), 1.0)));
-            }
+            let Some(m) = read(Some(m)) else { continue };
+            let m = read(m.get("modifier")).unwrap_or(m);
+            keys.push((num(k.get("percent"), 0.0), text(m.get("field")).to_string(), m));
         }
     }
+    keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Some(Looping { duration: num(animation.get("duration"), 0.0), delay: num(animation.get("delay"), 0.0), alternate: text(animation.get("direction")) == ALTERNATE, keys })
+}
+
+/// Whether the widget is only seen in passing: its looping animation hides it for most of the cycle (a ripple, a flash).  INFERRED:
+/// the still picture of a screen leaves such a widget out, and shows every other one as authored.
+fn passing(animation: Option<&Looping>) -> bool {
+    let keys: Vec<(f64, f64)> = animation.map_or(&[][..], |a| &a.keys).iter().filter(|k| k.1 == "Alpha").map(|k| (k.0, num(k.2.get("value"), 1.0))).collect();
     shown_share(&keys) < PASSING_SHARE
+}
+
+/// What the animated fields of a widget are measured against: its own values, and the scale of the canvas it is in.
+struct Base {
+    pos: [f64; 2],
+    offset: [f64; 2],
+    turn: f64,
+    fixed: [bool; 2],
+    scale: f64,
+}
+
+/// The animation as the painter reads it: a track of (moment, value) per animated property; `None` when no field it animates is one
+/// the painter moves.  Places and turns are given as what they add to the widget's still value (a place is the sum of two fields).
+fn animation_json(a: &Looping, base: &Base, colour: &dyn Fn(&Value) -> Option<Rgba>) -> Option<Json> {
+    let mut tracks: Map<String, Json> = Map::new();
+    for (at, field, m) in &a.keys {
+        let n = || m.get("value").and_then(Value::as_f64);
+        let size = |axis: usize| n().map(|v| v * if base.fixed[axis] { base.scale } else { 1.0 });
+        let (name, value) = match field.as_str() {
+            "Alpha" => ("alpha", n().map(Json::from)),
+            "AnchorX" => ("anchorX", n().map(Json::from)),
+            "AnchorY" => ("anchorY", n().map(Json::from)),
+            "ScaleX" => ("scaleX", n().map(Json::from)),
+            "ScaleY" => ("scaleY", n().map(Json::from)),
+            "SizeX" => ("width", size(0).map(Json::from)),
+            "SizeY" => ("height", size(1).map(Json::from)),
+            "PosX" => ("posX", n().map(|v| json!((v - base.pos[0]) * base.scale))),
+            "PosY" => ("posY", n().map(|v| json!((v - base.pos[1]) * base.scale))),
+            "PosXOffset" => ("offsetX", n().map(|v| json!((v - base.offset[0]) * base.scale))),
+            "PosYOffset" => ("offsetY", n().map(|v| json!((v - base.offset[1]) * base.scale))),
+            "OrientationZ" => ("turn", n().map(|v| json!(v - base.turn))),
+            "Progress" => ("progress", n().map(Json::from)),
+            "FillColor" => ("color", m.get("color").and_then(colour).map(|c| json!(c))),
+            _ => continue,
+        };
+        let Some(value) = value else { continue };
+        if let Json::Array(track) = tracks.entry(name).or_insert_with(|| json!([])) {
+            track.push(json!([at, value]));
+        }
+    }
+    (a.duration > 0.0 && !tracks.is_empty()).then(|| json!({"duration": a.duration, "delay": a.delay, "alternate": a.alternate, "tracks": tracks}))
+}
+
+/// The base of a canvas's still picture, the one brands without an animation of their own show.
+const STILL_BASE: &str = "Root";
+/// The widget that holds a brand's own animated attract picture.
+const ATTRACT_ANIMATION: &str = "Attract Animation";
+/// The states of a terminal that asks for a login are its widgets named like this; the one nobody uses waits at the login.
+const STATE_PREFIX: &str = "Master_";
+const LOGIN_STATE: &str = "Master_LoginScreen";
+const FRAME_STATE: &str = "Master_Corners";
+
+/// Switches off what the idle screen does not show beside what it does (INFERRED, from how the canvases are built):
+/// * a brand with an attract animation that draws something shows that in place of the canvas's plain still picture;
+/// * a terminal with a login shows the login, not every state it can be in at once.
+fn drop_other_states(widgets: &mut [Json]) {
+    let named = |w: &Json, name: &str| w["name"] == name && w["active"] == true;
+    let draws = |w: &Json| w["active"] == true && (w.get("image").is_some() || w["label"]["en"].as_str().is_some_and(|t| !t.is_empty()));
+    let under = |widgets: &[Json], mut i: usize, top: usize| {
+        for _ in 0..widgets.len() {
+            match widgets[i]["parent"].as_u64() {
+                Some(p) if p as usize == top => return true,
+                Some(p) => i = p as usize,
+                None => return false,
+            }
+        }
+        false
+    };
+    let mut off = vec![];
+    for (a, holder) in widgets.iter().enumerate().filter(|(_, w)| named(w, ATTRACT_ANIMATION)) {
+        if (0..widgets.len()).any(|i| draws(&widgets[i]) && under(widgets, i, a)) {
+            off.extend((0..widgets.len()).filter(|&i| named(&widgets[i], STILL_BASE) && widgets[i]["parent"] == holder["parent"]));
+        }
+    }
+    if widgets.iter().any(|w| named(w, LOGIN_STATE)) {
+        off.extend((0..widgets.len()).filter(|&i| {
+            let name = widgets[i]["name"].as_str().unwrap_or("");
+            name.starts_with(STATE_PREFIX) && name != LOGIN_STATE && name != FRAME_STATE
+        }));
+    }
+    for i in off {
+        widgets[i]["active"] = json!(false);
+    }
 }
 
 /// A text field that says what a plain text beside it (of the same parent) already says is not drawn (INFERRED: attract screens
@@ -560,7 +659,9 @@ impl Reader<'_> {
                 Some(None) if depth > 0 || kind == WIDGET_TEXT || kind == WIDGET_TEXT_FIELD => false,
                 _ => authored(),
             };
-            let active = switched_on && !passing(d, w);
+            let animation = looping(d, w);
+            let passes = passing(animation.as_ref());
+            let active = switched_on && !passes;
             let flex = d.deref(w.get("layoutPolicy").cloned().unwrap_or(Value::Null), 0, 1).ok().filter(|f| !text(f.get("direction")).is_empty());
             let item = d.deref(w.get("layoutPolicyItem").cloned().unwrap_or(Value::Null), 0, 1).ok().filter(|i| i.as_obj().is_some());
             let (grow, shrink) = item.map_or((0.0, 0.0), |i| (num(i.get("growProportion"), 0.0), num(i.get("shrinkProportion"), 0.0)));
@@ -572,6 +673,10 @@ impl Reader<'_> {
             o.insert("name".into(), json!(text(w.get("name"))));
             o.insert("parent".into(), json!(parent));
             o.insert("active".into(), json!(active));
+            if switched_on && passes {
+                // the still picture leaves it out, the moving one shows it in its turn
+                o.insert("passing".into(), json!(true));
+            }
             // the body background fills its parent whatever size the data gives it (INFERRED: it is given 64 x 64, and whole layouts hang under it)
             let fill = (kind == WIDGET_BODY).then(|| json!({"v": 1.0, "m": "Percent"}));
             let sized = |axis: &str, key: &str, value: &str, behaviour: &str| with_limits(size_of(sizing.and_then(|s| s.get(key)), got(value), got(behaviour), scale), sizing, axis, scale);
@@ -605,6 +710,18 @@ impl Reader<'_> {
             o.insert("bg".into(), bg.filter(|_| text(w.get("rendererType")) != "None").and_then(|b| colour(d, b.get("color"), pal)).map_or(Json::Null, |c| json!(c)));
             let tint = colour(d, got("FillColor").or_else(|| w.get("color")), pal);
             let upper = |own: Option<&Value>| text(got("CaseModifier").or(own)) == "Upper";
+            if let Some(animation) = animation.as_ref().filter(|_| switched_on) {
+                let base = Base {
+                    pos: ["x", "y"].map(|a| at("position", a, if a == "x" { "PosX" } else { "PosY" })),
+                    offset: ["x", "y"].map(|a| at("positionOffset", a, if a == "x" { "PosXOffset" } else { "PosYOffset" })),
+                    turn: num(w.get("orientation").and_then(|o| o.get("z")), 0.0),
+                    fixed: ["w", "h"].map(|k| o[k]["m"] == "Fixed"),
+                    scale,
+                };
+                if let Some(moving) = animation_json(animation, &base, &|c| colour_of(&d.deref(c.clone(), 0, 2).ok()?, pal)) {
+                    o.insert("anim".into(), moving);
+                }
+            }
             match kind {
                 WIDGET_IMAGE | WIDGET_SHAPE => {
                     let (field, set) = if kind == WIDGET_IMAGE { ("imagePath", "ImagePath") } else { ("svgPath", "SvgPath") };
@@ -669,7 +786,7 @@ impl Reader<'_> {
                 k if k.starts_with(BUTTON_PREFIX) => {
                     o.insert("label".into(), label_of(w.get("labelProperties"), "label", loc));
                 }
-                WIDGET_CANVAS if active && depth < MAX_CANVAS_DEPTH => {
+                WIDGET_CANVAS if (active || passes && switched_on) && depth < MAX_CANVAS_DEPTH => {
                     if let Some(sub) = (self.resolve)(got("canvas").or_else(|| w.get("canvas"))) {
                         let width = sizing.and_then(|s| s.get("width"));
                         let slot = (text(width.and_then(|v| v.get("behavior"))) == "Fixed").then(|| num(got("SizeX").or_else(|| width.and_then(|v| v.get("value"))), 0.0));
@@ -748,6 +865,7 @@ pub fn canvas_json(d: &Dcb, key: &str, loc: TextOf) -> Option<Json> {
     let mut widgets = vec![];
     Reader { d, pal: &pal, loc, brand: brand_rec, resolve: &resolve }.widgets(&canvas, &ids, -1, 1.0, 0, &mut widgets);
     drop_doubled_texts(&mut widgets);
+    drop_other_states(&mut widgets);
     Some(json!({
         "class": key,
         "canvas": d.record_name(rec_index).ok()?.rsplit('.').next().unwrap_or(""),
@@ -763,6 +881,40 @@ pub fn canvas_json(d: &Dcb, key: &str, loc: TextOf) -> Option<Json> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    fn widget(name: &str, parent: i64, image: bool) -> Json {
+        let mut w = json!({"name": name, "parent": parent, "active": true});
+        if image {
+            w["image"] = json!("a.svg");
+        }
+        w
+    }
+
+    #[test]
+    fn a_brands_own_attract_animation_replaces_the_plain_still_picture() {
+        let mut with = [widget(STILL_BASE, -1, false), widget(ATTRACT_ANIMATION, -1, false), widget("Picture", 1, true)];
+        drop_other_states(&mut with);
+        assert_eq!(with[0]["active"], false);
+        let mut empty = [widget(STILL_BASE, -1, false), widget(ATTRACT_ANIMATION, -1, false), widget("Holder", 1, false)];
+        drop_other_states(&mut empty);
+        assert_eq!(empty[0]["active"], true);
+    }
+
+    #[test]
+    fn a_login_terminal_waits_at_its_login() {
+        let mut w = [widget(LOGIN_STATE, -1, false), widget("Master_InfoScreen", -1, false), widget(FRAME_STATE, -1, false)];
+        drop_other_states(&mut w);
+        assert_eq!(w.map(|w| w["active"] == true), [true, false, true]);
+    }
+
+    #[test]
+    fn an_animation_gives_a_track_per_property() {
+        let number = |v: f64| Value::Obj(p4k_formats::dcb::Obj { struct_name: "BuildingBlocks_FieldModifierNumber".into(), fields: vec![("value".into(), Value::Float(v))] });
+        let a = Looping { duration: 2.0, delay: 0.0, alternate: false, keys: vec![(0.0, "PosX".into(), number(10.0)), (1.0, "Alpha".into(), number(0.5)), (1.0, "Unknown".into(), number(1.0))] };
+        let base = Base { pos: [4.0, 0.0], offset: [0.0, 0.0], turn: 0.0, fixed: [true, true], scale: 2.0 };
+        let got = animation_json(&a, &base, &|_| None).unwrap();
+        assert_eq!(got["tracks"], json!({"posX": [[0.0, 12.0]], "alpha": [[1.0, 0.5]]}));
+    }
 
     #[test]
     fn a_ripple_is_passing_and_a_pulse_is_not() {
