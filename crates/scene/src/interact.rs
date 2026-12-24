@@ -34,9 +34,11 @@ pub type V3 = [f64; 3];
 pub const IDENT: Mat = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 
 pub const SEAT_EYE: f64 = 0.62;
-/// The animation names a dashboard's .chrparams gives the taking and the leaving of the controls.
-const DASH_DEPLOY: &str = "dashboard_deploy";
-const DASH_RETRACT: &str = "dashboard_retract";
+/// The animation names a dashboard's .chrparams gives the taking and the leaving of the controls (FROM THE GAME: most
+/// dashboards use the first pair, the Spirit's and the Clipper's the second).
+const DASH_CLIPS: [(&str, &str); 2] = [("dashboard_deploy", "dashboard_retract"), ("cockpit_dashboard_enter", "cockpit_dashboard_exit")];
+/// What the names end in of a dashboard that calls its pair after its own model (the Idris copilot's).
+const OWN_CLIPS: (&str, &str) = ("_deploy", "_retract");
 pub const EXIT_BACK: f64 = 0.9;
 pub const APPROX_NOTE: &str = "some doors move approximately: their animation has no decodable key track, so each animated part slides along the long side of its bounding box by its own width";
 pub const REACH_STEPS: usize = 24;
@@ -529,8 +531,8 @@ pub struct Dg {
     pub jof: HashMap<String, usize>,
     pub turret: Option<Vec<ResolvedJoint>>,
     pub ext: Option<f64>,
-    /// Of a cockpit dashboard: where its model wants the pilot's left and right hand once deployed, in the model's frame
-    /// (its `IK_hand_*_pilot` helpers).
+    /// Of a cockpit dashboard or a seat: where its model wants the pilot's left and right hand once deployed, in the
+    /// model's frame (its `IK_hand_*_pilot` helpers).
     pub hands: [Option<Mat>; 2],
 }
 
@@ -1395,31 +1397,33 @@ impl<'a> Catalog<'a> {
         res
     }
 
-    /// Where a model that is no dashboard wants the pilot's left and right hand (its `IK_hand_*_pilot` helpers, as they
+    /// Where a model that does not move for the controls wants the pilot's left and right hand (its `IK_hand_*_pilot` helpers, as they
     /// rest), in the model's frame.
     pub fn hand_helpers(&self, src: &GeoSource, geo_name: &str) -> [Option<Mat>; 2] {
         self.cgf(src, geo_name).map_or([None, None], |cg| hand_nodes(&cg.nodes, None))
     }
 
-    /// How to split a cockpit dashboard into the parts that move when a pilot takes the controls (`dashboard_deploy` of its
+    /// How to split a cockpit dashboard into the parts that move when a pilot takes the controls (`DASH_CLIPS` of its
     /// .chrparams: flight sticks and throttle come to the hands, monitors to the eyes), the rest pose being the stowed one; None
     /// for any other model.  "Open" is deployed.
     pub fn dash_groups(&self, src: &GeoSource, geo_name: &str) -> Option<Arc<Dg>> {
-        let key = format!("{DASH_DEPLOY}|{geo_name}");
+        let key = format!("dash|{geo_name}");
         if let Some(v) = self.c.lock().unwrap().groups.get(&key) {
             return v.clone();
         }
         let named = |anim: &str| self.clip_named(src, geo_name, anim, "");
-        let res = self
-            .cgf(src, geo_name)
-            .zip(named(DASH_DEPLOY))
-            .filter(|(cg, o)| !cg.nodes.is_empty() && !o.bones.is_empty())
-            .and_then(|(cg, o)| {
-                let mut dg = split_door(&cg.nodes, Some(&o), named(DASH_RETRACT).as_deref(), false, None)?;
+        let stem = geo_name.rsplit('/').next().and_then(|f| f.rsplit_once('.')).map_or(geo_name, |f| f.0);
+        let own = (format!("{stem}{}", OWN_CLIPS.0), format!("{stem}{}", OWN_CLIPS.1));
+        let pairs = DASH_CLIPS.into_iter().chain([(own.0.as_str(), own.1.as_str())]);
+        // A name a model does not give may bring another model's clip (`clip_named`): the pair that splits this one counts.
+        let res = self.cgf(src, geo_name).filter(|cg| !cg.nodes.is_empty()).and_then(|cg| {
+            pairs.into_iter().find_map(|(deploy, retract)| {
+                let opening = named(deploy).filter(|o| !o.bones.is_empty())?;
+                let mut dg = split_door(&cg.nodes, Some(&opening), named(retract).as_deref(), false, None)?;
                 dg.hands = hand_nodes(&cg.nodes, Some(&dg));
-                Some(dg)
+                Some(Arc::new(dg))
             })
-            .map(Arc::new);
+        });
         self.c.lock().unwrap().groups.insert(key, res.clone());
         res
     }
@@ -1672,7 +1676,11 @@ impl<'a> Catalog<'a> {
             }
             let has = sit.as_ref().is_some_and(|s| !s.bones.is_empty());
             if has || !tj.is_empty() {
-                res = split_door(&cg.nodes, if has { sit.as_deref() } else { None }, if has { stand.as_deref() } else { None }, false, if tj.is_empty() { None } else { Some(&tj) }).map(Arc::new);
+                res = split_door(&cg.nodes, if has { sit.as_deref() } else { None }, if has { stand.as_deref() } else { None }, false, if tj.is_empty() { None } else { Some(&tj) }).map(|mut dg| {
+                    // where the hands go once the chair has moved to the controls
+                    dg.hands = hand_nodes(&cg.nodes, Some(&dg));
+                    Arc::new(dg)
+                });
             }
         }
         self.c.lock().unwrap().seatg.insert(key, res.clone());

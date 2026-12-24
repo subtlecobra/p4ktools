@@ -312,6 +312,9 @@ pub(super) fn has_screen(src: &GeoSource, registry: &mut MatRegistry, own: &OwnM
     has
 }
 
+/// A chair whose sit helper ends this far (metres) from where it starts has moved.
+const SEAT_MOVED_M: f64 = 0.02;
+
 /// Everything the interactables compile produces.
 pub(super) struct InterOut {
     pub json: Vec<u8>,
@@ -452,6 +455,15 @@ pub(super) fn compile_interactables(ctx: &mut Ctx, tagged: &[Tagged], ladders_in
             it.insert("t".into(), r(dg.seconds, 3));
             it.insert("tc".into(), r(dg.seconds_close, 3));
             it.insert("leaves".into(), Value::Array(ent.leaves.iter().map(Leaf::json).collect()));
+            if d.kind == "seat" && dg.turret.is_none() {
+                // where the pilot sits, and where their hands go, once the chair has moved to the controls
+                if dist3(sp.seated, sp.pos) > SEAT_MOVED_M {
+                    it.insert("sat".into(), rv(&sp.seated, 3));
+                }
+                if dg.hands.iter().any(Option::is_some) {
+                    it.insert("hands".into(), Value::Array(hand_poses(m, &dg.hands)));
+                }
+            }
             *counts.entry("seat_anim").or_insert(0) += 1;
             if !ent.riders.is_empty() && dg.turret.is_none() {
                 // (a turret's riders travel in its turrets[] entry)

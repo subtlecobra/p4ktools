@@ -1393,20 +1393,24 @@ impl<'a> Zone<'a> {
                 (Some(t), Some(c)) if matches!(t.d.kind, "seat" | "turret" | "aim") => c.seat_groups(&src, &r.name, &t.d), // a seat whose model has a chair part that moves, or a turret's rotating joints
                 _ => None,
             };
-            // a dashboard is no interaction of its own: its class says nothing, its model has the animation
+            // a dashboard is no interaction of its own: its class says nothing (or that it is a panel), its model has the animation
             let dash = match cat {
                 // (one on a turret joint stays whole: it has to turn with the joint)
-                Some(c) if tag.is_none() && r.name.to_lowercase().ends_with(".cga") && !r.ride.as_ref().is_some_and(|rd| joint_under(rd, &rider_root, &ents_by_uid, &tagged).is_some()) => c.dash_groups(&src, &r.name),
+                Some(c) if tag.as_ref().is_none_or(|t| t.d.kind == "panel") && r.name.to_lowercase().ends_with(".cga") && !r.ride.as_ref().is_some_and(|rd| joint_under(rd, &rider_root, &ents_by_uid, &tagged).is_some()) => {
+                    // (a panel stays one unless its model is a dashboard with hand targets)
+                    c.dash_groups(&src, &r.name).filter(|dg| tag.is_none() || dg.hands.iter().any(Option::is_some))
+                }
                 _ => None,
             };
-            // a model that stays put for the controls still says where the hands go
-            if let Some(c) = cat.filter(|_| dash.is_none() && r.name.to_lowercase().ends_with(".cga")) {
+            // a model that stays put for the controls still says where the hands go (a seat's moving chair says it in its item)
+            let moving_seat = dg.as_ref().is_some_and(|dg| dg.turret.is_none()) && tag.as_ref().is_some_and(|t| t.d.kind == "seat");
+            if let Some(c) = cat.filter(|_| dash.is_none() && !moving_seat && r.name.to_lowercase().ends_with(".cga")) {
                 let hands = c.hand_helpers(&src, &r.name);
                 if hands.iter().any(Option::is_some) {
                     grips.push(json!({ "hands": inter::hand_poses(&r.m, &hands) }));
                 }
             }
-            let tag = tag.or_else(|| dash.as_ref().map(|_| inter::dash_tag(&r.name)));
+            let tag = dash.as_ref().map(|_| inter::dash_tag(&r.name)).or(tag);
             let dg = dg.or(dash);
             if let Some(dg) = dg {
                 // a door (or seat, or dashboard) with an animation: its moving parts become instances of their own (same matrix), the rest stays
