@@ -86,7 +86,7 @@ pub fn range_value(rng: &Value, q: f64) -> Option<f64> {
 /// name LinearIntegerAdditive; the client applies `(int)(base + q)`, see `value_function`).
 pub fn modifier_at(ranges: &[&Value], q: f64) -> (f64, bool) {
     let q = q.clamp(0.0, Q_MAX);
-    let additive = ranges.first().map_or(false, |r| truthy(&r[4]));
+    let additive = ranges.first().is_some_and(|r| truthy(&r[4]));
     for r in ranges {
         if let Some(v) = range_value(r, q) {
             let add = truthy(&r[4]);
@@ -117,7 +117,7 @@ pub fn value_function(rule: &str, base: f64, q: f64, add: f64) -> f64 {
     match rule {
         "add" => (base + add).trunc(),
         "mul_cap1" => (base * q).min(if base <= 1.0 { 1.0 } else { 100.0 }),
-        "clamp01" => (base * q).max(0.0).min(1.0),
+        "clamp01" => (base * q).clamp(0.0, 1.0),
         "temp_max" => {
             if base <= TEMP_NEUTRAL {
                 base
@@ -216,7 +216,7 @@ pub fn pretty_category(name: &str) -> String {
         if i > 0 {
             let (a, b) = (cs[i - 1], cs[i]);
             let c1 = a.is_ascii_lowercase() && (b.is_ascii_uppercase() || b.is_ascii_digit());
-            let c2 = a.is_ascii_uppercase() && b.is_ascii_uppercase() && cs.get(i + 1).map_or(false, |c| c.is_ascii_lowercase());
+            let c2 = a.is_ascii_uppercase() && b.is_ascii_uppercase() && cs.get(i + 1).is_some_and(|c| c.is_ascii_lowercase());
             if c1 || c2 {
                 sp.push(' ');
             }
@@ -669,7 +669,7 @@ fn space_camel(t: &str) -> String {
     let mut out = String::new();
     let mut prev: Option<char> = None;
     for c in t.chars() {
-        if c.is_ascii_uppercase() && prev.map_or(false, |p| p.is_ascii_lowercase()) {
+        if c.is_ascii_uppercase() && prev.is_some_and(|p| p.is_ascii_lowercase()) {
             out.push(' ');
         }
         out.push(c);
@@ -745,7 +745,7 @@ impl<'a> Crafting<'a> {
     }
 
     pub fn has_blueprint(&self, cls: &str) -> bool {
-        self.by_out.get(&cls.to_lowercase()).map_or(false, |v| !v.is_empty())
+        self.by_out.get(&cls.to_lowercase()).is_some_and(|v| !v.is_empty())
     }
 
     pub fn is_granted(&self, bp_id: &str) -> bool {
@@ -844,7 +844,7 @@ impl<'a> Crafting<'a> {
                 }
                 out
             });
-            slots.push(json!({"name": sl["name"], "label": lab.trim_end_matches(|c| c == ':' || c == ' '), "count": sl["count"], "options": opts, "mods": mods}));
+            slots.push(json!({"name": sl["name"], "label": lab.trim_end_matches([':', ' ']), "count": sl["count"], "options": opts, "mods": mods}));
         }
         let nm = self.item_name(s(&bp["out"]));
         let name = if !nm.is_empty() {

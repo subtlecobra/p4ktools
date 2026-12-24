@@ -248,7 +248,7 @@ impl<'a> ItemStats<'a> {
             out["category"] = json!(category(s(g(&att, "Type"))));
             let loc = g(&att, "Localization");
             let mut text = self.localise(g(loc, "Name"));
-            let bad = |t: &Option<String>| t.as_ref().map_or(true, |t| t.is_empty() || t.contains("PLACEHOLDER"));
+            let bad = |t: &Option<String>| t.as_ref().is_none_or(|t| t.is_empty() || t.contains("PLACEHOLDER"));
             if bad(&text) && cls.ends_with("_SCItem") {
                 text = self.localise_str(&format!("@item_Name{}", &cls[..cls.len() - 7]));
             }
@@ -361,7 +361,7 @@ impl<'a> ItemStats<'a> {
     }
 
     /// `[(outer action, inner action)]` of a weapon component's fire actions (sequences and charged actions unfolded).
-    pub fn modes<'v>(wc: &'v Value) -> Vec<(&'v Value, &'v Value)> {
+    pub fn modes(wc: &Value) -> Vec<(&Value, &Value)> {
         fn collect<'v>(fa: &'v Value, modes: &mut Vec<(&'v Value, &'v Value)>) {
             match struct_of(fa) {
                 "SWeaponActionSequenceParams" => {

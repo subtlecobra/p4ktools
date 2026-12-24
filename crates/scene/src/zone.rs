@@ -53,6 +53,9 @@ mod inter;
 use inter::{compile_elevators, compile_interactables, door_key, Car, Ctx, Leaf, Tagged};
 use crate::texserve::{self, TexRef, TextureHost};
 
+/// Livery pictures by model and paint.
+type Liveries = HashMap<(usize, Option<String>), Arc<Vec<u8>>>;
+
 /// The numbers of the materials made for screens with a display canvas start here, above every material of a model.
 const DISPLAY_MATERIALS: i64 = 1_000_000;
 
@@ -170,7 +173,7 @@ pub fn pack_frame(n: [f64; 3], t: [f64; 4]) -> [u8; 8] {
 }
 
 fn pad4(v: &mut Vec<u8>) {
-    while v.len() % 4 != 0 {
+    while !v.len().is_multiple_of(4) {
         v.push(b' ');
     }
 }
@@ -573,7 +576,7 @@ pub struct Zone<'a> {
     pal_slots: Vec<String>,
     livery_gids: Vec<usize>,
     geo_cache: Mutex<HashMap<usize, Arc<GeoBlobs>>>,
-    liv_cache: Mutex<HashMap<(usize, Option<String>), Arc<Vec<u8>>>>,
+    liv_cache: Mutex<Liveries>,
     /// Builds in progress, one slot per (geometry, material override, livery): a second request for the same blob waits on the slot of
     /// the first and finds it cached instead of building it again; different blobs build in parallel (see `blobs`).
     building: Mutex<HashMap<BuildKey, Arc<Mutex<()>>>>,
@@ -604,7 +607,7 @@ impl Counts {
 
     fn sorted_desc(&self) -> Vec<(&str, usize)> {
         let mut v: Vec<(&str, usize)> = self.order.iter().map(|k| (k.as_str(), self.n[k])).collect();
-        v.sort_by(|a, b| b.1.cmp(&a.1));
+        v.sort_by_key(|x| std::cmp::Reverse(x.1));
         v
     }
 
@@ -935,7 +938,7 @@ fn compile_lights(stats: &Stats, door_of: &HashMap<(usize, String), usize>) -> (
             "k": light.get("temp").cloned().unwrap_or(Value::Null),
             "f": light.get("fov").cloned().unwrap_or(json!(90.0)),
             "w": pw, "h": ph,
-            "a": light.get("active").map_or(true, |v| !matches!(v, Value::Bool(false) | Value::Null)),
+            "a": light.get("active").is_none_or(|v| !matches!(v, Value::Bool(false) | Value::Null)),
             "i": light.get("intensity").cloned().unwrap_or(json!(1.0)), "fm": light.get("fogm").cloned().unwrap_or(json!(1.0)),
             "at": light.get("att").cloned().unwrap_or(json!(1.0)), "ob": light.get("obj").cloned().unwrap_or(json!(true)),
             "sz": light.get("size").cloned().unwrap_or(Value::Null), "pi": light.get("intensity").cloned().unwrap_or(Value::Null),
@@ -1149,7 +1152,7 @@ impl<'a> Zone<'a> {
                 if let Some(sp) = &ship_pal {
                     // INFERRED: the vehicle's palette is the default of every object of the ship that names none
                     for r in out.iter_mut() {
-                        if r.pal.as_deref().map_or(true, str::is_empty) {
+                        if r.pal.as_deref().is_none_or(str::is_empty) {
                             r.pal = Some(sp.clone());
                         }
                     }
@@ -1232,7 +1235,7 @@ impl<'a> Zone<'a> {
         }
         st.mark("seat access skips");
         // an entity hung on a helper of another entity of its container (a sign on a door, ParentEntityCryGUID) is placed after its parent
-        out.sort_by_key(|r| r.ride.as_ref().map_or(false, |x| x.att));
+        out.sort_by_key(|r| r.ride.as_ref().is_some_and(|x| x.att));
         let mut by_key: HashMap<GKey, Vec<(usize, Option<Link>)>> = HashMap::new();
         let mut pal_count = Counts::default();
         // the models that have a render-target screen, asked for the entities that show a canvas (`Rec::canvas`)
@@ -1375,7 +1378,7 @@ impl<'a> Zone<'a> {
                     let sub = Some(SubSpec { inside: true, nodes: grp.nodes.clone(), part: r.part });
                     by_key.entry((r.name.clone(), ov.clone(), sub, ui.clone())).or_default().push((i, Some(Link { to: LinkTo::Leaves(ei), gi: Some(gi) })));
                 }
-                if dg.rest.as_ref().map_or(false, |v| !v.is_empty()) {
+                if dg.rest.as_ref().is_some_and(|v| !v.is_empty()) {
                     let sub = Some(SubSpec { inside: false, nodes: dg.moving.clone(), part: r.part });
                     by_key.entry((r.name.clone(), ov.clone(), sub, ui.clone())).or_default().push((i, clink));
                 }
@@ -1608,7 +1611,7 @@ impl<'a> Zone<'a> {
         inst.extend(pals); // + one palette slot byte per instance
         st.mark("spheres into the table, bounding box");
         let mut palettes: Vec<(&str, usize)> = stats.palette_order.iter().map(|p| (p.as_str(), stats.palettes[p])).collect();
-        palettes.sort_by(|a, b| b.1.cmp(&a.1));
+        palettes.sort_by_key(|x| std::cmp::Reverse(x.1));
 
         let n_lods: usize = geoms.iter().map(|g| g.lods.len()).sum();
         let mut notes = vec![
@@ -1961,7 +1964,7 @@ impl<'a> Zone<'a> {
         let mut by_mat: BTreeMap<i64, Vec<&builder::Part>> = BTreeMap::new();
         for pt in &parts {
             let m = pt.mat.unwrap_or(-1);
-            let hide = m >= 0 && used[&m].get("hide").map_or(false, truthy); // materials.is_rtt_text
+            let hide = m >= 0 && used[&m].get("hide").is_some_and(truthy); // materials.is_rtt_text
             if pt.kind == "render" && !hide {
                 by_mat.entry(m).or_default().push(pt);
             }
@@ -2094,7 +2097,7 @@ impl<'a> Zone<'a> {
                         o.insert(k.into(), v.clone());
                     }
                 }
-                if m.get("vcol").map_or(false, truthy) {
+                if m.get("vcol").is_some_and(truthy) {
                     o.insert("vcol".into(), json!(true));
                     o.insert("vmode".into(), m.get("vmode").cloned().unwrap_or(json!(1)));
                 }
@@ -2107,7 +2110,7 @@ impl<'a> Zone<'a> {
                 if mfd::is_blast_shield(m["shader"].as_str().unwrap_or(""), m["name"].as_str().unwrap_or("")) {
                     o.insert("shield".into(), json!(true)); // the pilot sees out through it (mfd::is_blast_shield)
                 }
-                if m.get("trans").map_or(false, truthy) {
+                if m.get("trans").is_some_and(truthy) {
                     o.insert("trans".into(), json!(true)); // always blended whatever AlphaTest says (materials.is_translucent)
                 }
                 if let Some(v) = m.get("fx") {
@@ -2127,7 +2130,7 @@ impl<'a> Zone<'a> {
                 }
                 if let (Some(class), Some("screen")) = (&ui, m.get("rtt").and_then(Value::as_str)) {
                     // the screen shows this class's own canvas (see bbcanvas); a seat's dashboard keeps its MFDs
-                    if dash_role.as_deref().map_or(true, |r| r == "panel") {
+                    if dash_role.as_deref().is_none_or(|r| r == "panel") {
                         o.insert("canvas".into(), json!(class));
                     }
                 }
@@ -2158,7 +2161,7 @@ impl<'a> Zone<'a> {
                 body.extend(i.to_le_bytes());
             }
         }
-        while body.len() % 4 != 0 {
+        while !body.len().is_multiple_of(4) {
             body.push(0);
         }
         if have_tn {
@@ -2388,7 +2391,7 @@ fn truthy(v: &Value) -> bool {
     match v {
         Value::Null => false,
         Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().map_or(true, |x| x != 0.0),
+        Value::Number(n) => n.as_f64() != Some(0.0),
         Value::String(s) => !s.is_empty(),
         Value::Array(a) => !a.is_empty(),
         Value::Object(o) => !o.is_empty(),

@@ -70,7 +70,7 @@ fn corpus_decodes_without_failures() {
                         if l.is_empty() || l.starts_with("//") || l.starts_with('{') || l.starts_with('}') {
                             continue;
                         }
-                        let w = l.split(|c: char| c == ' ' || c == '(').next().unwrap_or("");
+                        let w = l.split([' ', '(']).next().unwrap_or("");
                         let w = w.split("_sat").next().unwrap_or(w);
                         *local.entry(w.to_string()).or_default() += 1;
                     }

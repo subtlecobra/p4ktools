@@ -138,7 +138,7 @@ pub fn humanize(path: &str) -> String {
         let mut out = String::new();
         let mut prev: Option<char> = None;
         for c in seg.chars() {
-            if c.is_ascii_uppercase() && prev.map_or(false, |p| p.is_ascii_lowercase() || p.is_ascii_digit()) {
+            if c.is_ascii_uppercase() && prev.is_some_and(|p| p.is_ascii_lowercase() || p.is_ascii_digit()) {
                 out.push(' ');
             }
             out.push(c);
@@ -642,7 +642,7 @@ impl<'a> WeaponStats<'a> {
         let mut out = Map::new();
         if truthy(data) {
             let m = g(g(comp(data, "SEntityPhysicsControllerParams"), "PhysType"), "Mass");
-            if num(m).map_or(false, |x| x != 0.0) {
+            if num(m).is_some_and(|x| x != 0.0) {
                 out.insert("mass".into(), json!(round_dp(f(m), 3)));
             }
         }
@@ -674,7 +674,7 @@ impl<'a> WeaponStats<'a> {
                     let l = g(a, "launchParams");
                     format!("{:?}|{:?}|{:?}|{:?}", g(a, "fireRate"), g(l, "pelletCount"), g(l, "damageMultiplier"), g(l, "ammoCost"))
                 };
-                let same = seq.map_or(false, |a| {
+                let same = seq.is_some_and(|a| {
                     let es: Vec<&Value> = arr(g(a, "sequenceEntries")).iter().filter(|e| truthy(e) && truthy(g(e, "weaponAction"))).collect();
                     es.len() > 1 && es.iter().all(|e| sig(e) == sig(es[0]))
                 });
@@ -718,12 +718,12 @@ impl<'a> WeaponStats<'a> {
             if num(g(launch, "ammoCost")).is_some() {
                 out.insert("ammo_cost".into(), g(launch, "ammoCost").clone());
             }
-            if num(g(fa, "heatPerShot")).map_or(false, |x| x != 0.0) {
+            if num(g(fa, "heatPerShot")).is_some_and(|x| x != 0.0) {
                 out.insert("heat".into(), json!(round_dp(f(g(fa, "heatPerShot")) * fc("heatGenerationMultiplier"), 4)));
             }
             let rec = if truthy(g(fa, "recoil")) { st.rref(g(fa, "recoil"), 8) } else { None }.unwrap_or(Value::Null);
             let kick = g(g(g(g(&rec, "weaponProceduralHandsRecoil"), "curveRecoil"), "positionCurves"), "yMaxValue");
-            if num(kick).map_or(false, |x| x != 0.0) {
+            if num(kick).is_some_and(|x| x != 0.0) {
                 out.insert("recoil_mm".into(), json!(round_dp(f(kick).abs() * 1000.0 * fc("recoilModifier.curveRecoil.positionModifiers.yMaxValueModifier"), 3)));
             }
             let at = s(g(g(comp(data, "SAttachableComponentParams"), "AttachDef"), "Type"));
@@ -738,7 +738,7 @@ impl<'a> WeaponStats<'a> {
         let fps = at == "WeaponPersonal"; // baseline 1.0 so that attachments show as deltas, not as 'new'
         let detail = if fps { self.recoil_detail(cls, classes, Some(data)) } else { None };
         let pitch = detail.as_ref().and_then(|d| arr(g(d, "rows")).iter().find(|r| s(g(r, "id")) == "aim_pitch"));
-        if pitch.map_or(false, |p| truthy(g(p, "base"))) {
+        if pitch.is_some_and(|p| truthy(g(p, "base"))) {
             out.insert("aim_recoil_deg".into(), json!(round_dp(f(g(pitch.unwrap(), "value")), 4)));
         } else if fps || classes.iter().any(|c| lookup(&self.modifier(c), AIM_PITCH).is_some()) || pm != 1.0 {
             out.insert("aim_recoil".into(), json!(round_dp(pm, 4)));
@@ -899,7 +899,7 @@ impl<'a> WeaponStats<'a> {
             }
             rows.push(json!({"id": rid, "group": group, "label": label, "unit": unit, "prop": prop, "base": round_dp(base, 5), "value": round_dp(val, 5)}));
         }
-        let on = |gname: &str| groups.iter().find(|(k, _)| *k == gname).map_or(false, |x| x.1);
+        let on = |gname: &str| groups.iter().find(|(k, _)| *k == gname).is_some_and(|x| x.1);
         let rows: Vec<Value> = rows.into_iter().filter(|r| on(s(g(r, "group")))).collect();
         let mut notes = vec![];
         for (gname, prop) in [("Hand kick", "Recoil kick"), ("Aim recoil", "Recoil handling"), ("Head recoil", "Recoil smoothness")] {
@@ -935,7 +935,7 @@ impl<'a> WeaponStats<'a> {
         secs.extend(section(
             "Item",
             vec![
-                if num(phys).map_or(false, |x| x != 0.0) { Some(row2("Mass", json!(round_dp(f(phys), 3)), "kg")) } else { None },
+                if num(phys).is_some_and(|x| x != 0.0) { Some(row2("Mass", json!(round_dp(f(phys), 3)), "kg")) } else { None },
                 Some(row1("Health", if truthy(health) { g(health, "Health").clone() } else { Value::Null })),
             ],
         ));

@@ -203,7 +203,7 @@ fn smallest_three(raw: u64, widths: [u32; 3], bits: u32) -> [f64; 4] {
     let mut comps = [0.0f64; 3];
     for (k, w) in widths.iter().enumerate() {
         let mask = (1u64 << w) - 1;
-        comps[k] = ((raw >> shift) & mask) as f64 / mask as f64 * 1.4142135 - SQRT_HALF;
+        comps[k] = ((raw >> shift) & mask) as f64 / mask as f64 * std::f64::consts::SQRT_2 - SQRT_HALF;
         shift += w;
     }
     let idx = ((raw >> (bits - 2)) & 3) as usize;
@@ -220,7 +220,7 @@ fn rotations(blob: &[u8], at: usize, n: usize, fmt: u8) -> Result<Vec<[f64; 4]>>
         0x80 => (0..n)
             .map(|i| Ok([f32_at(blob, at + 16 * i)?, f32_at(blob, at + 16 * i + 4)?, f32_at(blob, at + 16 * i + 8)?, f32_at(blob, at + 16 * i + 12)?]))
             .collect(),
-        0x81 | 0x82 | 0x83 => {
+        0x81..=0x83 => {
             let (widths, size): ([u32; 3], usize) = match fmt {
                 0x81 => ([10, 10, 10], 4),
                 0x82 => ([15, 15, 15], 6),

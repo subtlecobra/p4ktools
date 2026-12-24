@@ -229,7 +229,7 @@ impl<'a> WeaponPages<'a> {
     /// model of them is INFERRED (percent of the current damage lost per entity passed, level 3 repeats), engine semantics unverified.
     fn pierce(&self, data: &Value, classes: &[String]) -> Value {
         let (_cont, ammo, _src) = self.ws.ammo_source(data, classes);
-        let Some(ammo) = ammo.filter(|a| truthy(a)) else { return Value::Null };
+        let Some(ammo) = ammo.filter(truthy) else { return Value::Null };
         let proj = g(&ammo, "projectileParams");
         let pz = g(proj, "pierceabilityParams");
         let dmg: f64 = damage(g(proj, "damage")).iter().map(|x| x.1).sum();
@@ -247,7 +247,7 @@ impl<'a> WeaponPages<'a> {
     /// the page draws (damage - per_m x (distance - start), never below the floor) is INFERRED from the field names (engine not read).
     fn drop_curve(&self, data: &Value, classes: &[String]) -> Value {
         let (_cont, ammo, _src) = self.ws.ammo_source(data, classes);
-        let Some(ammo) = ammo.filter(|a| truthy(a)) else { return Value::Null };
+        let Some(ammo) = ammo.filter(truthy) else { return Value::Null };
         let proj = g(&ammo, "projectileParams");
         let drop = g(proj, "damageDropParams");
         if !truthy(drop) {
@@ -358,7 +358,7 @@ impl<'a> WeaponPages<'a> {
             // an optic has scopeAttachmentParams (transition sounds) or, without them (EMPIRICAL: the NV-TAC reflex / red dot, Behring reflex, 1x sights), only an adsCameraOffset
             let ads_off = ["x", "y", "z"].iter().any(|k| num(g(g(m, "adsCameraOffset"), k)) != 0.0);
             if truthy(scope) || ads_off {
-                att.push(json!({"cls": c, "kind": "optic", "ads": v3(g(m, "adsCameraOffset")), "zoom": jf(self.ws.factor(&[c.clone()], "aimModifier.zoomScale")), "zoom2": jf(self.ws.factor(&[c.clone()], "aimModifier.secondZoomScale")), "in": trig(scope, "transitionInSound"), "out": trig(scope, "transitionOutSound")}));
+                att.push(json!({"cls": c, "kind": "optic", "ads": v3(g(m, "adsCameraOffset")), "zoom": jf(self.ws.factor(std::slice::from_ref(c), "aimModifier.zoomScale")), "zoom2": jf(self.ws.factor(std::slice::from_ref(c), "aimModifier.secondZoomScale")), "in": trig(scope, "transitionInSound"), "out": trig(scope, "transitionOutSound")}));
             }
             let ax = crate::itemstats::comp(&d, "SAuxiliaryWeaponActionComponentParams");
             if truthy(ax) {
@@ -434,7 +434,7 @@ pub fn port_label(name: &str) -> String {
     let mut spaced = String::new();
     let mut prev: Option<char> = None;
     for c in name.chars() {
-        if c.is_ascii_uppercase() && prev.map_or(false, |p| p.is_ascii_lowercase()) {
+        if c.is_ascii_uppercase() && prev.is_some_and(|p| p.is_ascii_lowercase()) {
             spaced.push(' ');
         }
         spaced.push(c);
@@ -569,7 +569,7 @@ impl<'a> GearPages<'a> {
         let (sk, material) = pick_skin(&skins, skin_id);
         let palette = sk.and_then(|k| k["palette"].as_str().map(str::to_string));
         // a skin other than the default also recolours the default-loadout parts (arms, legs)
-        let att_palette = if skins.first().map_or(false, |d| sk.map_or(false, |k| k["id"] != d["id"])) { palette.as_deref() } else { None };
+        let att_palette = if skins.first().is_some_and(|d| sk.is_some_and(|k| k["id"] != d["id"])) { palette.as_deref() } else { None };
         let mut res = gearmodel::slot_materials(self.ctx.p4k, self.ctx.items, &sc.slots, palette.as_deref(), att_palette, material.as_deref(), true, true);
         res["skin"] = json!(sk.map(|k| s(g(k, "id"))).unwrap_or(""));
         Ok(res)

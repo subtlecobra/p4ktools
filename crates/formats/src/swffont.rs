@@ -119,7 +119,7 @@ fn shape(b: &[u8], pos: usize) -> Result<String> {
 /// (tag type, body offset, length) of every tag of a SWF body (after the 8-byte file header).
 fn tags(body: &[u8]) -> Result<Vec<(u32, usize, usize)>> {
     let nb = (*body.first().ok_or_else(|| Error::msg("IndexError: empty SWF body"))? >> 3) as usize;
-    let mut pos = (5 + nb * 4 + 7) / 8 + 4;
+    let mut pos = (5 + nb * 4).div_ceil(8) + 4;
     let mut out = vec![];
     while pos < body.len() {
         let h = u16_at(body, pos)? as u32;

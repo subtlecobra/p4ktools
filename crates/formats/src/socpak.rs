@@ -21,6 +21,9 @@ use crate::error::*;
 use crate::mtl::float_text;
 use crate::plainxml;
 
+/// How many render nodes of each (type, size) a chunk holds, and the header version.
+pub type NodeTypes = (std::collections::BTreeMap<(u32, u32), usize>, Option<u32>);
+
 pub const GEOM_EXT: [&str; 2] = [".cgf", ".cga"];
 pub const IDENT: [f64; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 
@@ -299,7 +302,7 @@ pub fn light_params(root: &Element, radius0: f64) -> Value {
     if let Some(pr) = comp.find("projectorParams") {
         out["fov"] = json!(fl_or(pr, "FOV", 90.0));
     }
-    out["flare"] = json!(comp.find("flareParams").map_or(false, |f| f.get("flareEnabled") == Some("1")));
+    out["flare"] = json!(comp.find("flareParams").is_some_and(|f| f.get("flareEnabled") == Some("1")));
     out
 }
 
@@ -353,8 +356,8 @@ pub fn group_lights(root: &Element) -> Vec<(Value, String, [f64; 12])> {
             let col = st.and_then(|s| s.find("color")).map_or([1.0; 3], |c| [fl_or(c, "r", 1.0), fl_or(c, "g", 1.0), fl_or(c, "b", 1.0)]);
             json!({"kind": "envprobe", "active": comp.get("active") != Some("0"),
                 "size": [size.map_or(10.0, |s| fl_or(s, "sizeX", 10.0)), size.map_or(10.0, |s| fl_or(s, "sizeY", 10.0)), size.map_or(10.0, |s| fl_or(s, "sizeZ", 10.0))],
-                "global": size.map_or(false, |s| s.get("global") == Some("1")), "intensity": st.map_or(1.0, |s| fl_or(s, "intensity", 1.0)), "color": col,
-                "gb": find_desc(comp, "runtimeParams").map_or(false, |r| r.get("runtimeGBuffer") == Some("1")),
+                "global": size.is_some_and(|s| s.get("global") == Some("1")), "intensity": st.map_or(1.0, |s| fl_or(s, "intensity", 1.0)), "color": col,
+                "gb": find_desc(comp, "runtimeParams").is_some_and(|r| r.get("runtimeGBuffer") == Some("1")),
                 "cube": find_desc(comp, "miscParams").and_then(|r| get_t(r, "cubemapTexture")).unwrap_or("")})
         };
         out.push((v, name, rel));
@@ -470,7 +473,7 @@ pub fn volume_info(root: &Element) -> Option<Value> {
             let g = |k: &str, d: f64| fp.map_or(d, |e| fl_or(e, k, d));
             Some(json!({"kind": "fog", "size": [fl_or(size, "x", 1.0), fl_or(size, "y", 1.0), fl_or(size, "z", 1.0)],
                 "dens": g("globalDensity", 1.0), "rs": g("rampStart", 0.0), "re": g("rampEnd", 0.0), "ri": g("rampInfluence", 1.0),
-                "area": fp.map_or(false, |e| e.get("affectsThisAreaOnly") == Some("1"))}))
+                "area": fp.is_some_and(|e| e.get("affectsThisAreaOnly") == Some("1"))}))
         }
         "RoomConnector" => {
             // EMPIRICAL: defaultAreaBounds x/y/z is the FULL size of the connector box (the entity Radius is half its diagonal); a
@@ -822,6 +825,7 @@ pub fn render_node_palettes(chunk: &[u8]) -> Vec<String> {
 ///   * per-node material override and tint palette (CONFIRMED in the loader): s16 material index at +0xaa (header
 ///     version >= 12) / +0xa4 (<= 11), u16 palette index at +0xac / +0xa6; negative / 0xffff = none (EMPIRICAL: 110,000 brush nodes);
 ///   * types 9 and 0x16: sized and skipped, not drawn.
+///
 /// Header versions 5..7 never occur and are not decoded.
 pub fn read_render_nodes(chunk: &[u8]) -> (Vec<Entity>, Vec<String>) {
     let mut notes = vec![];
@@ -903,7 +907,7 @@ pub fn read_render_nodes(chunk: &[u8]) -> (Vec<Entity>, Vec<String>) {
 
 /// How many nodes of each `(type, header version)` a chunk 0x10 (version 1) holds, for surveys: every type is counted, drawn or not.  The last
 /// value is the type that stopped the walk (no size known for it), if any.
-pub fn render_node_types(chunk: &[u8]) -> Result<(std::collections::BTreeMap<(u32, u32), usize>, Option<u32>)> {
+pub fn render_node_types(chunk: &[u8]) -> Result<NodeTypes> {
     let mut pos = 4 + u32_at(chunk, 0)? as usize * 0x15C;
     pos += 4 + 256 * u32_at(chunk, pos)? as usize;
     let packed = u32_at(chunk, pos)? as usize;
@@ -1126,7 +1130,7 @@ pub fn read_entities(data: &[u8], notes: Option<&mut Vec<String>>, only_soc: Opt
             }
         }
     }
-    for name in names.iter().filter(|n| n.ends_with(".soc") && only_soc.map_or(true, |o| o == **n)) {
+    for name in names.iter().filter(|n| n.ends_with(".soc") && only_soc.is_none_or(|o| o == **n)) {
         let soc = z.read(name)?;
         let (st, er) = read_soc_static_entities(&soc);
         ents.extend(st);

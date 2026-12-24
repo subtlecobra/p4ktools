@@ -15,6 +15,11 @@ use super::reflect::*;
 use super::Program;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+/// Destination components of one output field: its name, (source position, field component) pairs, type and width.
+type FieldGroup = (String, Vec<(u8, u8)>, Ty, u8);
+/// The statements of each pass, with its name and kind.
+type Bodies = Vec<(String, u8, Vec<Stmt>)>;
+
 fn vtype_name(v: u16) -> &'static str {
     match v {
         1 => "bool",
@@ -216,7 +221,7 @@ fn compose(refs: Vec<CompRef>, want: Ty) -> Ex {
             }
         } else if comps.iter().all(|c| c.starts_with('_')) {
             format!("{}.{}", base, comps.concat())
-        } else if bw == n && comps.iter().enumerate().all(|(i, c)| c == &["x", "y", "z", "w"][i]) {
+        } else if bw == n && comps.iter().enumerate().all(|(i, c)| c == ["x", "y", "z", "w"][i]) {
             base
         } else {
             format!("{}.{}", base, comps.concat())
@@ -284,7 +289,7 @@ impl<'a> Tr<'a> {
                 (90, Some(n)) if i.control & 15 == 1 => {
                     smp_cmp.insert(n);
                 }
-                (98 | 99 | 100, Some(n)) => {
+                (98..=100, Some(n)) => {
                     ps_interp.insert(n, i.control & 15);
                 }
                 _ => {}
@@ -433,7 +438,7 @@ impl<'a> Tr<'a> {
                 for &c in comps {
                     match cb.resolve(*reg, c as u32) {
                         Some(r) => {
-                            let root = r.base.split(|c| c == '.' || c == '[').next().unwrap_or("").to_string();
+                            let root = r.base.split(['.', '[']).next().unwrap_or("").to_string();
                             self.cb_used.insert((slot, root));
                             refs.push(CompRef { bw: r.width, base: r.base, comp: r.comp, ty: vtype_ty(r.vtype) })
                         }
@@ -621,7 +626,7 @@ impl<'a> Tr<'a> {
                 if o.ty == 2 {
                     let reg = o.idx.last().and_then(|i| if let Idx::Imm(v) = i { Some(*v) } else { None }).unwrap_or(0);
                     // group destination components by field
-                    let mut groups: Vec<(String, Vec<(u8, u8)>, Ty, u8)> = Vec::new(); // (field, [(src pos, field comp)], ty, width)
+                    let mut groups: Vec<FieldGroup> = Vec::new();
                     for (k, &c) in dc.iter().enumerate() {
                         let (name, fc, ty, fw) = match find_field(sig, reg, c) {
                             Some(f) => (f.name, c - f.lo.min(c), f.ty, f.width),
@@ -961,7 +966,7 @@ impl<'a> Tr<'a> {
                 Ex::call("firstbithigh", vec![a], I, w)
             }),
             141 => fin!(un!("reversebits", U)),
-            138 | 139 | 140 => fin!({
+            138..=140 => fin!({
                 let n = if op == 140 { 4 } else { 3 };
                 let args: Vec<Ex> = (0..n).map(|k| self.src(ins, nd + k, &dc, if op == 139 && k == n - 1 { I } else { U })).collect();
                 let t = if op == 139 { I } else { U };
@@ -1081,8 +1086,8 @@ impl<'a> Tr<'a> {
                 let e = Ex::call(&name, args, Any, w.max(1));
                 self.impure = true;
                 if nd >= 1 {
-                    for k in 0..nd {
-                        let d = ins.ops[k].clone();
+                    for (k, op) in ins.ops.iter().enumerate().take(nd) {
+                        let d = op.clone();
                         let e2 = if k == 0 { e.clone() } else { Ex::call(&format!("{}_{}", name, k), vec![], Any, 1) };
                         let e2 = coerce(e2, F);
                         self.impure = true;
@@ -1720,8 +1725,8 @@ fn fold_list(list: &mut Vec<Stmt>, reads: &[ReadInfo], fi: &FoldInfo, in_loop: b
         let end = list.len().min(i + 1 + WINDOW);
         // first statement that reads a component of M
         let mut target = None;
-        for k in i + 1..end {
-            let hits = stmt_reads_comp(&list[k], reads, reg, mask);
+        for (k, stmt) in list.iter().enumerate().take(end).skip(i + 1) {
+            let hits = stmt_reads_comp(stmt, reads, reg, mask);
             if !hits.is_empty() {
                 let id = hits[0];
                 if hits.len() == 1 && fi.occurrences.get(&id).copied().unwrap_or(0) == 1 && reads[id].comps.iter().all(|&c| mask & (1 << c) != 0) {
@@ -1924,7 +1929,7 @@ fn struct_decl(name: &str, sig: &[SigElem], interp: Option<&HashMap<u32, u32>>, 
             continue;
         }
         let ty = f.ty.vec(f.width);
-        let sem = if e.name.starts_with("SV_") { e.name.clone() } else { e.name.clone() };
+        let sem = e.name.clone();
         let semi = if e.index == 0 && e.name.starts_with("SV_") { sem } else { format!("{}{}", sem, e.index) };
         let modifier = interp
             .and_then(|m| m.get(&e.reg))
@@ -1986,7 +1991,7 @@ fn resource_decls(tr: &Tr) -> String {
                             2 => "snorm ",
                             _ => "",
                         };
-                        format!("{}<{}{}{}> {}", tyname, prefix, rn.vec(comps as u8).replace("uint", "uint"), ms, name)
+                        format!("{}<{}{}{}> {}", tyname, prefix, rn.vec(comps as u8), ms, name)
                     }
                 };
                 s.push_str(&format!("{} : register(t{});\n", decl, n));
@@ -1997,7 +2002,7 @@ fn resource_decls(tr: &Tr) -> String {
                     s.push_str(&format!("{} {} : register(s{});\n", k, tr.smp_name(n), n));
                 }
             }
-            156 | 157 | 158 => {
+            156..=158 => {
                 if seen.insert((2, n)) {
                     let name = tr.uav_name(n);
                     let decl = match i.op {
@@ -2078,9 +2083,9 @@ fn cbuffer_decls(tr: &Tr) -> String {
     s
 }
 
-fn run_pass<'a>(p: &'a Program, sections: &[(u8, Vec<&Instr>)], regty: Vec<Ty>) -> (Tr<'a>, Vec<(String, u8, Vec<Stmt>)>, Vec<Vec<ReadInfo>>) {
+fn run_pass<'a>(p: &'a Program, sections: &[(u8, Vec<&Instr>)], regty: Vec<Ty>) -> (Tr<'a>, Bodies, Vec<Vec<ReadInfo>>) {
     let mut tr = Tr::new(p, regty);
-    let mut bodies: Vec<(String, u8, Vec<Stmt>)> = Vec::new();
+    let mut bodies: Bodies = Vec::new();
     let mut read_tables: Vec<Vec<ReadInfo>> = Vec::new();
     for (ph, ins) in sections {
         tr.phase = *ph;

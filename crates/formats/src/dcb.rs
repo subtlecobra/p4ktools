@@ -19,6 +19,9 @@ use serde_json::json;
 
 use crate::error::*;
 
+/// The steps to read one struct: per wanted field its kind, offset and size.
+type Plan = Vec<(WalkKind, usize, usize)>;
+
 // property data types (low 16 bits of SDataCorePropertyDefinition.dataType)
 pub const T_BOOL: u16 = 1;
 pub const T_I8: u16 = 2;
@@ -350,7 +353,7 @@ pub struct Dcb {
     pub data_end: usize,
     names: OnceLock<HashMap<String, usize>>,
     rec_index: OnceLock<HashMap<String, Vec<usize>>>,
-    plans: Mutex<HashMap<usize, Vec<(WalkKind, usize, usize)>>>,
+    plans: Mutex<HashMap<usize, Plan>>,
     /// cache slot for `itemwear::floor_paths` (computed once per reader)
     pub floor_paths: OnceLock<HashSet<String>>,
 }
@@ -681,7 +684,7 @@ impl Dcb {
         if exact {
             return self.record_index().get(name).cloned().unwrap_or_default();
         }
-        (0..self.n_rec).filter(|&i| self.record_name(i).map_or(false, |n| n.contains(name))).collect()
+        (0..self.n_rec).filter(|&i| self.record_name(i).is_ok_and(|n| n.contains(name))).collect()
     }
 
     /// The 16 stored GUID bytes of record `i` (compare with the bytes of a reference; `guid_str` makes the text).

@@ -190,7 +190,7 @@ impl<'a> Mesh<'a> {
     pub fn indices(&self) -> Result<Vec<u16>> {
         let s = self.streams.get(&STREAM_INDEX).ok_or_else(|| Error::msg("KeyError: index stream"))?;
         let b = self.buf.get(s.off..s.off + 2 * s.cnt).ok_or_else(|| Error::msg("unpack_from requires a larger buffer (indices)"))?;
-        Ok(b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect())
+        Ok(b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect())
     }
 
     /// Vertex positions in the mesh's own space.
@@ -720,7 +720,7 @@ pub fn parse_phys_geometry(data: &[u8], off: usize) -> Result<Geom> {
             let verts = (0..nv).map(|i| f32s::<3>(data, p + 12 * i)).collect::<Result<Vec<_>>>()?;
             p += 12 * nv;
             let idx = (0..3 * nt).map(|i| u16_at(data, p + 2 * i)).collect::<Result<Vec<_>>>()?;
-            let tris = idx.chunks_exact(3).map(|c| [c[0] as u32, c[1] as u32, c[2] as u32]).collect();
+            let tris = idx.as_chunks::<3>().0.iter().map(|c| [c[0] as u32, c[1] as u32, c[2] as u32]).collect();
             GeomKind::Mesh { verts, tris }
         }
         _ => GeomKind::Unsupported(t),
@@ -826,7 +826,7 @@ pub fn parse_distance_field(data: &[u8], off: usize, size: usize) -> Result<Geom
     p += 12 * nv;
     let ni = u32_at(data, p)? as usize;
     let idx = (0..ni).map(|i| u32_at(data, p + 4 + 4 * i)).collect::<Result<Vec<_>>>()?;
-    if ni % 3 != 0 || idx.iter().max().map_or(false, |&m| m as usize >= nv) || p + 4 + 4 * ni > off + size {
+    if !ni.is_multiple_of(3) || idx.iter().max().is_some_and(|&m| m as usize >= nv) || p + 4 + 4 * ni > off + size {
         return Err(verr(format!("distance field mesh counts out of range (V={}, I={})", nv, ni)));
     }
     let verts = (0..nv)
@@ -835,7 +835,7 @@ pub fn parse_distance_field(data: &[u8], off: usize, size: usize) -> Result<Geom
             [pos[0] + r[0], pos[1] + r[1], pos[2] + r[2]]
         })
         .collect();
-    let tris = idx.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+    let tris = idx.as_chunks::<3>().0.iter().map(|c| [c[0], c[1], c[2]]).collect();
     Ok(Geom { kind: GeomKind::Mesh { verts, tris }, mat: None, surface_idx: None })
 }
 

@@ -242,7 +242,7 @@ pub fn ship_containers(items: &ItemMaterials, cls: &str) -> Option<Vec<Container
     let rec = d.record(*ids.first()?).ok()?;
     let data = d.record_data(&rec, 8).ok()?;
     for comp in data.get("Components").and_then(Dv::as_list).unwrap_or(&[]) {
-        if comp.as_obj().map_or(false, |o| o.struct_name == "VehicleComponentParams") {
+        if comp.as_obj().is_some_and(|o| o.struct_name == "VehicleComponentParams") {
             let mut out = Vec::new();
             for o in comp.get("objectContainers").and_then(Dv::as_list).unwrap_or(&[]) {
                 let Some(file) = o.get("fileName").and_then(Dv::as_str) else { continue };
@@ -454,7 +454,7 @@ impl<'a> ShipSounds<'a> {
                 e.insert("tag".into(), json!(h.tag));
             }
             for (k, v) in r {
-                let empty = v.is_null() || v.as_array().map_or(false, Vec::is_empty) || v.as_str() == Some("");
+                let empty = v.is_null() || v.as_array().is_some_and(Vec::is_empty) || v.as_str() == Some("");
                 if !empty {
                     e.insert(k, v);
                 }
@@ -553,7 +553,7 @@ pub fn stats(entries: &[Entry]) -> (Map<String, Value>, Map<String, Value>) {
     let mut why: Map<String, Value> = Map::new();
     for e in entries {
         bump(&mut cc, "total");
-        let has = |k: &str| e.get(k).map_or(false, |v| v.as_array().map_or(!v.is_null() && v.as_str() != Some(""), |a| !a.is_empty()));
+        let has = |k: &str| e.get(k).is_some_and(|v| v.as_array().map_or(!v.is_null() && v.as_str() != Some(""), |a| !a.is_empty()));
         if has("media") {
             bump(&mut cc, "media");
         } else if e.get("kind").and_then(Value::as_str) == Some("stop") {

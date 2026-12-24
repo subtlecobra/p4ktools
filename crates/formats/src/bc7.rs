@@ -135,8 +135,8 @@ pub fn decode_block(blk: &[u8], out: &mut [[u8; 4]; 16]) {
         1 => {
             for e in ep.iter_mut().take(ne) {
                 let p = b.get(1);
-                for c in 0..if m.ab > 0 { 4 } else { 3 } {
-                    e[c] = (e[c] << 1) | p;
+                for v in e.iter_mut().take(if m.ab > 0 { 4 } else { 3 }) {
+                    *v = (*v << 1) | p;
                 }
             }
             cbits += 1;
@@ -146,8 +146,8 @@ pub fn decode_block(blk: &[u8], out: &mut [[u8; 4]; 16]) {
             for s in 0..m.subsets {
                 let p = b.get(1);
                 for e in &mut ep[2 * s..2 * s + 2] {
-                    for c in 0..3 {
-                        e[c] = (e[c] << 1) | p;
+                    for v in e.iter_mut().take(3) {
+                        *v = (*v << 1) | p;
                     }
                 }
             }
@@ -156,8 +156,8 @@ pub fn decode_block(blk: &[u8], out: &mut [[u8; 4]; 16]) {
         _ => {}
     }
     for e in ep.iter_mut().take(ne) {
-        for c in 0..3 {
-            e[c] = expand(e[c], cbits);
+        for v in e.iter_mut().take(3) {
+            *v = expand(*v, cbits);
         }
         e[3] = if m.ab > 0 { expand(e[3], abits) } else { 255 };
     }
@@ -244,8 +244,8 @@ mod tests {
             assert_eq!(PART2[p] & 1, 0);
             assert_eq!((PART2[p] >> ANCHOR2[p]) & 1, 1, "partition {}", p);
             assert_eq!(PART3[p] & 3, 0);
-            for s in 0..2 {
-                assert_eq!((PART3[p] >> (2 * ANCHOR3[p][s])) & 3, s as u32 + 1, "partition {} subset {}", p, s + 1);
+            for (s, &anchor) in ANCHOR3[p].iter().enumerate().take(2) {
+                assert_eq!((PART3[p] >> (2 * anchor)) & 3, s as u32 + 1, "partition {} subset {}", p, s + 1);
             }
         }
         // well-known entries of the published tables
@@ -457,7 +457,7 @@ mod tests {
         let px = crate::dds::decode("bc7", &data, 6, 5).unwrap();
         assert_eq!(px.len(), 6 * 5 * 4);
         assert_eq!(&px[0..4], &[254, 0, 0, 254]); // 7-bit 127 with p-bit 0 = 254
-        assert_eq!(&px[(0 * 6 + 5) * 4..(0 * 6 + 5) * 4 + 4], &[0, 254, 0, 254]); // second block, last column
+        assert_eq!(&px[5 * 4..5 * 4 + 4], &[0, 254, 0, 254]); // second block, last column
         assert_eq!(&px[(4 * 6) * 4..(4 * 6) * 4 + 4], &[0, 0, 0, 0]); // reserved block
         assert_eq!(&px[(4 * 6 + 5) * 4..(4 * 6 + 5) * 4 + 4], &[0, 0, 254, 254]);
         let png = crate::png::png_rgba(6, 5, &px);

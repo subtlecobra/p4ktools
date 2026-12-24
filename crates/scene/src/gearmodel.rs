@@ -20,6 +20,9 @@ use crate::itemstats::ItemStats;
 use crate::weaponmodel::{self as wm, ItemModel, Look, MPart, Mat, Scene, ScenePart, Slot};
 use crate::weapons::Weapons;
 
+/// The slot of each (source, material) pair already in a scene.
+type SlotIndex = HashMap<(String, Option<(String, i64)>), usize>;
+
 pub const SKIN_TONE: [f64; 3] = [0.78, 0.60, 0.50];
 pub const BACK_ROTATION: Mat = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
@@ -148,7 +151,7 @@ fn move_scene_part(p: &ScenePart, m: &Mat) -> ScenePart {
 /// worn-model node (only the carry box, or nothing); the node names a file that is not in the archive; the file has no mesh companion.
 pub fn no_model_reason(path: &str, notes: &[String], entry: Option<&Value>) -> String {
     if path.is_empty() {
-        let hold = entry.map_or(false, |e| crate::dynv::truthy(g(e, "hold")));
+        let hold = entry.is_some_and(|e| crate::dynv::truthy(g(e, "hold")));
         return format!("The game data gives this item no worn 3D model (its record only has {}).", if hold { "a carry box" } else { "no geometry; usually an unreleased item" });
     }
     if notes.iter().any(|n| n.contains("no mesh")) {
@@ -207,6 +210,7 @@ fn att_src(palette: &Option<String>) -> String {
 /// The scene of the item `entry` (a gear index entry): parts, slots (src "body" for the item, "human" for the player body), notes, reason.
 /// An entry with `loose: true` is a thing on its own (not worn), drawn with its own model (see `gear::look_loose`).
 /// A rigid backpack model is moved onto the back of the player's bind pose; other rigid models stay at their own origin.
+#[allow(clippy::too_many_arguments)]
 pub fn build_scene(p4k: &P4k, items: &ItemMaterials, stats: &ItemStats, weapons: &Weapons, entry: &Value, sex: &str, worn: bool, material: Option<&str>) -> Result<Scene, String> {
     let lk = if g(entry, "loose").as_bool() == Some(true) { gear::look_loose(items, stats, weapons, p4k, s(g(entry, "cls")), sex) } else { gear::look(items, stats, weapons, p4k, s(g(entry, "cls")), sex, true) };
     let path = lk.as_ref().map(|l| s(&l["model"]).to_string()).unwrap_or_default();
@@ -217,8 +221,8 @@ pub fn build_scene(p4k: &P4k, items: &ItemMaterials, stats: &ItemStats, weapons:
         return Ok(sc);
     }
     let model = load_worn(p4k, items, &path, &mat)?;
-    let mut idx: HashMap<(String, Option<(String, i64)>), usize> = HashMap::new();
-    let add = |sc: &mut Scene, idx: &mut HashMap<(String, Option<(String, i64)>), usize>, pt: &MPart, src: &str| {
+    let mut idx: SlotIndex = HashMap::new();
+    let add = |sc: &mut Scene, idx: &mut SlotIndex, pt: &MPart, src: &str| {
         let slot = *idx.entry((src.to_string(), pt.key.clone())).or_insert_with(|| {
             sc.slots.push(Slot { src: src.to_string(), cls: None, mtl: pt.key.as_ref().map(|k| k.0.clone()), sub: pt.key.as_ref().map_or(-1, |k| k.1) });
             sc.slots.len() - 1
@@ -278,6 +282,7 @@ pub fn model_json(sc: &Scene, worn: bool) -> Value {
 /// `weaponmodel::slot_materials` for the item's own slots ('body') plus flat skin tone for the human ('human') slots.
 ///
 /// Default-loadout parts (`att:<palette>` slots) keep their own palette; `att_palette` (a chosen skin's palette) replaces it when given.
+#[allow(clippy::too_many_arguments)]
 pub fn slot_materials(p4k: &P4k, items: &ItemMaterials, slots: &[Slot], palette: Option<&str>, att_palette: Option<&str>, material: Option<&str>, with_textures: bool, lazy: bool) -> Value {
     let mapped: Vec<Slot> = slots.iter().map(|x| Slot { src: if x.src == "body" || x.src.starts_with("att:") { x.src.clone() } else { "other".into() }, ..x.clone() }).collect();
     let mut looks = HashMap::new();

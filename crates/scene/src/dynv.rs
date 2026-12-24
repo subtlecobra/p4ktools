@@ -22,7 +22,7 @@ pub fn truthy(v: &Value) -> bool {
     match v {
         Value::Null => false,
         Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().map_or(true, |x| x != 0.0),
+        Value::Number(n) => n.as_f64() != Some(0.0),
         Value::String(s) => !s.is_empty(),
         Value::Array(a) => !a.is_empty(),
         Value::Object(o) => !o.is_empty(),
@@ -174,7 +174,6 @@ pub fn float_text(x: f64) -> String {
         let e = format!("{:e}", x);
         let (m, ex) = e.split_once('e').unwrap();
         let ex: i32 = ex.parse().unwrap();
-        let m = if m.contains('.') { m.to_string() } else { m.to_string() };
         return format!("{}e{}{:02}", m, if ex < 0 { '-' } else { '+' }, ex.abs());
     }
     format!("{}", x)
@@ -185,7 +184,7 @@ pub fn jeq(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Number(x), Value::Number(y)) => x.as_f64() == y.as_f64(),
         (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| jeq(p, q)),
-        (Value::Object(x), Value::Object(y)) => x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).map_or(false, |w| jeq(v, w))),
+        (Value::Object(x), Value::Object(y)) => x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| jeq(v, w))),
         _ => a == b,
     }
 }

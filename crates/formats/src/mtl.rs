@@ -6,6 +6,11 @@
 use crate::cryxml::{self, Element};
 use crate::error::*;
 
+/// Texture paths, tiling factors and texture modifiers by slot name.
+type Textures = Vec<(String, String)>;
+type Tilings = Vec<(String, (f64, f64))>;
+type TexMods = Vec<(String, TexMod)>;
+
 /// An attribute string as a float (surrounding whitespace allowed); None when it does not parse.
 pub fn float_text(s: &str) -> Option<f64> {
     let t = s.trim();
@@ -163,7 +168,7 @@ pub fn parse_mtl(data: &[u8]) -> Result<Vec<SubMaterial>> {
     };
     let mut out = Vec::with_capacity(mats.len());
     for m in mats {
-        let (mut tex, mut tiles, mut texmods): (Vec<(String, String)>, Vec<(String, (f64, f64))>, Vec<(String, TexMod)>) = (vec![], vec![], vec![]);
+        let (mut tex, mut tiles, mut texmods): (Textures, Tilings, TexMods) = (vec![], vec![], vec![]);
         fn set<T>(v: &mut Vec<(String, T)>, k: String, val: T) {
             match v.iter_mut().find(|(ek, _)| *ek == k) {
                 Some(slot) => slot.1 = val,

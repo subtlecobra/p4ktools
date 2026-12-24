@@ -235,7 +235,7 @@ pub fn build_pool(items: &ItemMaterials) -> Vec<PoolItem> {
 /// Candidate pool and per-port candidate lists.  `pool()` builds the pool the first time it is asked.
 pub struct SwapIndex<'a> {
     items: &'a ItemMaterials,
-    pool: OnceLock<(Vec<PoolItem>, HashMap<String, Vec<usize>>, HashMap<String, usize>)>,
+    pool: OnceLock<Pool>,
 }
 
 impl<'a> SwapIndex<'a> {
@@ -243,7 +243,7 @@ impl<'a> SwapIndex<'a> {
         SwapIndex { items, pool: OnceLock::new() }
     }
 
-    fn built(&self) -> &(Vec<PoolItem>, HashMap<String, Vec<usize>>, HashMap<String, usize>) {
+    fn built(&self) -> &Pool {
         self.pool.get_or_init(|| {
             let pool = build_pool(self.items);
             let (mut by_type, mut by_cls): (HashMap<String, Vec<usize>>, HashMap<String, usize>) = (HashMap::new(), HashMap::new());
@@ -497,6 +497,9 @@ use std::sync::{Arc, Mutex};
 
 use crate::itemstats::ItemStats;
 use crate::ships::{Ships, TreeNode};
+
+/// The candidates, their indices by item type and the index of each class.
+type Pool = (Vec<PoolItem>, HashMap<String, Vec<usize>>, HashMap<String, usize>);
 
 /// A loadout tree (ships.rs `TreeNode`) as the JSON dict `ItemStats::tree` consumes (`geo`, `m`, `helper` only when set).
 pub fn tree_json(nodes: &[TreeNode]) -> Value {

@@ -126,7 +126,7 @@ pub fn load(p4k: &P4k, files: &BodyFiles, def: &Value, ecos: &HashMap<String, ps
     let maps = planet::resolve_maps(p4k, def, files);
     let tex = DdsTexture::new(p4k, p4k.get(maps["clim"].as_str()?)?, false).ok()?;
     let (_, w, h, px) = level_rgba(&tex, CLIMATE_SIDE)?;
-    let climate = px.chunks_exact(4).flat_map(|c| [c[0], c[1]]).collect();
+    let climate = px.as_chunks::<4>().0.iter().flat_map(|c| [c[0], c[1]]).collect();
     let mut by_guid: HashMap<String, ObjectPreset> =
         objectpreset::index_bytes(p4k.find(PRESET_SUFFIX, &[PRESET_SUFFIX]).filter_map(|e| p4k.read(e).ok().map(|d| (e.name.to_string(), d))));
     let guids = def["data"]["General"]["uniqueObjectPresetsGUIDs"].as_array()?;

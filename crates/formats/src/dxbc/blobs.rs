@@ -92,7 +92,7 @@ fn sig(entries: &[(&str, u32, u32, u32, u32, u32, u32)]) -> Vec<u8> {
 /// SM5 RDEF with one cbuffer `Globals` (slot 0) holding `float4 gColor` (used) and `float gScale`.
 fn rdef_globals() -> Vec<u8> {
     let mut d: Vec<u8> = Vec::new();
-    let mut put = |d: &mut Vec<u8>, v: &[u32]| d.extend(v.iter().flat_map(|x| x.to_le_bytes()));
+    let put = |d: &mut Vec<u8>, v: &[u32]| d.extend(v.iter().flat_map(|x| x.to_le_bytes()));
     // header (7 dwords) + RD11 block (8 dwords) = 60 bytes
     let cb_off = 60u32;
     let var_off = cb_off + 24;
@@ -109,7 +109,7 @@ fn rdef_globals() -> Vec<u8> {
     put(&mut d, &[n_scale, 16, 4, 0, ty_off + 36, 0, 0, 0, 0, 0]);
     // types: class|type<<16, rows|cols<<16, elements|members<<16, member offset, 4 unused, name
     put(&mut d, &[1 | (3 << 16), 1 | (4 << 16), 0, 0, 0, 0, 0, 0, n_float4]);
-    put(&mut d, &[0 | (3 << 16), 1 | (1 << 16), 0, 0, 0, 0, 0, 0, n_float]);
+    put(&mut d, &[(3 << 16), 1 | (1 << 16), 0, 0, 0, 0, 0, 0, n_float]);
     // resource binding: name, type, ret, dim, samples, bind point, count, flags
     put(&mut d, &[n_globals, 0, 0, 0, 0, 0, 1, 0]);
     d.extend(b"Globals\0gColor\0gScale\0float4\0float\0test\0");
@@ -262,7 +262,7 @@ fn mutated_blobs_never_panic() {
             x = x.wrapping_mul(1664525).wrapping_add(1013904223);
             b[pos] = (x >> 16) as u8;
         }
-        if x % 7 == 0 {
+        if x.is_multiple_of(7) {
             b.truncate(x as usize % b.len());
         }
         let _ = decode(&b);

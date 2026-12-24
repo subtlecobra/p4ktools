@@ -412,8 +412,8 @@ fn shape_records(c: &mut Cur, ver: u8, mut fills: Vec<Fill>, mut lines: Vec<Line
             }
             continue;
         }
-        let seg;
-        if r.u(1)? != 0 {
+        
+        let seg = if r.u(1)? != 0 {
             let n = r.u(4)? as u32 + 2;
             let (dx, dy);
             if r.u(1)? != 0 {
@@ -426,13 +426,13 @@ fn shape_records(c: &mut Cur, ver: u8, mut fills: Vec<Fill>, mut lines: Vec<Line
                 dx = r.s(n)?;
                 dy = 0;
             }
-            seg = Seg { x0: x, y0: y, c: None, x1: x + dx, y1: y + dy };
+            Seg { x0: x, y0: y, c: None, x1: x + dx, y1: y + dy }
         } else {
             let n = r.u(4)? as u32 + 2;
             let (cx, cy) = (x + r.s(n)?, y + r.s(n)?);
             let (ax, ay) = (cx + r.s(n)?, cy + r.s(n)?);
-            seg = Seg { x0: x, y0: y, c: Some((cx, cy)), x1: ax, y1: ay };
-        }
+            Seg { x0: x, y0: y, c: Some((cx, cy)), x1: ax, y1: ay }
+        };
         x = seg.x1;
         y = seg.y1;
         if f0 != 0 {
@@ -572,8 +572,8 @@ fn edge_list(c: &mut Cur) -> Result<Vec<(Seg, usize, usize, usize)>> {
             }
             continue;
         }
-        let seg;
-        if r.u(1)? != 0 {
+        
+        let seg = if r.u(1)? != 0 {
             let n = r.u(4)? as u32 + 2;
             let (dx, dy);
             if r.u(1)? != 0 {
@@ -586,13 +586,13 @@ fn edge_list(c: &mut Cur) -> Result<Vec<(Seg, usize, usize, usize)>> {
                 dx = r.s(n)?;
                 dy = 0;
             }
-            seg = Seg { x0: x, y0: y, c: None, x1: x + dx, y1: y + dy };
+            Seg { x0: x, y0: y, c: None, x1: x + dx, y1: y + dy }
         } else {
             let n = r.u(4)? as u32 + 2;
             let (cx, cy) = (x + r.s(n)?, y + r.s(n)?);
             let (ax, ay) = (cx + r.s(n)?, cy + r.s(n)?);
-            seg = Seg { x0: x, y0: y, c: Some((cx, cy)), x1: ax, y1: ay };
-        }
+            Seg { x0: x, y0: y, c: Some((cx, cy)), x1: ax, y1: ay }
+        };
         x = seg.x1;
         y = seg.y1;
         out.push((seg, f0, f1, ls));
@@ -1251,7 +1251,7 @@ mod tests {
             bits += &format!("{:013b}", v);
         }
         let mut rect = vec![];
-        while bits.len() % 8 != 0 {
+        while !bits.len().is_multiple_of(8) {
             bits.push('0');
         }
         for i in (0..bits.len()).step_by(8) {
@@ -1363,7 +1363,7 @@ mod tests {
     }
 
     fn bytes_of(mut bits: String) -> Vec<u8> {
-        while bits.len() % 8 != 0 {
+        while !bits.len().is_multiple_of(8) {
             bits.push('0');
         }
         (0..bits.len()).step_by(8).map(|i| u8::from_str_radix(&bits[i..i + 8], 2).unwrap()).collect()

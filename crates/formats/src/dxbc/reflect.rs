@@ -223,7 +223,7 @@ pub fn parse_sig(tag: &[u8], d: &[u8]) -> Result<Vec<SigElem>, String> {
 /// Size in bytes of one (non-array) instance of the type, with HLSL constant buffer packing (each register is 16 bytes).
 pub fn elem_size(t: &RType) -> u32 {
     match t.class {
-        0 | 1 => t.rows.max(1) as u32 * t.cols.max(1) as u32 * 4 * if t.class == 1 { 1 } else { 1 },
+        0 | 1 => t.rows.max(1) as u32 * t.cols.max(1) as u32 * 4,
         2 => (t.rows.max(1) as u32 - 1) * 16 + t.cols.max(1) as u32 * 4,
         3 => (t.cols.max(1) as u32 - 1) * 16 + t.rows.max(1) as u32 * 4,
         5 => t.members.iter().map(|(_, m, o)| o + type_size(m)).max().unwrap_or(0),

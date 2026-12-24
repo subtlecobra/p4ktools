@@ -1220,11 +1220,9 @@ mod tests {
     fn transform_and_spawn_points() {
         assert_eq!(parse_transform("Q : 0.7,0,0,0.7 | T : 8.4,12.4,1.0"), Some([8.4, 12.4, 1.0]));
         assert_eq!(parse_transform("garbage"), None);
-        let mut e = Element::default();
-        e.tag = "Entity".into();
+        let mut e = Element { tag: "Entity".into(), ..Element::default() };
         e.attrs = vec![("relativeTransform".into(), "Q : 1,0,0,0 | T : 1,2,3".into()), ("tags".into(), "x,y".into())];
-        let mut root = Element::default();
-        root.tag = "EntityComponentSlotSpawnPoint".into();
+        let mut root = Element { tag: "EntityComponentSlotSpawnPoint".into(), ..Element::default() };
         root.children.push(e);
         assert_eq!(spawn_points(&root), vec![([1.0, 2.0, 3.0], vec!["x".to_string(), "y".to_string()])]);
         assert_eq!(spawn_points_rot(&root)[0].2, Some([1.0, 0.0, 0.0, 0.0]));

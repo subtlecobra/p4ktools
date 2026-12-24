@@ -109,7 +109,7 @@ pub fn dashboard_mfd(dash: &Value, views: Option<&Value>) -> Option<Value> {
     let hud = ui
         .get("Screens")
         .and_then(Value::as_array)
-        .map_or(false, |a| a.iter().any(|s| s.get("Style").and_then(|st| st.get("Type")).and_then(Value::as_str) == Some("HeadUpDisplay")));
+        .is_some_and(|a| a.iter().any(|s| s.get("Style").and_then(|st| st.get("Type")).and_then(Value::as_str) == Some("HeadUpDisplay")));
     let mut vs: Vec<String> = vec![];
     if let Some(d) = views.and_then(|v| obj(v, "defaultConfiguration")) {
         for v in d.values() {
@@ -428,7 +428,7 @@ pub fn dashboard_geometries(items: &crate::itemmaterials::ItemMaterials) -> Map<
                     DV::Ref(a, _) => *a,
                     _ => return false,
                 };
-                si != 0xFFFF_FFFF && d.struct_name(si as usize).map_or(false, |n| n == "SCItemSeatDashboardParams")
+                si != 0xFFFF_FFFF && (d.struct_name(si as usize) == Ok("SCItemSeatDashboardParams"))
             })
         });
         let Some(comp) = comp else { continue };

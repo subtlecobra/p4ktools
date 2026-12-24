@@ -87,7 +87,7 @@ pub fn svg_accent(text: &str) -> String {
     }
     let mut best: Option<&String> = None;
     for k in &order {
-        if best.map_or(true, |b| count[k] > count[b]) {
+        if best.is_none_or(|b| count[k] > count[b]) {
             best = Some(k);
         }
     }

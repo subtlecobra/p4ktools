@@ -195,6 +195,7 @@ impl Rev {
     }
 
     /// Registers the fixed loadout items of a slot (`slot.class.fixed`, `lootclass::to_json`) as certain contents of the slot's crate.
+    #[allow(clippy::too_many_arguments)]
     fn add_fixed(&mut self, sl: &Value, loc: u32, ent: usize, gi: usize, points: u32, init: f32, cix: &mut HashMap<String, u32>) {
         let items = sl["class"]["fixed"].as_array();
         if items.is_none_or(|i| i.is_empty()) {

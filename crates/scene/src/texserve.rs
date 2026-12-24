@@ -24,6 +24,9 @@ use p4k::P4k;
 
 use crate::textures::{level_rgba, ng_png, opacity_png, texture_base, DdsTexture};
 
+/// A served texture is kept by its source, the other names it was asked under and its size.
+type ServedKey = (TexRef, Vec<String>, usize);
+
 /// largest mip (px) sent when the viewer does not ask for a size
 pub const TEX_DEFAULT: usize = 1024;
 /// decoded PNGs never go above this, whatever size is asked
@@ -206,7 +209,7 @@ pub fn build_texture(p4k: &P4k, e: &TexRef, accept: &[&str], size: usize) -> Opt
     let ent = p4k.find_path(&format!("{}{}", base, if alpha { ".dds.a" } else { ".dds" }), if alpha { ".a" } else { ".dds" })?;
     let tex = DdsTexture::new(p4k, ent, alpha).ok()?;
     let fmt = tex.format.name;
-    if raw_family(fmt).map_or(false, |f| accept.contains(&f)) {
+    if raw_family(fmt).is_some_and(|f| accept.contains(&f)) {
         return raw_reply(&tex, size);
     }
     if dds::DECODABLE.contains(&fmt) {
@@ -233,7 +236,7 @@ pub fn hue_lut(p4k: &P4k) -> Option<Vec<u8>> {
     for v in [w, h, depth] {
         out.extend((v as u32).to_le_bytes());
     }
-    for px in pix.chunks_exact(3) {
+    for px in pix.as_chunks::<3>().0 {
         out.extend([px[2], px[1], px[0]]);
     }
     Some(out)
@@ -243,7 +246,7 @@ pub fn hue_lut(p4k: &P4k) -> Option<Vec<u8>> {
 /// parts.  Thread-safe: concurrent requests build concurrently, a repeated request is served from the cache.
 pub struct TextureHost<'a> {
     p4k: &'a P4k,
-    cache: Mutex<HashMap<(TexRef, Vec<String>, usize), Served>>,
+    cache: Mutex<HashMap<ServedKey, Served>>,
     lut: Mutex<Option<Option<Vec<u8>>>>,
 }
 

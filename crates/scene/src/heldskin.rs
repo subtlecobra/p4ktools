@@ -153,7 +153,7 @@ pub fn held_skin(p4k: &P4k, cls: &str, cdf_path: &str) -> Result<Value, String> 
         o.insert("w".into(), json!(b64(&w4)));
         parts.push(Value::Object(o));
     }
-    let pack = |f: &dyn Fn(&Bone) -> [f64; 7]| -> Vec<f64> { bones.iter().flat_map(|b| f(b)).collect() };
+    let pack = |f: &dyn Fn(&Bone) -> [f64; 7]| -> Vec<f64> { bones.iter().flat_map(f).collect() };
     let rest = pack(&|b| [b.rq[0], b.rq[1], b.rq[2], b.rq[3], b.rp[0], b.rp[1], b.rp[2]]);
     let bind = pack(&|b| [b.aq[0], b.aq[1], b.aq[2], b.aq[3], b.ap[0], b.ap[1], b.ap[2]]);
     Ok(json!({

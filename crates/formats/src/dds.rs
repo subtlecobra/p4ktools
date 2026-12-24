@@ -9,6 +9,9 @@ use rayon::prelude::*;
 
 use crate::error::*;
 
+/// The RGB of one pixel of a plain format.
+type TakeRgb = fn(&[u8]) -> [u8; 3];
+
 pub const DXGI_BC1: u32 = 71;
 pub const DXGI_BC1_SRGB: u32 = 72;
 pub const DXGI_BC2: u32 = 74;
@@ -147,7 +150,7 @@ fn bc4s_values(blk: &[u8]) -> [f64; 16] {
 
 /// Decode a block format row by row: `block_fn(blk, px)` fills the 16 RGBA texels of one block (row-major 4x4).
 fn decode_blocks(data: &[u8], w: usize, h: usize, bs: usize, alpha_opaque: bool, block_fn: impl Fn(&[u8], &mut [[u8; 4]; 16]) + Sync) -> Vec<u8> {
-    let (bw, bh) = (((w + 3) / 4).max(1), ((h + 3) / 4).max(1));
+    let (bw, bh) = (w.div_ceil(4).max(1), h.div_ceil(4).max(1));
     let mut out = vec![0u8; w * h * 4];
     if alpha_opaque {
         out.par_chunks_mut(4).for_each(|p| p[3] = 255);
@@ -165,12 +168,12 @@ fn decode_blocks(data: &[u8], w: usize, h: usize, bs: usize, alpha_opaque: bool,
             let pos = (by * bw + bx) * bs;
             let Some(blk) = data.get(pos..pos + bs) else { return };
             block_fn(blk, &mut px);
-            for i in 0..16 {
+            for (i, texel) in px.iter().enumerate() {
                 let (x, y) = (bx * 4 + (i & 3), i >> 2);
                 if x >= w || y >= nrows {
                     continue;
                 }
-                rows[(y * w + x) * 4..(y * w + x) * 4 + 4].copy_from_slice(&px[i]);
+                rows[(y * w + x) * 4..(y * w + x) * 4 + 4].copy_from_slice(texel);
             }
         }
     });
@@ -208,7 +211,7 @@ pub fn decode_bc(fmt: &str, data: &[u8], w: usize, h: usize) -> Vec<u8> {
                 }
             })
         }
-        "bc7" => decode_blocks(data, w, h, 16, false, |blk, px| crate::bc7::decode_block(blk, px)),
+        "bc7" => decode_blocks(data, w, h, 16, false, crate::bc7::decode_block),
         "bc6h" | "bc6hs" => {
             let signed = fmt == "bc6hs";
             decode_blocks(data, w, h, 16, true, move |blk, px| crate::bc6h::decode_block_ldr(blk, signed, px))
@@ -229,14 +232,14 @@ pub fn decode(fmt: &str, data: &[u8], w: usize, h: usize) -> Result<Vec<u8>> {
             let m = n.min(data.len());
             out[..m].copy_from_slice(&data[..m]);
             if fmt == "bgra8" {
-                out.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+                out.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
             }
             Ok(out)
         }
         // four half floats, tone mapped like BC6H
         "rgba16f" => {
             let mut out = vec![0u8; w * h * 4];
-            for (px, src) in out.chunks_exact_mut(4).zip(data.chunks_exact(8)) {
+            for (px, src) in out.as_chunks_mut::<4>().0.iter_mut().zip(data.as_chunks::<8>().0) {
                 for c in 0..3 {
                     px[c] = crate::bc6h::tonemap(crate::bc6h::half_to_f32(u16::from_le_bytes([src[2 * c], src[2 * c + 1]])));
                 }
@@ -255,7 +258,7 @@ pub fn decode(fmt: &str, data: &[u8], w: usize, h: usize) -> Result<Vec<u8>> {
         // plain channels shown as they are, opaque: RG8 and RG16 as R, G with B = 0, R16 as grey (the high byte of each 16-bit value),
         // BGRX8 / BGR8 swizzled to RGB
         "rg8" | "rg16" | "r16" | "bgrx8" | "bgr8" => {
-            let (bytes, take): (usize, fn(&[u8]) -> [u8; 3]) = match fmt {
+            let (bytes, take): (usize, TakeRgb) = match fmt {
                 "rg8" => (2, |p| [p[0], p[1], 0]),
                 "rg16" => (4, |p| [p[1], p[3], 0]),
                 "r16" => (2, |p| [p[1], p[1], p[1]]),
@@ -263,7 +266,7 @@ pub fn decode(fmt: &str, data: &[u8], w: usize, h: usize) -> Result<Vec<u8>> {
                 _ => (3, |p| [p[2], p[1], p[0]]),
             };
             let mut out = vec![0u8; w * h * 4];
-            for (i, px) in out.chunks_exact_mut(4).enumerate() {
+            for (i, px) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 if let Some(p) = data.get(i * bytes..(i + 1) * bytes) {
                     let c = take(p);
                     px.copy_from_slice(&[c[0], c[1], c[2], 255]);
@@ -466,11 +469,205 @@ pub fn mip_sizes(w: usize, h: usize, mips: usize, fi: &Format, depth: usize) -> 
             if fi.block == 1 {
                 mw * mh * fi.bytes * n
             } else {
-                ((mw + 3) / 4).max(1) * ((mh + 3) / 4).max(1) * fi.bytes * n
+                mw.div_ceil(4).max(1) * mh.div_ceil(4).max(1) * fi.bytes * n
             }
         })
         .collect();
     (dims, sizes)
+}
+
+// ---- alpha coverage (used by the material registry's `acov`)
+
+/// Smallest 8-bit alpha that is >= `cut` (`cut * 255 + 0.999`, truncated).
+fn alpha_threshold(cut: f64) -> i64 {
+    (cut * 255.0 + 0.999) as i64
+}
+
+fn coverage(hit: f64, total: u64) -> Option<f64> {
+    if total > 0 {
+        Some(hit / total as f64)
+    } else {
+        None
+    }
+}
+
+/// Fraction of texels whose alpha is >= cut (0..1) of a BC2 / BC3 mip, reading only the 8-byte alpha half of each block (no colour
+/// decode).  `fmt` is "bc2"; anything else is read as BC3.
+///
+/// Why: an alpha-tested texture that is a 0/1 mask blurs to its mean alpha on the far mips, where the plain test turns solid or
+/// vanishes; the viewer keeps the mip-0 coverage instead.  Texels outside w x h (blocks past the edge) are
+/// not counted.  EMPIRICAL (trelace_grate_diff, BC3): mean alpha 0.418 on every mip, share >= 0.33 is 0.418 at mip 0 and 0.81 at
+/// mip 8.
+pub fn bc2_bc3_alpha_coverage(fmt: &str, data: &[u8], w: usize, h: usize, cut: f64) -> Option<f64> {
+    let (bw, bh) = (w.div_ceil(4).max(1), h.div_ceil(4).max(1));
+    let thr = alpha_threshold(cut);
+    let (mut hit, mut total, mut pos) = (0u64, 0u64, 0usize);
+    for by in 0..bh {
+        for bx in 0..bw {
+            let Some(blk) = data.get(pos..pos + 16) else { return coverage(hit as f64, total) };
+            pos += 16;
+            let alpha: [u8; 16] = if fmt == "bc2" {
+                let a64 = u64::from_le_bytes(blk[..8].try_into().unwrap());
+                std::array::from_fn(|i| (((a64 >> (4 * i)) & 15) * 17) as u8)
+            } else {
+                let pal = bc4_palette(blk[0], blk[1]);
+                let mut ab = [0u8; 8];
+                ab[..6].copy_from_slice(&blk[2..8]);
+                let ab = u64::from_le_bytes(ab);
+                std::array::from_fn(|i| pal[((ab >> (3 * i)) & 7) as usize])
+            };
+            for (i, &a) in alpha.iter().enumerate() {
+                if bx * 4 + (i & 3) < w && by * 4 + (i >> 2) < h {
+                    total += 1;
+                    hit += (a as i64 >= thr) as u64;
+                }
+            }
+        }
+    }
+    coverage(hit as f64, total)
+}
+
+/// Fraction of texels with alpha >= cut of a BC1 mip.  BC1 has 1-bit alpha: a block whose first colour is <= its second (as
+/// little-endian 16-bit values) is in three-colour mode and its index-3 texels are transparent, every other texel is opaque (alpha
+/// 255).  A browser that uploads BC1 as COMPRESSED_RGBA_S3TC_DXT1 reads the same bits, so this matches what the
+/// shader tests.  CONFIRMED against the S3TC / D3D BC1 definition; EMPIRICAL on the ship cut-out textures.
+pub fn bc1_alpha_coverage(data: &[u8], w: usize, h: usize, cut: f64) -> Option<f64> {
+    let (bw, bh) = (w.div_ceil(4).max(1), h.div_ceil(4).max(1));
+    let thr = alpha_threshold(cut);
+    let (mut hit, mut total, mut pos) = (0u64, 0u64, 0usize);
+    for by in 0..bh {
+        for bx in 0..bw {
+            let Some(blk) = data.get(pos..pos + 8) else { return coverage(hit as f64, total) };
+            pos += 8;
+            let c0 = blk[0] as u32 | (blk[1] as u32) << 8;
+            let c1 = blk[2] as u32 | (blk[3] as u32) << 8;
+            let bits = u32::from_le_bytes(blk[4..8].try_into().unwrap());
+            for i in 0..16 {
+                if bx * 4 + (i & 3) < w && by * 4 + (i >> 2) < h {
+                    total += 1;
+                    hit += ((c0 > c1 || (bits >> (2 * i)) & 3 != 3) && thr <= 255) as u64;
+                }
+            }
+        }
+    }
+    coverage(hit as f64, total)
+}
+
+const BC7_W2: [i64; 4] = [0, 21, 43, 64];
+const BC7_W3: [i64; 8] = [0, 9, 18, 27, 37, 46, 55, 64];
+const BC7_W4: [i64; 16] = [0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64];
+
+/// The 16 texel indices of a BC7 index set starting at bit `pos`: `bits` wide, the first texel (the anchor of a one-subset mode)
+/// one bit fewer.
+fn bc7_indices(v: u128, mut pos: u32, bits: u32) -> [usize; 16] {
+    let mut out = [0usize; 16];
+    out[0] = ((v >> pos) & ((1 << (bits - 1)) - 1)) as usize;
+    pos += bits - 1;
+    for o in out.iter_mut().skip(1) {
+        *o = ((v >> pos) & ((1 << bits) - 1)) as usize;
+        pos += bits;
+    }
+    out
+}
+
+/// Fraction of texels with alpha >= cut of a BC7 mip (decodes only what the alpha needs; no colour output).
+///
+/// Modes 0-3 carry no alpha (255).  Modes 4, 5 and 6 are decoded exactly (CONFIRMED against the BPTC layout: mode 4 has 6-bit alpha
+/// endpoints with a 3-bit or 2-bit index set chosen by idxMode, mode 5 8-bit endpoints with its own 2-bit set, mode 6 7-bit
+/// endpoints plus p-bits with 4-bit indices; a channel rotation 1..3 swaps alpha with R / G / B, so the output alpha is then that
+/// colour channel interpolated with the colour index set).  Mode 7 (two subsets, 4 alpha endpoints) is APPROXIMATED, because the
+/// partition table that says which texel belongs to which subset (and where the second anchor, with a one bit shorter index, sits)
+/// is not in this code base: a block whose four alpha endpoints are all >= cut counts open, all < cut closed, a mixed block counts
+/// half.  In the ship cut-out textures mode 7 is ~7.5 % of the blocks.
+pub fn bc7_alpha_coverage(data: &[u8], w: usize, h: usize, cut: f64) -> Option<f64> {
+    let (bw, bh) = (w.div_ceil(4).max(1), h.div_ceil(4).max(1));
+    let thr = alpha_threshold(cut);
+    let (mut hit, mut total, mut pos) = (0.0f64, 0u64, 0usize);
+    for by in 0..bh {
+        for bx in 0..bw {
+            let Some(blk) = data.get(pos..pos + 16) else { return coverage(hit, total) };
+            pos += 16;
+            let v = u128::from_le_bytes(blk.try_into().unwrap());
+            let b0 = blk[0];
+            let mode = if b0 == 0 { 8 } else { b0.trailing_zeros() };
+            let inside = |i: usize| bx * 4 + (i & 3) < w && by * 4 + (i >> 2) < h;
+            let n = (0..16).filter(|&i| inside(i)).count();
+            if !(4..=7).contains(&mode) {
+                hit += if thr <= 255 { n as f64 } else { 0.0 };
+            } else if mode == 7 {
+                let al: Vec<i64> = (0..4)
+                    .map(|k| {
+                        let a = ((((v >> (74 + 5 * k)) & 31) << 1) | ((v >> (94 + k)) & 1)) as i64;
+                        (a << 2) | (a >> 4)
+                    })
+                    .collect();
+                let (mn, mx) = (*al.iter().min().unwrap(), *al.iter().max().unwrap());
+                hit += n as f64 * if mn >= thr { 1.0 } else if mx < thr { 0.0 } else { 0.5 };
+            } else {
+                let (a0, a1, idx, wt): (i64, i64, [usize; 16], &[i64]);
+                if mode == 6 {
+                    a0 = ((((v >> 49) & 127) << 1) | ((v >> 63) & 1)) as i64;
+                    a1 = ((((v >> 56) & 127) << 1) | ((v >> 64) & 1)) as i64;
+                    idx = bc7_indices(v, 65, 4);
+                    wt = &BC7_W4;
+                } else {
+                    // (rot, colour indices, colour weights, alpha indices, alpha weights, alpha endpoints, channel endpoint offsets, endpoint width)
+                    let rot;
+                    let (ci, cw, ai, aw): ([usize; 16], &[i64], [usize; 16], &[i64]);
+                    let (e0, e1): (i64, i64);
+                    let (offs, bits): ([u32; 6], u32);
+                    if mode == 5 {
+                        rot = ((v >> 6) & 3) as usize;
+                        (e0, e1) = (((v >> 50) & 255) as i64, ((v >> 58) & 255) as i64);
+                        (ci, cw, ai, aw) = (bc7_indices(v, 66, 2), &BC7_W2, bc7_indices(v, 97, 2), &BC7_W2);
+                        (offs, bits) = ([8, 15, 22, 29, 36, 43], 7);
+                    } else {
+                        rot = ((v >> 5) & 3) as usize;
+                        let (x0, x1) = (((v >> 38) & 63) as i64, ((v >> 44) & 63) as i64);
+                        (e0, e1) = ((x0 << 2) | (x0 >> 4), (x1 << 2) | (x1 >> 4));
+                        let (i2, i3) = (bc7_indices(v, 50, 2), bc7_indices(v, 81, 3));
+                        if (v >> 7) & 1 == 1 {
+                            (ci, cw, ai, aw) = (i3, &BC7_W3, i2, &BC7_W2);
+                        } else {
+                            (ci, cw, ai, aw) = (i2, &BC7_W2, i3, &BC7_W3);
+                        }
+                        (offs, bits) = ([8, 13, 18, 23, 28, 33], 5);
+                    }
+                    // the endpoint expansion of the colour channels: 7-bit (mode 5) x<<1|x>>6, 5-bit (mode 4) x<<3|x>>2
+                    let e = |o: u32| {
+                        let x = ((v >> o) & ((1 << bits) - 1)) as i64;
+                        if bits == 7 {
+                            (x << 1) | (x >> 6)
+                        } else {
+                            (x << 3) | (x >> 2)
+                        }
+                    };
+                    if rot != 0 {
+                        // alpha comes from colour channel rot-1 (R, G, B) with the colour indices
+                        a0 = e(offs[2 * (rot - 1)]);
+                        a1 = e(offs[2 * (rot - 1) + 1]);
+                        idx = ci;
+                        wt = cw;
+                    } else {
+                        a0 = e0;
+                        a1 = e1;
+                        idx = ai;
+                        wt = aw;
+                    }
+                }
+                for i in 0..16 {
+                    if inside(i) {
+                        let wgt = wt[idx[i]];
+                        if ((a0 * (64 - wgt) + a1 * wgt + 32) >> 6) >= thr {
+                            hit += 1.0;
+                        }
+                    }
+                }
+            }
+            total += n as u64;
+        }
+    }
+    coverage(hit, total)
 }
 
 #[cfg(test)]
@@ -559,7 +756,7 @@ mod tests {
         for (f, e) in [("bc6h", 0x3ffu128), ("bc6hs", 0x1ff)] {
             let v: u128 = 0b00011 | (0..6).fold(0u128, |a, i| a | (e << (5 + 10 * i)));
             let px = decode(f, &v.to_le_bytes(), 4, 4).unwrap();
-            assert!(px.chunks_exact(4).all(|p| p == [255, 255, 255, 255]), "{}", f);
+            assert!(px.as_chunks::<4>().0.iter().all(|p| *p == [255; 4]), "{}", f);
         }
         let blk = (0b00011u128 | (0..6).fold(0u128, |a, i| a | (0x3ffu128 << (5 + 10 * i)))).to_le_bytes();
         // a 2 x 2 image only uses the top-left corner of the block
@@ -659,198 +856,4 @@ mod tests {
         assert_eq!(dims, vec![(8, 8), (4, 4), (2, 2), (1, 1)]);
         assert_eq!(sizes, vec![32, 8, 8, 8]);
     }
-}
-
-// ---- alpha coverage (used by the material registry's `acov`)
-
-/// Smallest 8-bit alpha that is >= `cut` (`cut * 255 + 0.999`, truncated).
-fn alpha_threshold(cut: f64) -> i64 {
-    (cut * 255.0 + 0.999) as i64
-}
-
-fn coverage(hit: f64, total: u64) -> Option<f64> {
-    if total > 0 {
-        Some(hit / total as f64)
-    } else {
-        None
-    }
-}
-
-/// Fraction of texels whose alpha is >= cut (0..1) of a BC2 / BC3 mip, reading only the 8-byte alpha half of each block (no colour
-/// decode).  `fmt` is "bc2"; anything else is read as BC3.
-///
-/// Why: an alpha-tested texture that is a 0/1 mask blurs to its mean alpha on the far mips, where the plain test turns solid or
-/// vanishes; the viewer keeps the mip-0 coverage instead.  Texels outside w x h (blocks past the edge) are
-/// not counted.  EMPIRICAL (trelace_grate_diff, BC3): mean alpha 0.418 on every mip, share >= 0.33 is 0.418 at mip 0 and 0.81 at
-/// mip 8.
-pub fn bc2_bc3_alpha_coverage(fmt: &str, data: &[u8], w: usize, h: usize, cut: f64) -> Option<f64> {
-    let (bw, bh) = (((w + 3) / 4).max(1), ((h + 3) / 4).max(1));
-    let thr = alpha_threshold(cut);
-    let (mut hit, mut total, mut pos) = (0u64, 0u64, 0usize);
-    for by in 0..bh {
-        for bx in 0..bw {
-            let Some(blk) = data.get(pos..pos + 16) else { return coverage(hit as f64, total) };
-            pos += 16;
-            let alpha: [u8; 16] = if fmt == "bc2" {
-                let a64 = u64::from_le_bytes(blk[..8].try_into().unwrap());
-                std::array::from_fn(|i| (((a64 >> (4 * i)) & 15) * 17) as u8)
-            } else {
-                let pal = bc4_palette(blk[0], blk[1]);
-                let mut ab = [0u8; 8];
-                ab[..6].copy_from_slice(&blk[2..8]);
-                let ab = u64::from_le_bytes(ab);
-                std::array::from_fn(|i| pal[((ab >> (3 * i)) & 7) as usize])
-            };
-            for (i, &a) in alpha.iter().enumerate() {
-                if bx * 4 + (i & 3) < w && by * 4 + (i >> 2) < h {
-                    total += 1;
-                    hit += (a as i64 >= thr) as u64;
-                }
-            }
-        }
-    }
-    coverage(hit as f64, total)
-}
-
-/// Fraction of texels with alpha >= cut of a BC1 mip.  BC1 has 1-bit alpha: a block whose first colour is <= its second (as
-/// little-endian 16-bit values) is in three-colour mode and its index-3 texels are transparent, every other texel is opaque (alpha
-/// 255).  A browser that uploads BC1 as COMPRESSED_RGBA_S3TC_DXT1 reads the same bits, so this matches what the
-/// shader tests.  CONFIRMED against the S3TC / D3D BC1 definition; EMPIRICAL on the ship cut-out textures.
-pub fn bc1_alpha_coverage(data: &[u8], w: usize, h: usize, cut: f64) -> Option<f64> {
-    let (bw, bh) = (((w + 3) / 4).max(1), ((h + 3) / 4).max(1));
-    let thr = alpha_threshold(cut);
-    let (mut hit, mut total, mut pos) = (0u64, 0u64, 0usize);
-    for by in 0..bh {
-        for bx in 0..bw {
-            let Some(blk) = data.get(pos..pos + 8) else { return coverage(hit as f64, total) };
-            pos += 8;
-            let c0 = blk[0] as u32 | (blk[1] as u32) << 8;
-            let c1 = blk[2] as u32 | (blk[3] as u32) << 8;
-            let bits = u32::from_le_bytes(blk[4..8].try_into().unwrap());
-            for i in 0..16 {
-                if bx * 4 + (i & 3) < w && by * 4 + (i >> 2) < h {
-                    total += 1;
-                    hit += ((c0 > c1 || (bits >> (2 * i)) & 3 != 3) && thr <= 255) as u64;
-                }
-            }
-        }
-    }
-    coverage(hit as f64, total)
-}
-
-const BC7_W2: [i64; 4] = [0, 21, 43, 64];
-const BC7_W3: [i64; 8] = [0, 9, 18, 27, 37, 46, 55, 64];
-const BC7_W4: [i64; 16] = [0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64];
-
-/// The 16 texel indices of a BC7 index set starting at bit `pos`: `bits` wide, the first texel (the anchor of a one-subset mode)
-/// one bit fewer.
-fn bc7_indices(v: u128, mut pos: u32, bits: u32) -> [usize; 16] {
-    let mut out = [0usize; 16];
-    out[0] = ((v >> pos) & ((1 << (bits - 1)) - 1)) as usize;
-    pos += bits - 1;
-    for o in out.iter_mut().skip(1) {
-        *o = ((v >> pos) & ((1 << bits) - 1)) as usize;
-        pos += bits;
-    }
-    out
-}
-
-/// Fraction of texels with alpha >= cut of a BC7 mip (decodes only what the alpha needs; no colour output).
-///
-/// Modes 0-3 carry no alpha (255).  Modes 4, 5 and 6 are decoded exactly (CONFIRMED against the BPTC layout: mode 4 has 6-bit alpha
-/// endpoints with a 3-bit or 2-bit index set chosen by idxMode, mode 5 8-bit endpoints with its own 2-bit set, mode 6 7-bit
-/// endpoints plus p-bits with 4-bit indices; a channel rotation 1..3 swaps alpha with R / G / B, so the output alpha is then that
-/// colour channel interpolated with the colour index set).  Mode 7 (two subsets, 4 alpha endpoints) is APPROXIMATED, because the
-/// partition table that says which texel belongs to which subset (and where the second anchor, with a one bit shorter index, sits)
-/// is not in this code base: a block whose four alpha endpoints are all >= cut counts open, all < cut closed, a mixed block counts
-/// half.  In the ship cut-out textures mode 7 is ~7.5 % of the blocks.
-pub fn bc7_alpha_coverage(data: &[u8], w: usize, h: usize, cut: f64) -> Option<f64> {
-    let (bw, bh) = (((w + 3) / 4).max(1), ((h + 3) / 4).max(1));
-    let thr = alpha_threshold(cut);
-    let (mut hit, mut total, mut pos) = (0.0f64, 0u64, 0usize);
-    for by in 0..bh {
-        for bx in 0..bw {
-            let Some(blk) = data.get(pos..pos + 16) else { return coverage(hit, total) };
-            pos += 16;
-            let v = u128::from_le_bytes(blk.try_into().unwrap());
-            let b0 = blk[0];
-            let mode = if b0 == 0 { 8 } else { b0.trailing_zeros() };
-            let inside = |i: usize| bx * 4 + (i & 3) < w && by * 4 + (i >> 2) < h;
-            let n = (0..16).filter(|&i| inside(i)).count();
-            if !(4..=7).contains(&mode) {
-                hit += if thr <= 255 { n as f64 } else { 0.0 };
-            } else if mode == 7 {
-                let al: Vec<i64> = (0..4)
-                    .map(|k| {
-                        let a = ((((v >> (74 + 5 * k)) & 31) << 1) | ((v >> (94 + k)) & 1)) as i64;
-                        (a << 2) | (a >> 4)
-                    })
-                    .collect();
-                let (mn, mx) = (*al.iter().min().unwrap(), *al.iter().max().unwrap());
-                hit += n as f64 * if mn >= thr { 1.0 } else if mx < thr { 0.0 } else { 0.5 };
-            } else {
-                let (a0, a1, idx, wt): (i64, i64, [usize; 16], &[i64]);
-                if mode == 6 {
-                    a0 = ((((v >> 49) & 127) << 1) | ((v >> 63) & 1)) as i64;
-                    a1 = ((((v >> 56) & 127) << 1) | ((v >> 64) & 1)) as i64;
-                    idx = bc7_indices(v, 65, 4);
-                    wt = &BC7_W4;
-                } else {
-                    // (rot, colour indices, colour weights, alpha indices, alpha weights, alpha endpoints, channel endpoint offsets, endpoint width)
-                    let rot;
-                    let (ci, cw, ai, aw): ([usize; 16], &[i64], [usize; 16], &[i64]);
-                    let (e0, e1): (i64, i64);
-                    let (offs, bits): ([u32; 6], u32);
-                    if mode == 5 {
-                        rot = ((v >> 6) & 3) as usize;
-                        (e0, e1) = (((v >> 50) & 255) as i64, ((v >> 58) & 255) as i64);
-                        (ci, cw, ai, aw) = (bc7_indices(v, 66, 2), &BC7_W2, bc7_indices(v, 97, 2), &BC7_W2);
-                        (offs, bits) = ([8, 15, 22, 29, 36, 43], 7);
-                    } else {
-                        rot = ((v >> 5) & 3) as usize;
-                        let (x0, x1) = (((v >> 38) & 63) as i64, ((v >> 44) & 63) as i64);
-                        (e0, e1) = ((x0 << 2) | (x0 >> 4), (x1 << 2) | (x1 >> 4));
-                        let (i2, i3) = (bc7_indices(v, 50, 2), bc7_indices(v, 81, 3));
-                        if (v >> 7) & 1 == 1 {
-                            (ci, cw, ai, aw) = (i3, &BC7_W3, i2, &BC7_W2);
-                        } else {
-                            (ci, cw, ai, aw) = (i2, &BC7_W2, i3, &BC7_W3);
-                        }
-                        (offs, bits) = ([8, 13, 18, 23, 28, 33], 5);
-                    }
-                    // the endpoint expansion of the colour channels: 7-bit (mode 5) x<<1|x>>6, 5-bit (mode 4) x<<3|x>>2
-                    let e = |o: u32| {
-                        let x = ((v >> o) & ((1 << bits) - 1)) as i64;
-                        if bits == 7 {
-                            (x << 1) | (x >> 6)
-                        } else {
-                            (x << 3) | (x >> 2)
-                        }
-                    };
-                    if rot != 0 {
-                        // alpha comes from colour channel rot-1 (R, G, B) with the colour indices
-                        a0 = e(offs[2 * (rot - 1)]);
-                        a1 = e(offs[2 * (rot - 1) + 1]);
-                        idx = ci;
-                        wt = cw;
-                    } else {
-                        a0 = e0;
-                        a1 = e1;
-                        idx = ai;
-                        wt = aw;
-                    }
-                }
-                for i in 0..16 {
-                    if inside(i) {
-                        let wgt = wt[idx[i]];
-                        if ((a0 * (64 - wgt) + a1 * wgt + 32) >> 6) >= thr {
-                            hit += 1.0;
-                        }
-                    }
-                }
-            }
-            total += n as u64;
-        }
-    }
-    coverage(hit, total)
 }

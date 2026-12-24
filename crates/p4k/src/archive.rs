@@ -16,6 +16,11 @@ use rayon::prelude::*;
 
 use crate::crypto;
 
+/// File names by lower-case base name, for one directory index.
+type ByBase = HashMap<String, Vec<String>>;
+/// The entries of the archive and the entry of each path.
+type Index = (Vec<Entry>, HashMap<Arc<str>, usize>);
+
 const EOCD: &[u8] = b"PK\x05\x06";
 const LOC64: &[u8] = b"PK\x06\x07";
 const CDFH: &[u8] = b"PK\x01\x02";
@@ -113,7 +118,7 @@ pub struct P4k {
     lower: Mutex<HashMap<String, Arc<OnceLock<Arc<LowerIndex>>>>>,
     /// `{name_ext: entry indexes in archive order}`, so that an index is built from the entries of its extension, not from a scan.
     by_ext: HashMap<String, Vec<u32>>,
-    by_base: Mutex<HashMap<String, Arc<HashMap<String, Vec<String>>>>>,
+    by_base: Mutex<HashMap<String, Arc<ByBase>>>,
     key_candidates: OnceLock<std::result::Result<Vec<[u8; 16]>, String>>,
     key: OnceLock<[u8; 16]>,
 }
@@ -190,7 +195,7 @@ impl P4k {
     }
 
     // ---------------------------------------------------------------- index
-    fn index(m: &[u8]) -> Result<(Vec<Entry>, HashMap<Arc<str>, usize>)> {
+    fn index(m: &[u8]) -> Result<Index> {
         let bad = |s: &str| Error::Bad(s.to_string());
         let end = m.len();
         let start = end.saturating_sub(128 * 1024);
@@ -381,7 +386,7 @@ impl P4k {
     pub fn raw(&self, entry: &Entry) -> Result<&[u8]> {
         let m = &self.mmap[..];
         let o = entry.offset as usize;
-        if o.checked_add(30).map_or(true, |e| e > m.len()) || &m[o..o + 4] != LFH {
+        if o.checked_add(30).is_none_or(|e| e > m.len()) || &m[o..o + 4] != LFH {
             return Err(Error::Bad(format!("bad local header: {}", entry.name)));
         }
         let start = o + 30 + u16_at(m, o + 26) as usize + u16_at(m, o + 28) as usize;

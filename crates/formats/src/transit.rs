@@ -128,7 +128,7 @@ pub fn manager_info(root: &Element) -> Option<Value> {
                 "enabled": d.get("enabled").unwrap_or("true") != "false",
                 "pos": pos, "quat": quat, "gate": gate, "gate_quat": gate_quat, "limbo": limbo,
                 "spline_at": index_pair(gw).map(|(a, b)| json!([a, b])),
-                "spline": gw.map_or(false, |g| !matches!(g.get("splineIndex"), None | Some(NO_SPLINE))),
+                "spline": gw.is_some_and(|g| !matches!(g.get("splineIndex"), None | Some(NO_SPLINE))),
                 "panels": panels, "chain": chain,
             }));
         }
@@ -194,7 +194,7 @@ pub fn travel(dist: f64, accel: f64, vmax: f64) -> (f64, f64) {
 
 /// Fraction of the distance covered at fraction `tau` (0..1) of the travel time under `travel`'s profile.
 pub fn fraction(tau: f64, fa: f64) -> f64 {
-    let tau = tau.max(0.0).min(1.0);
+    let tau = tau.clamp(0.0, 1.0);
     let vp = 1.0 / (1.0 - fa);
     if fa <= 1e-9 {
         return tau;

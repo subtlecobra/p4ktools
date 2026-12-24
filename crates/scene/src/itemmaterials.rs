@@ -201,27 +201,24 @@ impl ItemMaterials {
         let rec: Record = d.record(*ids.first()?).ok()?;
         // only the geometry component is decoded (`Dcb::record_components`), not the whole record
         let comps = d.record_components(&rec, &["SGeometryResourceParams"], 8).ok()?;
-        for comp in &comps {
-            let node = comp.get("Geometry")?;
-            let mut path = Self::node_path(node).ok()?;
-            if path.is_empty() {
-                if let Some(Value::List(subs)) = node.get("SubGeometry") {
-                    for s in subs {
-                        if matches!(s, Value::Null) {
-                            continue;
-                        }
-                        let p = Self::node_path(s).ok()?;
-                        if !p.is_empty() {
-                            path = p;
-                            break;
-                        }
+        let node = comps.first()?.get("Geometry")?;
+        let mut path = Self::node_path(node).ok()?;
+        if path.is_empty() {
+            if let Some(Value::List(subs)) = node.get("SubGeometry") {
+                for s in subs {
+                    if matches!(s, Value::Null) {
+                        continue;
+                    }
+                    let p = Self::node_path(s).ok()?;
+                    if !p.is_empty() {
+                        path = p;
+                        break;
                     }
                 }
             }
-            let low = path.to_lowercase();
-            return if low.ends_with(".cgf") || low.ends_with(".cga") { Some(path) } else { None };
         }
-        None
+        let low = path.to_lowercase();
+        if low.ends_with(".cgf") || low.ends_with(".cga") { Some(path) } else { None }
     }
 
     /// Geometry path (relative to Data/, as written in the record) of an entity class, or None.

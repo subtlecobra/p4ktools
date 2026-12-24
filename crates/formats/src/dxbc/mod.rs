@@ -19,6 +19,9 @@ mod reflect;
 
 pub use reflect::{CBuffer, CbVar, RType, Rdef, ResBinding, SigElem};
 
+/// The chunks of a container: four-character code and data.
+type Chunks<'a> = Vec<([u8; 4], &'a [u8])>;
+
 /// Result of [`decode`].
 #[derive(Clone, Debug, Default)]
 pub struct DxbcShader {
@@ -60,7 +63,7 @@ fn u32_at(d: &[u8], o: usize) -> Option<u32> {
 }
 
 /// Chunk table: (fourcc, payload).
-fn chunks<'a>(data: &'a [u8], warnings: &mut Vec<String>) -> Result<Vec<([u8; 4], &'a [u8])>, String> {
+fn chunks<'a>(data: &'a [u8], warnings: &mut Vec<String>) -> Result<Chunks<'a>, String> {
     if data.len() < 32 || &data[0..4] != b"DXBC" {
         return Err("not a DXBC container (missing magic)".into());
     }
@@ -195,7 +198,7 @@ fn decode_inner(data: &[u8]) -> Result<DxbcShader, String> {
     } else {
         warnings.push(format!("declared program length {} does not fit the chunk ({} dwords)", total, ndw));
     }
-    let toks: Vec<u32> = sh.chunks_exact(4).take(ndw).skip(2).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+    let toks: Vec<u32> = sh.as_chunks::<4>().0.iter().take(ndw).skip(2).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
     let instrs = ops::decode_program(&toks, &mut warnings);
     let prog = Program { stage, major, minor, instrs, rdef, isg, osg, psg };
 

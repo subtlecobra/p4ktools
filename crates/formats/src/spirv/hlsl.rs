@@ -22,6 +22,11 @@ use std::fmt::Write;
 use super::table::GLSL_STD_450;
 use super::{debug_names, enum_name, string_at, Ins, Module};
 
+/// A phi node: result type, result id and (value, predecessor) pairs.
+type Phi = (u32, u32, Vec<(u32, u32)>);
+/// A decoration and its operands.
+type Deco = (u32, Vec<u32>);
+
 const ATOM: u8 = 100;
 const UNARY: u8 = 90;
 const MUL: u8 = 80;
@@ -176,7 +181,7 @@ struct Fun {
     /// the single block that uses an id, or 0 when used in several or by a phi
     use_block: HashMap<u32, u32>,
     /// target block -> [(phi id, type, [(value, predecessor)])]
-    phis: HashMap<u32, Vec<(u32, u32, Vec<(u32, u32)>)>>,
+    phis: HashMap<u32, Vec<Phi>>,
     phi_ids: HashSet<u32>,
     locals: Vec<usize>,
 }
@@ -187,7 +192,7 @@ struct Gen<'m> {
     taken: HashMap<String, u32>,
     member_names: HashMap<(u32, u32), String>,
     decos: HashMap<u32, Vec<(u32, Vec<u32>)>>,
-    member_decos: HashMap<(u32, u32), Vec<(u32, Vec<u32>)>>,
+    member_decos: HashMap<(u32, u32), Vec<Deco>>,
     semantics: HashMap<u32, String>,
     types: HashMap<u32, Ty>,
     consts: HashMap<u32, (u32, Cv)>,
@@ -785,7 +790,7 @@ impl<'m> Gen<'m> {
                     f.blocks.insert(block, Block { first, term: k, merge });
                 }
                 "OpPhi" if o.len() >= 2 => {
-                    let inc: Vec<(u32, u32)> = o[2..].chunks_exact(2).map(|c| (c[0], c[1])).collect();
+                    let inc: Vec<(u32, u32)> = o[2..].as_chunks::<2>().0.iter().map(|c| (c[0], c[1])).collect();
                     f.phi_ids.insert(o[1]);
                     f.phis.entry(block).or_default().push((o[1], o[0], inc));
                 }
@@ -1233,7 +1238,7 @@ impl<'m> Gen<'m> {
         };
         // literals are 32 bits for the int selectors DXC emits; targets sharing a body share its labels
         let mut cases: Vec<(u32, Vec<String>)> = vec![];
-        for c in o[2..].chunks_exact(2) {
+        for c in o[2..].as_chunks::<2>().0 {
             let lit = (c[0] as i32).to_string();
             match cases.iter_mut().find(|x| x.0 == c[1]) {
                 Some(x) => x.1.push(lit),
@@ -1615,7 +1620,7 @@ impl<'m> Gen<'m> {
         let kinds: Vec<&str> = info.map_or(vec![], |x| x.operands.iter().map(|o| o.0).collect());
         let mut args = vec![];
         for (k, w) in i.o.iter().enumerate().skip(first) {
-            let is_id = kinds.get(k).map_or(false, |x| *x == "IdRef");
+            let is_id = kinds.get(k).is_some_and(|x| *x == "IdRef");
             args.push(if is_id { self.take(*w) } else { E::atom(w.to_string()) });
         }
         self.flush_mem();

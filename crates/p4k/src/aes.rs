@@ -146,7 +146,7 @@ pub fn cbc_decrypt(data: &[u8], key: &[u8], iv: [u8; 16]) -> Result<Vec<u8>, Str
     let aes = Aes::new(key)?;
     let mut out = Vec::with_capacity(data.len());
     let mut prev = iv;
-    for blk in data.chunks_exact(16) {
+    for blk in data.as_chunks::<16>().0 {
         let mut b = [0u8; 16];
         b.copy_from_slice(blk);
         let d = aes.decrypt_block(&b);

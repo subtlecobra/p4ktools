@@ -105,7 +105,7 @@ pub fn mattress_slab(nodes: &[Node], near: Option<V3>, loose: bool) -> Option<Sl
         }
         let slab = Slab { c, top: c[2] + ext[thin] / 2.0, ax: [a[0] / ln, a[1] / ln], long: ext[long_], wide: ext[wide] };
         found.push(slab);
-        if best.map_or(true, |bs| slab.long * slab.wide > bs.long * bs.wide) {
+        if best.is_none_or(|bs| slab.long * slab.wide > bs.long * bs.wide) {
             best = Some(slab);
         }
     }
@@ -117,7 +117,7 @@ pub fn mattress_slab(nodes: &[Node], near: Option<V3>, loose: bool) -> Option<Sl
         };
         let mut cand: Option<&Slab> = None;
         for sl in found.iter().filter(|s| under(s)) {
-            if cand.map_or(true, |c| (sl.top - near[2]).abs() < (c.top - near[2]).abs()) {
+            if cand.is_none_or(|c| (sl.top - near[2]).abs() < (c.top - near[2]).abs()) {
                 cand = Some(sl);
             }
         }
@@ -156,7 +156,7 @@ pub fn bed_block(nodes: &[Node]) -> Option<Slab> {
         }
         let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0];
         let slab = Slab { c, top: hi[2], ax: if ext[0] >= ext[1] { [1.0, 0.0] } else { [0.0, 1.0] }, long: horiz[1], wide: horiz[0] };
-        if best.map_or(true, |bs| slab.long * slab.wide > bs.long * bs.wide) {
+        if best.is_none_or(|bs| slab.long * slab.wide > bs.long * bs.wide) {
             best = Some(slab);
         }
     }
@@ -304,8 +304,8 @@ pub fn lie_feed(nodes: &[Node], bed: &BedInfo, matrix: &[f64; 12], exit_: V3) ->
         None => [exit_[0], exit_[1]],
     };
     let (pos, heading, mode);
-    if anchor.is_some() && !bed.inferred && name.starts_with("$anchor_bed") {
-        let (p, h) = frame_of(&compose(matrix, &anchor.unwrap().world));
+    if let Some(anchor) = anchor.filter(|_| !bed.inferred && name.starts_with("$anchor_bed")) {
+        let (p, h) = frame_of(&compose(matrix, &anchor.world));
         pos = p;
         heading = h;
         mode = "anchor";
@@ -325,13 +325,12 @@ pub fn lie_feed(nodes: &[Node], bed: &BedInfo, matrix: &[f64; 12], exit_: V3) ->
         pos = p;
         heading = h;
         mode = "slab";
-    } else if let Some(a) = anchor {
+    } else {
+        let a = anchor?;
         let (p, h) = frame_of(&compose(matrix, &a.world));
         pos = p;
         heading = h;
         mode = "sit";
-    } else {
-        return None;
     }
     let pose = lie_pose(pos, heading);
     let mut out = json!({"mode": mode, "eye": pose.eye, "yaw": pose.yaw, "pitch": pose.pitch,

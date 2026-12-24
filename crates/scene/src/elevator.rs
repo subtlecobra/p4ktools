@@ -31,6 +31,9 @@ use crate::interact::inv34;
 use crate::materials::rnd;
 use crate::socpak_scene::TransitRec;
 
+/// Doors that share tags, each with its matrix and name.
+type DoorGroup<'a> = (Vec<String>, Vec<(&'a Value, &'a Mat, Option<&'a str>)>);
+
 type Mat = [f64; 12];
 type V3 = [f64; 3];
 
@@ -397,7 +400,7 @@ pub fn plan(found: &[TransitRec], ents: &[(String, V3)], doors: &[Mat], p4k: Opt
     let mut covered: HashSet<String> = HashSet::new();
     for rec in found {
         let info = &rec.info;
-        if info["kind"] != "manager" || info["interior"].as_str().map_or(true, str::is_empty) {
+        if info["kind"] != "manager" || info["interior"].as_str().is_none_or(str::is_empty) {
             continue;
         }
         let dests: Vec<Dest> = info["dests"].as_array().map(|a| a.iter().map(Dest).collect()).unwrap_or_default();
@@ -440,10 +443,10 @@ pub fn plan(found: &[TransitRec], ents: &[(String, V3)], doors: &[Mat], p4k: Opt
     // destinations whose manager is not in the zone
     let orphans: Vec<(&Value, &Mat, Option<&str>)> = found
         .iter()
-        .filter(|r| r.info["kind"] == "dest" && r.info["name"].as_str().map_or(true, |n| !covered.contains(n)))
+        .filter(|r| r.info["kind"] == "dest" && r.info["name"].as_str().is_none_or(|n| !covered.contains(n)))
         .map(|r| (&r.info, &r.m, r.info["name"].as_str()))
         .collect();
-    let mut groups: Vec<(Vec<String>, Vec<(&Value, &Mat, Option<&str>)>)> = vec![];
+    let mut groups: Vec<DoorGroup> = vec![];
     for o in orphans {
         let mut tags = strs_of(&o.0["tags"]);
         tags.sort();
@@ -452,10 +455,10 @@ pub fn plan(found: &[TransitRec], ents: &[(String, V3)], doors: &[Mat], p4k: Opt
             None => groups.push((tags, vec![o])),
         }
     }
-    if !groups.is_empty() && p4k.is_some() {
+    if let Some(p4k) = p4k.filter(|_| !groups.is_empty()) {
         let every = match managers_lookup {
             Some(f) => f(),
-            None => external_managers(p4k.unwrap()),
+            None => external_managers(p4k),
         };
         for (tags, members) in &groups {
             let names: Vec<Option<String>> = members.iter().map(|m| m.2.map(str::to_string)).collect();
@@ -530,7 +533,7 @@ pub fn localise_labels(p4k: &P4k, plans: &mut [Plan]) {
     let raw = raw.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(&raw);
     let text = String::from_utf8_lossy(raw);
     // str.splitlines(): \n \r\n \r \x0b \x0c \x1c \x1d \x1e \x85
-    for line in text.split(|c: char| matches!(c, '\n' | '\r' | '\u{0b}' | '\u{0c}' | '\u{1c}' | '\u{1d}' | '\u{1e}' | '\u{85}' | '\u{2028}' | '\u{2029}')) {
+    for line in text.split(['\n', '\r', '\u{0b}', '\u{0c}', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2028}', '\u{2029}']) {
         let Some((k, v)) = line.split_once('=') else { continue };
         let k = k.trim().to_lowercase();
         let v = v.trim();
@@ -553,7 +556,7 @@ pub fn car_panel_local(p: Option<V3>) -> V3 {
 
 /// Car-local position of the interior control panel from the car container's entities, or None.
 pub fn car_geometry(cab_ents: &[Entity]) -> Option<V3> {
-    cab_ents.iter().find(|e| e.cls.as_deref().map_or(false, |c| !c.is_empty() && cab_panel().is_match(c))).map(|e| pos_of(&e.matrix))
+    cab_ents.iter().find(|e| e.cls.as_deref().is_some_and(|c| !c.is_empty() && cab_panel().is_match(c))).map(|e| pos_of(&e.matrix))
 }
 
 /// Rider volume in car-local coordinates from the AreaBox volumes the car container produced while it stood at `stop_matrix`:

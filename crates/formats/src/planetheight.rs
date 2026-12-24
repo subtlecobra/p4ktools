@@ -60,7 +60,7 @@ impl R16 {
         if w == 0 || h == 0 || bytes.len() < w * h * 2 {
             return None;
         }
-        Some(R16::new(w, h, bytes.chunks_exact(2).take(w * h).map(|c| u16::from_le_bytes([c[0], c[1]])).collect()))
+        Some(R16::new(w, h, bytes.as_chunks::<2>().0.iter().take(w * h).map(|c| u16::from_le_bytes([c[0], c[1]])).collect()))
     }
 
     /// The image `level` halvings down (0 is the image itself), `None` past the chain.
@@ -124,7 +124,7 @@ pub struct HeightField {
 
 /// The mean of each 2 by 2 block, when both sides are even and more than one.
 fn halve(w: usize, h: usize, v: &[u16]) -> Option<R16> {
-    if w < 2 || h < 2 || w % 2 != 0 || h % 2 != 0 {
+    if w < 2 || h < 2 || !w.is_multiple_of(2) || !h.is_multiple_of(2) {
         return None;
     }
     let (hw, hh) = (w / 2, h / 2);

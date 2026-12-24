@@ -197,8 +197,8 @@ fn turret_entry(tid: usize, ent: &Tagged, d: &Desc, dg: &Dg, model: usize, item:
     let spec = d.turret.as_ref();
     json!({"id": tid, "item": item, "cls": ent.tag.cls, "label": ent.tag.cls.replace('_', " "), "port": ent.tag.name.clone().unwrap_or_default(),
         "m": model, "j": dg.turret.as_ref().map(|t| t.iter().map(|j| j.to_json()).collect::<Vec<_>>()).unwrap_or_default(),
-        "gyro": spec.map_or(true, |s| s.gyro), "fire": spec.and_then(|s| s.fire_angle.clone()), "recenter": spec.map_or(false, |s| s.recenter),
-        "remote": spec.map_or(false, |s| s.remote), "bm": ent.m.iter().map(|v| rnd(*v, 5)).collect::<Vec<_>>(), "ext": dg.ext.unwrap_or(5.0),
+        "gyro": spec.is_none_or(|s| s.gyro), "fire": spec.and_then(|s| s.fire_angle.clone()), "recenter": spec.is_some_and(|s| s.recenter),
+        "remote": spec.is_some_and(|s| s.remote), "bm": ent.m.iter().map(|v| rnd(*v, 5)).collect::<Vec<_>>(), "ext": dg.ext.unwrap_or(5.0),
         "riders": ent.riders.iter().map(Leaf::json).collect::<Vec<_>>()})
 }
 
@@ -254,7 +254,7 @@ fn link_remote_seats(items: &mut [Value], turrets: &[Value]) {
     for &si in &seats {
         let port = items[si]["port"].as_str().unwrap_or("").to_string();
         let want = port.strip_suffix("_seat").map(str::to_string);
-        let pick = remote.iter().find(|t| want.as_deref().map_or(false, |w| t["port"] == w));
+        let pick = remote.iter().find(|t| want.as_deref().is_some_and(|w| t["port"] == w));
         if let Some(t) = pick {
             items[si]["rtl"] = json!("name");
             taken.insert(t["id"].as_i64().unwrap());
@@ -304,7 +304,7 @@ pub(super) fn has_screen(src: &GeoSource, registry: &mut MatRegistry, own: &OwnM
     let opts = Options { max_render_tris: Some(super::ZONE_RENDER_TRIS), mtl_override: own.get(geo), with_frames: false, ..Options::default() };
     let has = match build_scene_named(src, geo, &opts, registry) {
         Ok((_info, parts)) => parts.iter().any(|pt| {
-            pt.kind == "render" && pt.mat.map_or(false, |m| m >= 0 && registry.materials[m as usize].get("rtt").and_then(Value::as_str) == Some("screen"))
+            pt.kind == "render" && pt.mat.is_some_and(|m| m >= 0 && registry.materials[m as usize].get("rtt").and_then(Value::as_str) == Some("screen"))
         }),
         Err(_) => false,
     };
@@ -528,16 +528,13 @@ pub(super) fn compile_interactables(ctx: &mut Ctx, tagged: &[Tagged], ladders_in
     }
     if !items.is_empty() || static_doors > 0 {
         notes.push(format!(
-            "interactions (hold F in first person): {} doors, {} seats, {} turret seats{}{}; {}",
+            "interactions (hold F in first person): {} doors, {} seats, {} turret seats{}{}; door motion from the game's animation keys (.dba){}",
             c("door"),
             c("seat"),
             c("turret"),
             if c("seat_unplaced") > 0 { format!(", {} seats without a sit helper in their model", c("seat_unplaced")) } else { String::new() },
             if static_doors > 0 { format!(", {} doors without a readable animation stay shut", static_doors) } else { String::new() },
-            format!(
-                "door motion from the game's animation keys (.dba){}",
-                if approx_doors > 0 { format!("; {} doors have no decodable key track and move approximately", approx_doors) } else { String::new() }
-            )
+            if approx_doors > 0 { format!("; {} doors have no decodable key track and move approximately", approx_doors) } else { String::new() }
         ));
     }
     if c("seat_anim") > 0 {
@@ -593,7 +590,7 @@ fn compile_panels(ctx: &mut Ctx, panels: &[&Tagged], items: &mut Vec<Value>, doo
                 // elevator panel only guesses among doors whose class names a lift, a door panel among all
                 let mut near: Option<&(usize, String, V3)> = None;
                 for dd in doors.iter().filter(|dd| d.sub == "door" || lift_door().is_match(&dd.1)) {
-                    if near.map_or(true, |b| dist3(dd.2, p) < dist3(b.2, p)) {
+                    if near.is_none_or(|b| dist3(dd.2, p) < dist3(b.2, p)) {
                         near = Some(dd);
                     }
                 }
@@ -643,7 +640,7 @@ pub(super) fn compile_elevators(items: &[Value], tagged: &[Tagged], cars: &[Car]
         leaves.dedup();
         let doors: Vec<Value> = door_items
             .iter()
-            .filter(|it| it["leaves"].as_array().map_or(false, |ls| ls.iter().any(|lf| mine.contains(&(lf["i"].as_u64().unwrap() as usize)))))
+            .filter(|it| it["leaves"].as_array().is_some_and(|ls| ls.iter().any(|lf| mine.contains(&(lf["i"].as_u64().unwrap() as usize)))))
             .map(|it| it["id"].clone())
             .collect();
         feed.push(json!({"id": car.id, "name": pl.name, "cab": pl.cab.rsplit('/').next().unwrap(), "source": pl.source, "at": pl.at,

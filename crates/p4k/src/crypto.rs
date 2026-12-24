@@ -37,15 +37,13 @@ fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     // scan for the first byte, then compare: much quicker than comparing every window on a several-hundred-MB executable
     let mut i = from;
     while i + needle.len() <= hay.len() {
-        match hay[i..hay.len() - needle.len() + 1].iter().position(|&b| b == needle[0]) {
-            None => return None,
-            Some(p) => {
-                i += p;
-                if &hay[i..i + needle.len()] == needle {
-                    return Some(i);
-                }
-                i += 1;
+        {
+            let p = hay[i..hay.len() - needle.len() + 1].iter().position(|&b| b == needle[0])?;
+            i += p;
+            if &hay[i..i + needle.len()] == needle {
+                return Some(i);
             }
+            i += 1;
         }
     }
     None

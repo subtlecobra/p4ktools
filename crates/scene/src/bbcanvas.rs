@@ -512,7 +512,7 @@ impl Reader<'_> {
                 _ => authored(),
             };
             let active = switched_on && !passing(d, w);
-            let flex = d.deref(w.get("layoutPolicy").cloned().unwrap_or(Value::Null), 0, 1).ok().filter(|f| text(f.get("direction")) != "");
+            let flex = d.deref(w.get("layoutPolicy").cloned().unwrap_or(Value::Null), 0, 1).ok().filter(|f| !text(f.get("direction")).is_empty());
             let item = d.deref(w.get("layoutPolicyItem").cloned().unwrap_or(Value::Null), 0, 1).ok().filter(|i| i.as_obj().is_some());
             let (grow, shrink) = item.map_or((0.0, 0.0), |i| (num(i.get("growProportion"), 0.0), num(i.get("shrinkProportion"), 0.0)));
             let bg = w.get("background").filter(|b| flag(got("EnableBackground").or_else(|| b.get("enable")), false));

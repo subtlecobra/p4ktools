@@ -228,7 +228,7 @@ pub fn mean_linear(rgba: &[u8]) -> Option<[f64; 3]> {
         return None;
     }
     let mut sum = [0.0f64; 3];
-    for p in rgba.chunks_exact(4) {
+    for p in rgba.as_chunks::<4>().0 {
         for c in 0..3 {
             sum[c] += (p[c] as f64 / BYTE_MAX).powf(MEAN_COLOUR_GAMMA);
         }
@@ -334,7 +334,7 @@ mod tests {
         let dt = t0.elapsed().as_secs_f64();
         eprintln!("decal mip {} {}x{}: {:.1} MB/s of RGBA", lvl, w, h, (w * h * 4) as f64 / 1e6 / dt.max(1e-9));
         assert!(again == px);
-        let open = px.chunks_exact(4).filter(|p| p[3] >= 128).count() as f64 / (w * h) as f64;
+        let open = px.as_chunks::<4>().0.iter().filter(|p| p[3] >= 128).count() as f64 / (w * h) as f64;
         let want = dds::bc7_alpha_coverage(&raw, w, h, 0.5).unwrap();
         eprintln!("alpha coverage: decoded {:.4}, helper {:.4}", open, want);
         assert!((open - want).abs() < 0.03, "decoded {} vs helper {}", open, want);
@@ -354,7 +354,7 @@ mod tests {
         assert_eq!(at(4, 2), 0); // +X
         assert_eq!(at(6, 2), 50); // -Z
         assert_eq!(at(2, 4), 30); // -Y below
-        assert_eq!(px[(0 * w + 0) * 4 + 3], 255); // empty corner is opaque black
+        assert_eq!(px[3], 255); // empty corner is opaque black
         assert_eq!(&px[0..3], &[0, 0, 0]);
     }
 
@@ -376,7 +376,7 @@ mod tests {
             let raw = tex.level_slice(0, k).unwrap();
             assert_eq!(raw.len(), 256 * 256);
             let px = dds::decode("bc6h", &raw, 256, 256).unwrap();
-            assert!(px.chunks_exact(4).any(|p| p[0] > 8 || p[1] > 8 || p[2] > 8), "face {} is black", k);
+            assert!(px.as_chunks::<4>().0.iter().any(|p| p[0] > 8 || p[1] > 8 || p[2] > 8), "face {} is black", k);
             faces.push(px);
         }
         // the base-file mips (4..6, face-major payload) must agree with the side-file mip 3 above them, face by face (mean colour)
@@ -384,7 +384,7 @@ mod tests {
             let (w, h) = tex.dims[l];
             let px = dds::decode("bc6h", &tex.level_slice(l, k).unwrap(), w, h).unwrap();
             let n = (w * h) as f64;
-            [0, 1, 2].map(|c| px.chunks_exact(4).map(|p| p[c] as f64).sum::<f64>() / n)
+            [0, 1, 2].map(|c| px.as_chunks::<4>().0.iter().map(|p| p[c] as f64).sum::<f64>() / n)
         };
         // (the mips are separately filtered levels, not box-downsampled, so only the brightness order of the faces and a loose bound are checked)
         let (m3, m4): (Vec<f64>, Vec<f64>) = (0..6).map(|k| (mean(3, k)[0], mean(4, k)[0])).unzip();

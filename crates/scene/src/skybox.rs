@@ -20,6 +20,9 @@ use crate::builder::{self, Options};
 use crate::materials::MatRegistry;
 use crate::textures::DdsTexture;
 
+/// A picture read once: unset until asked for, then the picture or nothing.
+type CachedPicture = Option<Option<Arc<Vec<u8>>>>;
+
 const SYSTEM_FOLDER: &str = "data/objectcontainers/pu/system/";
 const CONTAINER_NEEDLE: &str = "skybox";
 const CONTAINER_EXTENSION: &str = ".socpak";
@@ -253,7 +256,7 @@ const STAR_VERTEX_BYTES: usize = 24;
 /// texture coordinate (the layer of the star masks is the integer part of v) and four bytes of colour (RGBA, the shader's `COLOR0`).
 /// Every three vertices make a triangle. `None` when the archive has no such mesh. Kept after the first read.
 pub fn star_sphere(p4k: &P4k) -> Option<Arc<Vec<u8>>> {
-    static CACHE: OnceLock<Mutex<Option<Option<Arc<Vec<u8>>>>>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<CachedPicture>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     if let Some(v) = lock(cache).as_ref() {
         return v.clone();

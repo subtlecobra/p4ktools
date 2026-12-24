@@ -338,7 +338,7 @@ impl<'a> Character<'a> {
             if s.shader != "HumanSkin_V2" || !matches!(suffix(nrm.as_deref().unwrap_or("")).as_str(), "ddna" | "ddn") {
                 nrm = None;
             }
-            let color: Vec<f64> = if tex.as_deref().map_or(true, str::is_empty) { flat.iter().map(|c| round_nd(*c, 3)).collect() } else { vec![1.0, 1.0, 1.0] };
+            let color: Vec<f64> = if tex.as_deref().is_none_or(str::is_empty) { flat.iter().map(|c| round_nd(*c, 3)).collect() } else { vec![1.0, 1.0, 1.0] };
             out.push(MatInfo {
                 name: s.name.clone(),
                 color,
@@ -497,16 +497,16 @@ impl<'a> Character<'a> {
             "mats": m.mats.iter().enumerate().map(|(i, x)| json!({
                 "name": x.name,
                 // a textured material carries the int list [1, 1, 1], an untextured one rounded floats
-                "color": if x.tex.as_deref().map_or(false, |t| !t.is_empty()) { json!([1, 1, 1]) } else { json!(x.color) },
-                "tex": if x.tex.as_deref().map_or(false, |t| !t.is_empty()) { i as i64 } else { -1 },
-                "nrm": if x.nrm.as_deref().map_or(false, |t| !t.is_empty()) { i as i64 } else { -1 },
+                "color": if x.tex.as_deref().is_some_and(|t| !t.is_empty()) { json!([1, 1, 1]) } else { json!(x.color) },
+                "tex": if x.tex.as_deref().is_some_and(|t| !t.is_empty()) { i as i64 } else { -1 },
+                "nrm": if x.nrm.as_deref().is_some_and(|t| !t.is_empty()) { i as i64 } else { -1 },
             })).collect::<Vec<_>>(),
             "bones": {"names": bones.iter().map(|b| b.name.clone()).collect::<Vec<_>>(), "parent": bones.iter().map(|b| b.parent).collect::<Vec<_>>(),
                       "rest": flat(rest), "bind": flat(bind)},
             "poses": poses,
         });
         let mut hj = crate::compactjson::compact(&head);
-        hj.extend(std::iter::repeat(b' ').take(hj.len().wrapping_neg() & 3));
+        hj.extend(std::iter::repeat_n(b' ', hj.len().wrapping_neg() & 3));
         let mut out = (hj.len() as u32).to_le_bytes().to_vec();
         out.extend(hj);
         for v in &m.pos {
@@ -527,7 +527,7 @@ impl<'a> Character<'a> {
         out.extend(&m.b4);
         out.extend(&m.w4);
         out.extend(&m.headw);
-        out.extend(std::iter::repeat(0u8).take(n.wrapping_neg() & 3));
+        out.extend(std::iter::repeat_n(0u8, n.wrapping_neg() & 3));
         for &i in &m.idx {
             if i > 0xFFFF {
                 return Err(Error::msg("struct.error: ushort format requires 0 <= number <= 65535"));
@@ -545,7 +545,7 @@ impl<'a> Character<'a> {
         let m = &self.mesh().ok()?.mats;
         let tex = m.get(i)?.tex.as_deref().filter(|t| !t.is_empty())?;
         let t = load_texture(self.p4k, tex, 512)?;
-        (t.fmt == "png").then(|| ("image/png", t.data))
+        (t.fmt == "png").then_some(("image/png", t.data))
     }
 
     /// Sub-material i's ddna normal map packed with its gloss (`textures::ng_png`: R, G = normal x, y; B = gloss), or None.
@@ -722,7 +722,7 @@ impl<'a> Character<'a> {
             head.insert("root".into(), json!(root));
         }
         let mut hj = crate::compactjson::compact(&Value::Object(head));
-        hj.extend(std::iter::repeat(b' ').take(hj.len().wrapping_neg() & 3));
+        hj.extend(std::iter::repeat_n(b' ', hj.len().wrapping_neg() & 3));
         let mut out = (hj.len() as u32).to_le_bytes().to_vec();
         out.extend(hj);
         for v in data {

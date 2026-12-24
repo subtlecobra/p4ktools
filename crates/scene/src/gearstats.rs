@@ -136,7 +136,7 @@ pub fn facts(stats: &ItemStats, data: &Value) -> Map<String, Value> {
         out.insert("mass".into(), json!(round_dp(m, 3)));
     }
     let health = comp(data, "SHealthComponentParams");
-    if truthy(health) && num(g(health, "Health")).map_or(false, |h| h != 0.0) {
+    if truthy(health) && num(g(health, "Health")).is_some_and(|h| h != 0.0) {
         out.insert("health".into(), g(health, "Health").clone());
     }
     let att = g(comp(data, "SAttachableComponentParams"), "AttachDef");
@@ -235,7 +235,7 @@ pub fn sections(stats: &ItemStats, cls: &str, data: Option<&Value>, craft: Optio
                 rws.push(row1(label, json!(round_dp(f(g(&mv, k)), 3))));
             }
         }
-        if num(g(arm, "integrityMilestoneToBreak")).map_or(false, |x| x != 0.0) {
+        if num(g(arm, "integrityMilestoneToBreak")).is_some_and(|x| x != 0.0) {
             rws.push(row("Breaks at integrity", json!(round_dp(f(g(arm, "integrityMilestoneToBreak")), 3)), "", "uncertain", ""));
         }
         secs.push(Value::Object(sec));
@@ -296,7 +296,7 @@ pub fn sections(stats: &ItemStats, cls: &str, data: Option<&Value>, craft: Optio
         "Item",
         vec![
             if has("mass") { Some(row2("Mass", cget("mass", &fct["mass"]), "kg")) } else { None },
-            if truthy(health) && num(g(health, "Health")).map_or(false, |h| h != 0.0) { Some(row1("Health", g(health, "Health").clone())) } else { None },
+            if truthy(health) && num(g(health, "Health")).is_some_and(|h| h != 0.0) { Some(row1("Health", g(health, "Health").clone())) } else { None },
         ],
     ));
     let chunks = g(cl, "Chunks");

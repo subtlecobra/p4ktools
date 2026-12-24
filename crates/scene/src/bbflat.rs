@@ -274,7 +274,7 @@ impl Ctx<'_> {
             "BooleanInvert" => Var::Bool(!self.input(node, "input", sc, depth).is_some_and(|v| v.truthy())),
             "BooleanEvaluateAnd" => Var::Bool(inputs("inputs").iter().all(|&b| b)),
             "BooleanEvaluateOr" => Var::Bool(inputs("inputs").iter().any(|&b| b)),
-            "BooleanFromStringIsEmpty" => Var::Bool(self.input(node, "input", sc, depth).map_or(true, |v| v.text().is_empty())),
+            "BooleanFromStringIsEmpty" => Var::Bool(self.input(node, "input", sc, depth).is_none_or(|v| v.text().is_empty())),
             "BooleanFromInteger" => {
                 let side = |k: &str| self.input(node, k, sc, depth).map_or_else(|| num(node.get("value")), |v| v.num());
                 let (l, r) = (side("inputL"), side("inputR"));
@@ -350,7 +350,7 @@ impl Ctx<'_> {
                     _ => Var::Str(tag_id(&v).unwrap_or_default()),
                 }
             }
-            "BooleanFromLocalizationIsEmpty" => Var::Bool(self.input(node, "input", sc, depth).map_or(true, |v| v.text().is_empty())),
+            "BooleanFromLocalizationIsEmpty" => Var::Bool(self.input(node, "input", sc, depth).is_none_or(|v| v.text().is_empty())),
             // a number nobody gave writes no text
             "LocalizedFromInteger" | "LocalizedFromNumber" => {
                 if !self.given(node, sc, depth) {
@@ -764,7 +764,7 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], sc: Sco
         let o = w.get(own);
         [fields.num(fx).unwrap_or_else(|| num(o.and_then(|o| o.get("x")))), fields.num(fy).unwrap_or_else(|| num(o.and_then(|o| o.get("y"))))]
     };
-    let flex = w.get("layoutPolicy").map(|p| ctx.follow(p)).filter(|f| text(f.get("direction")) != "");
+    let flex = w.get("layoutPolicy").map(|p| ctx.follow(p)).filter(|f| !text(f.get("direction")).is_empty());
     let item = w.get("layoutPolicyItem").map(|i| ctx.follow(i)).filter(|i| i.as_obj().is_some());
     let grow = |k| item.as_ref().map_or(0.0, |i| num(i.get(k)));
     let background = w.get("background");

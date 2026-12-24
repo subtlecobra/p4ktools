@@ -24,6 +24,11 @@ use crate::builder::{companion_exts, GeoSource};
 use crate::itemmaterials::ItemMaterials;
 use crate::station::{self, jnum, jstr, truthy, OperatorModes, ResolvedJoint, TurretSpec};
 
+/// The two clips of a skeleton: to and from its second pose.
+type ClipPair = (Option<Arc<Clip>>, Option<Arc<Clip>>);
+/// Clips by name.
+pub type NamedClips = Vec<(String, Arc<Clip>)>;
+
 pub type Mat = [f64; 12];
 pub type V3 = [f64; 3];
 pub const IDENT: Mat = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
@@ -774,7 +779,7 @@ pub fn split_door(nodes: &[Node], open_clip: Option<&Clip>, close_clip: Option<&
     let has_keys: HashSet<usize> = bones
         .iter()
         .copied()
-        .filter(|&b| bid[b].map_or(false, |c| joint_keys(t_open.get(c)).is_some() || joint_keys(t_close.get(c)).is_some()))
+        .filter(|&b| bid[b].is_some_and(|c| joint_keys(t_open.get(c)).is_some() || joint_keys(t_close.get(c)).is_some()))
         .chain(tjoint.keys().copied())
         .collect();
     let mut need: Vec<usize> = vec![]; // insertion order of the emulated set (its iteration order depends on it)
@@ -1011,7 +1016,7 @@ struct Caches {
     desc: HashMap<String, Option<Arc<Desc>>>,
     cgf: HashMap<String, Option<Arc<Cgf>>>,
     groups: HashMap<String, Option<Arc<Dg>>>,
-    chr: HashMap<String, (Option<Arc<Clip>>, Option<Arc<Clip>>)>,
+    chr: HashMap<String, ClipPair>,
     dba: HashMap<String, Option<Arc<Dba>>>,
     adbs: HashMap<String, Arc<Vec<adb::AdbOption>>>,
     clip: HashMap<(String, String, String), Option<Arc<Clip>>>,
@@ -1325,10 +1330,7 @@ impl<'a> Catalog<'a> {
         let stem = &geo_name[..geo_name.rfind('.').unwrap_or(geo_name.len())];
         for ext in companion_exts(geo_name) {
             if let Some(n) = self.archive_name(&format!("{}{}", stem, ext)) {
-                let data = match self.read_name(&n) {
-                    Some(d) => d,
-                    None => return None,
-                };
+                let data = self.read_name(&n)?;
                 let ms = ivo::parse_cgfm(&data).ok()?;
                 let m = ms.first()?;
                 if m.bbox_min.iter().chain(m.bbox_max.iter()).all(|v| v.abs() < 1e5) {
@@ -1527,7 +1529,7 @@ impl<'a> Catalog<'a> {
             let share = res().words.find_iter(folder).filter(|m| !Self::CLIP_FOLDER_NOISE.contains(&m.as_str()) && words.contains(m.as_str())).count() as i64;
             scored.push((share, hit, clip));
         }
-        scored.sort_by(|a, b| (-a.0, -a.1).cmp(&(-b.0, -b.1)));
+        scored.sort_by_key(|a| (-a.0, -a.1));
         if scored.is_empty() || (scored.len() > 1 && (scored[0].0, scored[0].1) == (scored[1].0, scored[1].1)) {
             return None;
         }
@@ -1582,7 +1584,7 @@ impl<'a> Catalog<'a> {
     }
 
     /// {'sit': [(state, Clip)], 'stand': [...]}: the clips of the engine's sit-down / stand-up state sequences that resolve for this model.
-    pub fn seat_sequence_clips(&self, src: &GeoSource, geo_name: &str, desc: &Desc) -> (Vec<(String, Arc<Clip>)>, Vec<(String, Arc<Clip>)>) {
+    pub fn seat_sequence_clips(&self, src: &GeoSource, geo_name: &str, desc: &Desc) -> (NamedClips, NamedClips) {
         if desc.adb.is_empty() {
             return (vec![], vec![]);
         }
@@ -1668,7 +1670,7 @@ impl<'a> Catalog<'a> {
                 let names: HashMap<String, usize> = cg.nodes.iter().map(|n| (n.name.to_lowercase(), n.index)).collect();
                 tj = station::resolve_joints(spec, &names, &parents);
             }
-            let has = sit.as_ref().map_or(false, |s| !s.bones.is_empty());
+            let has = sit.as_ref().is_some_and(|s| !s.bones.is_empty());
             if has || !tj.is_empty() {
                 res = split_door(&cg.nodes, if has { sit.as_deref() } else { None }, if has { stand.as_deref() } else { None }, false, if tj.is_empty() { None } else { Some(&tj) }).map(Arc::new);
             }

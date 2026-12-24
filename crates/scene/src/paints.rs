@@ -164,7 +164,7 @@ pub fn liveries(items: &ItemMaterials, cls: &str, loadout_entries: Option<&[Dv]>
 }
 
 /// `liveries` with the localisation callback (`@key` -> English text) the names are taken from; placeholders fall back to `pretty`.
-pub fn liveries_with(items: &ItemMaterials, cls: &str, loadout_entries: Option<&[Dv]>, localise: Option<&dyn Fn(&str) -> Option<String>>) -> Vec<Livery> {
+pub fn liveries_with(items: &ItemMaterials, cls: &str, loadout_entries: Option<&[Dv]>, localise: Option<p4k_formats::dcbxml::Lookup>) -> Vec<Livery> {
     let Some(nodes) = ship_nodes(items, cls) else { return vec![] };
     let table = paint_items(items);
     let keys = &table.keys;
@@ -205,7 +205,7 @@ pub fn liveries_with(items: &ItemMaterials, cls: &str, loadout_entries: Option<&
     };
     out[idx].default = true;
     // sorted by (not default, lower-cased name); the sort is stable
-    out.sort_by(|a, b| (!a.default, a.name.to_lowercase()).cmp(&(!b.default, b.name.to_lowercase())));
+    out.sort_by_key(|a| (!a.default, a.name.to_lowercase()));
     out
 }
 

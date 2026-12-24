@@ -54,7 +54,7 @@ pub fn src_kind(op: u16, i: usize) -> Kind {
         45 | 46 => I,
         13 | 3 | 5 | 8 | 31 | 63 => U,
         76 | 6 => I,
-        165 | 166 | 167 | 168 => U,
+        165..=168 => U,
         163 | 164 => U,
         169..=189 => U,
         _ => X,
@@ -165,9 +165,9 @@ fn sel_str(s: &Sel) -> String {
                 return String::new();
             }
             let mut o = String::from(".");
-            for c in 0..4 {
+            for (c, &name) in XYZW.iter().enumerate().take(4) {
                 if m & (1 << c) != 0 {
-                    o.push(XYZW[c]);
+                    o.push(name);
                 }
             }
             o
@@ -453,9 +453,9 @@ pub fn instr_text(i: &Instr, res: &ResInfo) -> String {
             n.push_str(&name_suffix(i, res));
             if i.precise != 0 {
                 let mut p = String::new();
-                for k in 0..4 {
+                for (k, &name) in XYZW.iter().enumerate().take(4) {
                     if i.precise & (1 << k) != 0 {
-                        p.push(XYZW[k]);
+                        p.push(name);
                     }
                 }
                 n.push_str(&format!(" [precise({})]", p));
@@ -508,7 +508,7 @@ mod tests {
     #[test]
     fn prints_basic_instructions() {
         // mov r0.xy, v1.yxxx ; add_sat r1.xyzw, r0.xyxy, l(1,2,3,4)? kept simple: mov and ret
-        let dst = (2) | (0 << 2) | (0x3 << 4) | (0 << 12) | (1 << 20);
+        let dst = ((2) | (0x3 << 4)) | (1 << 20);
         let src = (2) | (1 << 2) | (0b0000_0001 << 4) | (1 << 12) | (1 << 20); // swizzle: x=1(y) y=0(x) z=0 w=0
         let toks = [op_tok(54, 5, 0), dst, 0, src, 1, op_tok(62, 1, 0)];
         let mut w = vec![];

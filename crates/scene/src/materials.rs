@@ -278,6 +278,7 @@ impl Emission {
 ///     MACRO_EMISSIVE_MAP.
 ///   * FarGlow: far = clamp((viewDist - FarGlowStart) / (FarGlowEnd - FarGlowStart)); intensity = mix(a, 400 * (sqrt(a) * 0.05 *
 ///     FarGlowMultiplier)^2, far) = a * FarGlowMultiplier^2 at far (evaluated in the zone viewer).
+///
 /// The per-instance glow colour does not exist in the viewer.  VIEWER CHOICE: a macro-emissive HardSurface is drawn with instance
 /// glow 1 (lit), so its intensity is a + 1; every other form assumes instance glow 0.  Other shaders are not touched here (None).
 pub fn emission(s: &SubMaterial) -> Option<Emission> {
@@ -682,7 +683,7 @@ impl<'a> MatRegistry<'a> {
     }
 
     pub fn is_nodraw(&self, gmat: i64) -> bool {
-        gmat >= 0 && self.materials.get(gmat as usize).map_or(false, |m| m["nodraw"] == Value::Bool(true))
+        gmat >= 0 && self.materials.get(gmat as usize).is_some_and(|m| m["nodraw"] == Value::Bool(true))
     }
 
     pub fn load_mtl(&mut self, mtl_path: &str) -> Option<Arc<Vec<SubMaterial>>> {
@@ -1416,7 +1417,7 @@ impl<'a> MatRegistry<'a> {
         let p = &s.params;
         let (mask, d2) = (s.texture("TexSlot12")?, s.texture("TexSlot9")?);
         let (n2, sp2) = (s.texture("TexSlot3"), s.texture("TexSlot10"));
-        let is_n = n2.map_or(false, is_ddna);
+        let is_n = n2.is_some_and(is_ddna);
         let mask_i = self.texture(mask, "");
         let tex_i = self.texture(d2, "");
         let ng = if is_n { self.texture(n2.unwrap(), "ng") } else { -1 };
@@ -1617,7 +1618,7 @@ impl<'a> MatRegistry<'a> {
     /// earlier INFERRED 'black base'.
     fn layerless_glow(&mut self, s: &Sub) -> Option<Value> {
         let em = emission(s);
-        if s.shader != "HardSurface" || !self.lazy_textures || em.as_ref().map_or(true, |e| e.kind != 'm') {
+        if s.shader != "HardSurface" || !self.lazy_textures || em.as_ref().is_none_or(|e| e.kind != 'm') {
             return None;
         }
         let macro_ = self.macro_emissive(s)?;
@@ -1734,6 +1735,7 @@ impl<'a> MatRegistry<'a> {
     ///     an entity tint palette, which a bare model does not have: ignored (C).
     ///   * TexSlot3 is the normal map (DDNA); its tangent frame is derived in the viewer from UV derivatives and the green-channel
     ///     direction is a guess (I).
+    ///
     /// Also evaluated now: per-layer normal maps (layer TexSlot2) and gloss (its alpha companion), the layer's Specular colour, the
     /// owner material's Diffuse as a multiplier on each layer's diffuse (C).
     /// Wear: WearLayer1..4 (their own TintColor / tiling / diffuse) and the wear map (TexSlot11) are sent; the viewer blends them in
@@ -1865,7 +1867,7 @@ impl<'a> MatRegistry<'a> {
             mtile = por(p, "MacroTiling", 1.0).unwrap_or(1.0);
             em = self.macro_emissive(s);
         }
-        if wear["map"].as_i64().map_or(false, |m| m >= 0) {
+        if wear["map"].as_i64().is_some_and(|m| m >= 0) {
             // the wear map (TexSlot11, UV0 untiled like the hue/AO/luminance map) rides in the alpha of the packed hal image
             hal = self.texture(hal_path.unwrap_or(""), &format!("hw:{}", s.texture("TexSlot11").unwrap_or("")));
             wear["map"] = json!(hal);
@@ -1943,6 +1945,7 @@ impl<'a> MatRegistry<'a> {
     /// Primary one, evaluated before the layers are shaded (evaluated in the zone viewer).  Primary height hP = 1 + HeightBias,
     /// softness sP = max(min(0.25 * falloff, 0.5) * HeightScale, 0.001); Secondary height hS = (r - 0.5) * HeightScale + HeightBias
     /// + 0.5 from its blend map's red, plus wearAmount + SecondaryLayerHeightBias, softness sS = max(min(g * 0.5 + 0.25 * falloff,
+    ///
     /// min(1 - r, r)) * HeightScale, 0.001) with g the map's green; falloff is the layer file's WearDirtBlendFalloff byte,
     /// HeightBias / HeightScale the layer entry's (0 / 1 in all 19,000 ship entries).  The weights are the overlap areas of [h - s,
     /// h + s]: a_i = w_i * clamp(w_i / (2 s_i)) with w_P = max(hP + sP - m, 0), w_S = max(hS' + sS - m, 0), m = max(hP - sP, hS' -
@@ -1953,6 +1956,7 @@ impl<'a> MatRegistry<'a> {
     /// WearMasksSecondaryLayer (`wm`; 19 of 330 ship materials; CONFIRMED in HardSurfacePS and the engine's layer-weight
     /// function): 1 gives shift = (wear + SecondaryLayerHeightBias)
     /// * primaryWearFraction, 0 gives shift = wear + SecondaryLayerHeightBias, the shift being what is added to hS above; weights
+    ///
     /// primaryIntact = (1 - wf) * share, primaryWorn = wf * share, secondary = ws / (wp + ws).  A missing blend map
     /// (`blend` -1, 36 of 330 ship Secondary layers) is sampled as black, the INFERRED default texture.  Not drawn: POM materials
     /// (the Secondary diffuse and the POM height share a texture unit; 4 of 330).

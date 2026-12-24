@@ -25,6 +25,11 @@ use crate::itemstats::{comp, ItemStats, RECORD};
 use crate::swaps::{self, Port};
 use crate::weapons::ordered_names;
 
+/// The best class so far: its sort key, its name and its ports.
+type Best = Option<((i64, usize, String), String, Vec<Value>)>;
+/// Members by slot, whether the set can be put together, and the undersuit used.
+pub type CompleteSet = (BTreeMap<String, String>, bool, Option<String>);
+
 pub const CACHE_VERSION: i64 = 1;
 pub const CARRY_FLAGS: [&str; 4] = ["heldentity", "attach_helmet", "inventoryinternalonly", "invisible"];
 pub const HEAD_TYPE: &str = "Char_Head";
@@ -94,13 +99,13 @@ pub fn find_hosts(items: &ItemMaterials, stats: &ItemStats) -> Value {
     }
     let mut out = Map::new();
     for sex in SEXES {
-        let mut best: Option<((i64, usize, String), String, Vec<Value>)> = None;
+        let mut best: Best = None;
         for cls in &bodies {
             let ports = char_ports(stats, cls);
             let head = ports.iter().any(|p| arr(&p["types"]).iter().any(|t| s(&t[0]) == HEAD_TYPE && arr(&t[1]).iter().any(|x| s(x) == sex)));
             if head && !ports.is_empty() {
                 let key = (-(ports.len() as i64), cls.chars().count(), cls.clone());
-                if best.as_ref().map_or(true, |b| key < b.0) {
+                if best.as_ref().is_none_or(|b| key < b.0) {
                     best = Some((key, cls.clone(), ports));
                 }
             }
@@ -109,12 +114,12 @@ pub fn find_hosts(items: &ItemMaterials, stats: &ItemStats) -> Value {
             out.insert(sex.into(), json!({"cls": b.1, "ports": b.2}));
         }
     }
-    let mut best: Option<((i64, usize, String), String, Vec<Value>)> = None;
+    let mut best: Best = None;
     for cls in &heads {
         let ports = char_ports(stats, cls);
         let n = ports.iter().filter(|p| arr(&p["types"]).iter().any(|t| s(&t[0]) == "Char_Clothing_Hat" || s(&t[0]) == "Char_Accessory_Eyes")).count();
         let key = (-(n as i64), cls.chars().count(), cls.clone());
-        if n > 0 && best.as_ref().map_or(true, |b| key < b.0) {
+        if n > 0 && best.as_ref().is_none_or(|b| key < b.0) {
             best = Some((key, cls.clone(), ports));
         }
     }
@@ -169,7 +174,7 @@ pub fn slot_order() -> Vec<&'static str> {
 /// Returns {placed: {slot: {host: "body" | "head" | slot of the carrier, port}}, blocked: {slot: {kind, ...}}, hidden: {slot: [slots that hide it]}}.
 /// A blocked reason is {kind: "size", host, port, accepts: [min, max]}, {kind: "taken", host, port} or {kind: "port"}.
 pub fn resolve(selection: &HashMap<String, String>, catalog: &Map<String, Value>, hosts: &Value, sex: &str) -> Value {
-    let mut todo: Vec<&str> = slot_order().into_iter().filter(|sl| selection.get(*sl).map_or(false, |c| catalog.contains_key(c))).collect();
+    let mut todo: Vec<&str> = slot_order().into_iter().filter(|sl| selection.get(*sl).is_some_and(|c| catalog.contains_key(c))).collect();
     let empty = json!({"ports": []});
     let mut hostmap: Vec<(String, Value)> = vec![
         ("body".into(), if truthy(g(hosts, sex)) { g(hosts, sex).clone() } else { empty.clone() }),
@@ -328,7 +333,7 @@ pub fn compat_matrix(catalog: &Map<String, Value>, hosts: &Value, sex: &str) -> 
                     }
                     if let Some(r) = &found {
                         let ab = [a.as_str(), b.as_str()];
-                        if r["hidden"].as_object().map_or(false, |h| h.iter().any(|(k, hs)| ab.contains(&k.as_str()) && arr(hs).iter().any(|x| ab.contains(&s(x))))) {
+                        if r["hidden"].as_object().is_some_and(|h| h.iter().any(|(k, hs)| ab.contains(&k.as_str()) && arr(hs).iter().any(|x| ab.contains(&s(x))))) {
                             hides += 1;
                         }
                     }
@@ -341,7 +346,7 @@ pub fn compat_matrix(catalog: &Map<String, Value>, hosts: &Value, sex: &str) -> 
 }
 
 fn arr_empty_obj(v: &Value) -> bool {
-    v.as_object().map_or(true, |o| o.is_empty())
+    v.as_object().is_none_or(|o| o.is_empty())
 }
 
 /// The catalog the page works on: {class: row} for every listed base entry, joining the gear numbers with the port rules.  `craftable` =
@@ -372,7 +377,7 @@ pub fn catalog_rows(gear_entries: &[&Value], rules: &Value, craftable: Option<&H
 }
 
 /// For the survey: {set key: (members by slot, assemblable?, undersuit used)} over the armor sets of the index.
-pub fn complete_sets(entries: &[&Value], catalog: &Map<String, Value>, hosts: &Value, sex: &str) -> BTreeMap<String, (BTreeMap<String, String>, bool, Option<String>)> {
+pub fn complete_sets(entries: &[&Value], catalog: &Map<String, Value>, hosts: &Value, sex: &str) -> BTreeMap<String, CompleteSet> {
     let mut sets: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     for e in entries {
         if truthy(g(e, "set")) && catalog.contains_key(s(g(e, "cls"))) {

@@ -140,7 +140,7 @@ pub fn shops_in(container: &str, root: &Element) -> Vec<Shop> {
     let mut by_guid: HashMap<&str, &Element> = HashMap::new();
     for e in all.iter().filter(|e| e.tag == "Entity") {
         if let Some(g) = e.get("EntityCryGUID").filter(|g| want.contains(g)) {
-            let keep = by_guid.get(g).map_or(true, |o| e.attrs.len() + e.children.len() > o.attrs.len() + o.children.len());
+            let keep = by_guid.get(g).is_none_or(|o| e.attrs.len() + e.children.len() > o.attrs.len() + o.children.len());
             if keep {
                 by_guid.insert(g, e);
             }

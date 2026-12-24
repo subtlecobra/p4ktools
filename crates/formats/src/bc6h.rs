@@ -216,7 +216,7 @@ fn decode_block_half_flag(blk: &[u8], signed: bool, out: &mut [[u16; 3]; 16]) ->
         }
     }
     let (weights, ibits): (&[i32], u32) = if m.two_subsets { (&W3, 3) } else { (&W4, 4) };
-    for i in 0..16 {
+    for (i, texel) in out.iter_mut().enumerate() {
         let (sub, anchor) = if m.two_subsets {
             ((PART2[partition] >> i) & 1, i == 0 || i == ANCHOR2[partition] as usize)
         } else {
@@ -226,7 +226,7 @@ fn decode_block_half_flag(blk: &[u8], signed: bool, out: &mut [[u16; 3]; 16]) ->
         let e = sub as usize * 2;
         for c in 0..3 {
             let (a, b) = (f[c * 4 + e], f[c * 4 + e + 1]);
-            out[i][c] = finish((a * (64 - w) + b * w + 32) >> 6, signed);
+            texel[c] = finish((a * (64 - w) + b * w + 32) >> 6, signed);
         }
     }
     wrapped
@@ -340,7 +340,7 @@ mod tests {
             // every bit of every field is written exactly once: field widths per endpoint = base bits (w) or delta bits
             let mut have = [0u32; 12];
             for &(f, n, s, _) in m.ops {
-                have[f as usize] += (n as u32) << 0;
+                have[f as usize] += n as u32;
                 assert!(s as u32 + n as u32 <= 16);
             }
             for c in 0..3 {
@@ -367,7 +367,7 @@ mod tests {
         assert!(half(one_subset(0b00011, &f, 0), false).iter().all(|t| *t == [0x7bff; 3]));
         // endpoint 0x1ff: unquantise ((0x1ff << 16) + 0x8000) >> 10 = 0x7FE0
         let f = [(0x1ff, 10); 6];
-        let want = ((((0x1ffi32 << 16) + 0x8000) >> 10) * 31 >> 6) as u16;
+        let want = (((((0x1ffi32 << 16) + 0x8000) >> 10) * 31) >> 6) as u16;
         assert!(half(one_subset(0b00011, &f, 0), false).iter().all(|t| *t == [want; 3]));
     }
 
@@ -380,7 +380,7 @@ mod tests {
         assert!(o[1..].iter().all(|t| *t == [0x7bff; 3]));
         // index 8 -> weight 34: ((0xFFFF * 34 + 32) >> 6) * 31 >> 6
         let o = half(one_subset(0b00011, &f, 8), false);
-        assert_eq!(o[1], [(((0xffffi32 * 34 + 32) >> 6) * 31 >> 6) as u16; 3]);
+        assert_eq!(o[1], [((((0xffffi32 * 34 + 32) >> 6) * 31) >> 6) as u16; 3]);
     }
 
     #[test]
@@ -393,7 +393,7 @@ mod tests {
         assert!(o.iter().all(|t| *t == [0x7bff; 3]));
         // a middle value: 0x100 = 256: ((256 << 15) + 0x4000) >> 9 = 16416, * 31 >> 5 = 15902
         let o = half(one_subset(0b00011, &[(0x100, 10); 6], 0), true);
-        assert!(o.iter().all(|t| *t == [(16416 * 31 >> 5) as u16; 3]));
+        assert!(o.iter().all(|t| *t == [((16416 * 31) >> 5) as u16; 3]));
     }
 
     #[test]
@@ -419,7 +419,7 @@ mod tests {
         assert!(half(one_subset(0b01011, &f, 0), false).iter().all(|t| *t == [want; 3]));
         // mode 14 (16.4): six stored bits, first one is bit 15 -> base 0x8000, used as 16 bit values as they are
         let f = [(0, 10), (0, 10), (0, 10), (0, 4), (0b000001, 6), (0, 4), (0b000001, 6), (0, 4), (0b000001, 6)];
-        assert!(half(one_subset(0b01111, &f, 0), false).iter().all(|t| *t == [(0x8000 * 31 >> 6) as u16; 3]));
+        assert!(half(one_subset(0b01111, &f, 0), false).iter().all(|t| *t == [((0x8000 * 31) >> 6) as u16; 3]));
     }
 
     #[test]
@@ -469,7 +469,7 @@ mod tests {
             let mut bad = [0usize; 14];
             let mut informative = [0usize; 14];
             let mut skipped = 0;
-            for (bi, blk) in blocks.chunks_exact(16).enumerate() {
+            for (bi, blk) in blocks.as_chunks::<16>().0.iter().enumerate() {
                 let mut h = [[0u16; 3]; 16];
                 let wrapped = decode_block_half_flag(blk, signed, &mut h);
                 let mode = block_mode(blk).unwrap();

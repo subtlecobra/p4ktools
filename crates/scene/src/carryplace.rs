@@ -202,6 +202,7 @@ pub struct Placement {
 
 /// Matrix that puts an item with node frames `item_frames` on port `port` of the host `host_cls`.  `hand_side` ("left" / "right") names a hand
 /// port of the body instead (`weapon_attach_hand_<side>`).
+#[allow(clippy::too_many_arguments)]
 pub fn place(ctx: &Ctx, host_cls: &str, port: &str, sex: &str, is_body: bool, backpack: bool, item_frames: &HashMap<String, Mat>, tags: &[String]) -> Placement {
     let mut out = Placement::default();
     let places = port_places(ctx.stats, host_cls);

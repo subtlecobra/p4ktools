@@ -34,6 +34,9 @@ use crate::materials::MatRegistry;
 use crate::ships::{Ships, TreeNode};
 use p4k::P4k;
 
+/// A position and a direction, rounded to integers to be a key.
+type PlaceKey = ((i64, i64, i64), (i64, i64, i64));
+
 pub const TABS: [&str; 10] = ["PWR", "WPN", "THR", "SHLD", "COOL", "QT", "RADR", "MISL", "HIT", "PROX"];
 pub const MAX_GUN_PIPS: usize = 8;
 pub const QUADRANT_FACES: [&str; 4] = ["FRONT", "RIGHT", "BACK", "LEFT"];
@@ -241,7 +244,7 @@ pub fn ship_systems_for_tree(stats: &ItemStats, cls: &str, tree: &[TreeNode]) ->
         comps.push(json!({"id": path, "port": n.port, "cls": c, "name": name, "type": t, "tab": tab.unwrap(), "hp": f(&sn.hp),
             "draw": if p.unit.is_some() { json!(p.con) } else { json!(0) }, "unit": p.unit, "em": p.em, "ir": p.ir, "ranges": p.ranges, "throttle": sn.thr, "base": base}));
     }
-    let c_weapons = if guns > 0 { guns.min(MAX_GUN_PIPS).max(1) as i64 } else { 0 };
+    let c_weapons = if guns > 0 { guns.clamp(1, MAX_GUN_PIPS) as i64 } else { 0 };
     if c_engines == 0 && total != 0 {
         c_engines = 4;
     }
@@ -292,7 +295,7 @@ pub fn hull_outline(ships: &Ships, p4k: &P4k, items: &ItemMaterials, cls: &str, 
     let (_info, parts) = build_scene_named(&GeoSource::new(p4k), &ent.name, &opts, &mut reg).ok()?;
     let q = |v: [f64; 3]| -> (i64, i64, i64) { ((v[0] * 50.0).round_ties_even() as i64, (v[1] * 50.0).round_ties_even() as i64, (v[2] * 50.0).round_ties_even() as i64) };
     let mut edges: Vec<Edge> = vec![];
-    let mut index: HashMap<((i64, i64, i64), (i64, i64, i64)), usize> = HashMap::new();
+    let mut index: HashMap<PlaceKey, usize> = HashMap::new();
     let (mut lo, mut hi) = ([1e9f64; 3], [-1e9f64; 3]);
     for pt in &parts {
         if pt.kind != "render" {

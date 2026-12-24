@@ -240,7 +240,7 @@ pub fn body_structures(p4k: &P4k, b: &BodyFiles) -> Result<Vec<Value>, String> {
         .namelist()
         .find(|n| n.to_lowercase().replace('\\', "/").rsplit('/').next() == Some(&format!("{}.xml", b.id)))
         .ok_or("no main metadata in the container")?;
-    let kids = p4k_formats::socpak::read_nested_structures(&z, &main);
+    let kids = p4k_formats::socpak::read_nested_structures(&z, main);
     Ok(kids
         .into_iter()
         .filter_map(|c| c.container.map(|path| json!({ "path": path, "name": c.name, "guid": c.guid, "m": c.matrix })))
@@ -258,7 +258,7 @@ pub fn body_locations(p4k: &P4k, b: &BodyFiles) -> Result<Vec<Value>, String> {
         .namelist()
         .find(|n| n.to_lowercase().replace('\\', "/").rsplit('/').next() == Some(&format!("{}.xml", b.id)))
         .ok_or("no main metadata in the container")?;
-    Ok(p4k_formats::socpak::read_locations(&z, &main))
+    Ok(p4k_formats::socpak::read_locations(&z, main))
 }
 
 /// A map from `resolve_maps` as PNG at the largest level up to `max` pixels.

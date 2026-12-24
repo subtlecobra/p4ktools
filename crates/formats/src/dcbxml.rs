@@ -14,6 +14,11 @@
 use crate::dcb::*;
 use crate::error::*;
 
+/// Looks a name up, as the localisation of a text key.
+pub type Lookup<'a> = &'a dyn Fn(&str) -> Option<String>;
+/// Names the target of a weak pointer.
+pub type WeakLookup<'a> = &'a dyn Fn(u32, u32) -> Option<String>;
+
 pub const NULL_GUID: &str = "00000000-0000-0000-0000-000000000000";
 const MAX_DEPTH: usize = 160;
 
@@ -313,7 +318,7 @@ impl<'a> Writer<'a> {
 
 /// (xml text, info) for record `i` of reader `d`.  `ref_name(guid text) -> record name | None` and `weak_name(struct index, instance
 /// index) -> record name | None` name the targets of references and weak pointers; `limit` caps the number of characters.
-pub fn record_xml(d: &Dcb, i: usize, ref_name: Option<&dyn Fn(&str) -> Option<String>>, weak_name: Option<&dyn Fn(u32, u32) -> Option<String>>, limit: usize) -> Result<(String, XmlInfo)> {
+pub fn record_xml(d: &Dcb, i: usize, ref_name: Option<Lookup>, weak_name: Option<WeakLookup>, limit: usize) -> Result<(String, XmlInfo)> {
     let none_ref = |_: &str| None;
     let none_weak = |_: u32, _: u32| None;
     let rec = d.record(i)?;

@@ -390,7 +390,7 @@ fn crc(b: &[u8]) -> u32 {
 fn page(serial: u32, seq: u32, granule: i64, flags: u8, packets: &[Vec<u8>]) -> Vec<u8> {
     let mut segs = Vec::new();
     for p in packets {
-        segs.extend(std::iter::repeat(0xFFu8).take(p.len() / 255));
+        segs.extend(std::iter::repeat_n(0xFFu8, p.len() / 255));
         segs.push((p.len() % 255) as u8);
     }
     let mut b = Vec::with_capacity(27 + segs.len() + packets.iter().map(Vec::len).sum::<usize>());
@@ -481,7 +481,7 @@ pub fn wem_to_ogg(data: &[u8], codebooks: &[&[u8]], serial: u32) -> Result<Vec<u
     let mut i = 0;
     while i < out.len() {
         let (mut j, mut segs) = (i, 0usize);
-        while j < out.len() && segs + out[j].len() / 255 + 1 <= 250 && j - i < 32 {
+        while j < out.len() && segs + out[j].len() / 255 < 250 && j - i < 32 {
             segs += out[j].len() / 255 + 1;
             j += 1;
         }

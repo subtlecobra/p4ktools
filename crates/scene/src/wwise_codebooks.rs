@@ -68,7 +68,7 @@ pub fn load(exe_path: &Path) -> Result<Vec<Vec<u8>>, Unavailable> {
     }
     let pt = memchr::memmem::find(&m, &needle).ok_or_else(|| Unavailable(format!("the codebook pointer table is not in {}", exe_path.display())))?;
     let tbl = m.get(pt..pt + 8 * (NBOOKS + 1)).ok_or_else(|| Unavailable("the codebook pointer table is truncated".into()))?;
-    let offs: Vec<i64> = tbl.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap()).wrapping_sub(base) as i64).collect();
+    let offs: Vec<i64> = tbl.as_chunks::<8>().0.iter().map(|c| u64::from_le_bytes(*c).wrapping_sub(base) as i64).collect();
     if offs[0] != 0 || offs[NBOOKS] != BOOKS_SIZE as i64 || offs.windows(2).any(|w| w[1] <= w[0]) {
         return Err(Unavailable("the codebook pointer table does not match the book data".into()));
     }

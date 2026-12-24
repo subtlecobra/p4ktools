@@ -26,6 +26,9 @@ use crate::paints;
 use crate::station;
 use crate::zone::{Extra, Livery, ZoneSpec};
 
+/// Whether a child (port path, class) of a swapped-out item stays.
+pub type Accept<'a> = &'a dyn Fn(&str, &str) -> bool;
+
 pub const RECORD: &str = "EntityClassDefinition.";
 pub const LOADOUT_DEPTH: usize = 4;
 /// The hull node a landing-gear part hangs on is this prefix plus the place (`front`, `left`, `right`).
@@ -164,7 +167,7 @@ fn field<'v>(v: &'v Dv, k: &str) -> Option<&'v Dv> {
     v.get(k)
 }
 
-fn list<'v>(v: Option<&'v Dv>) -> &'v [Dv] {
+fn list(v: Option<&Dv>) -> &[Dv] {
     match v {
         Some(Dv::List(l)) => l.as_slice(),
         _ => &[],
@@ -466,7 +469,7 @@ impl<'a> Ships<'a> {
 
     /// The ship's default loadout as a tree in record order (empty ports kept out), with the placement of each item; `unplaced` counts the
     /// ports without a node.  `swaps` = {port path: class}; `accept(child path, child class)` decides which of the old item's children stay.
-    pub fn loadout_tree(&self, cls: &str, unplaced: &mut usize, swaps: Option<&HashMap<String, String>>, accept: Option<&dyn Fn(&str, &str) -> bool>) -> Vec<TreeNode> {
+    pub fn loadout_tree(&self, cls: &str, unplaced: &mut usize, swaps: Option<&HashMap<String, String>>, accept: Option<Accept>) -> Vec<TreeNode> {
         let Some(entries) = self.loadout_entries(cls) else { return vec![] };
         let hull = self.items.class_geometry(cls);
         let hull_nodes = hull.as_deref().map(|h| self.nodes_of(h));
@@ -487,7 +490,7 @@ impl<'a> Ships<'a> {
         path: &str,
         unplaced: &mut usize,
         swaps: Option<&HashMap<String, String>>,
-        accept: Option<&dyn Fn(&str, &str) -> bool>,
+        accept: Option<Accept>,
     ) -> Vec<TreeNode> {
         let mut out = vec![];
         let helpers = self.port_helpers(parent_cls);
@@ -504,7 +507,7 @@ impl<'a> Ships<'a> {
             let mut ecls = eo.map_or_else(String::new, |eo| self.items.entry_class(eo));
             let port = name.to_lowercase();
             let here = if path.is_empty() { port.clone() } else { format!("{}/{}", path, port) };
-            let swapped = swaps.map_or(false, |s| s.get(&here).map_or(false, |c| *c != ecls));
+            let swapped = swaps.is_some_and(|s| s.get(&here).is_some_and(|c| *c != ecls));
             if swapped {
                 ecls = swaps.unwrap()[&here].clone();
             }
@@ -528,20 +531,20 @@ impl<'a> Ships<'a> {
                 _ => None,
             };
             let mut inh = false;
-            if swapped && sub.as_ref().map_or(false, |s| !s.is_empty()) {
+            if swapped && sub.as_ref().is_some_and(|s| !s.is_empty()) {
                 let kept: Vec<Dv> = sub
                     .take()
                     .unwrap()
                     .into_iter()
                     .filter(|x| match x {
-                        Dv::Obj(xo) => accept.map_or(true, |f| f(&format!("{}/{}", here, xo.get("itemPortName").and_then(Dv::as_str).unwrap_or("").to_lowercase()), &self.items.entry_class(xo))),
+                        Dv::Obj(xo) => accept.is_none_or(|f| f(&format!("{}/{}", here, xo.get("itemPortName").and_then(Dv::as_str).unwrap_or("").to_lowercase()), &self.items.entry_class(xo))),
                         _ => false,
                     })
                     .collect();
                 sub = Some(kept);
                 inh = true;
             }
-            if sub.as_ref().map_or(true, Vec::is_empty) && !ecls.is_empty() && m.is_some() && geo.is_some() && depth < LOADOUT_DEPTH {
+            if sub.as_ref().is_none_or(Vec::is_empty) && !ecls.is_empty() && m.is_some() && geo.is_some() && depth < LOADOUT_DEPTH {
                 // the item's own record carries a default loadout (EMPIRICAL: RELAY_1slot / RELAY_3slot list their fuses); the game fills the ports with it
                 sub = Some(self.own_loadout(&ecls).as_ref().clone());
                 inh = true;
@@ -567,7 +570,7 @@ impl<'a> Ships<'a> {
     }
 
     /// Every placed item of the default loadout (see `loadout_tree`), flattened in record order with uid / parent / helper.
-    pub fn loadout_items(&self, cls: &str, unplaced: &mut usize, swaps: Option<&HashMap<String, String>>, accept: Option<&dyn Fn(&str, &str) -> bool>) -> Vec<PlacedItem> {
+    pub fn loadout_items(&self, cls: &str, unplaced: &mut usize, swaps: Option<&HashMap<String, String>>, accept: Option<Accept>) -> Vec<PlacedItem> {
         Self::flatten(&self.loadout_tree(cls, unplaced, swaps, accept))
     }
 

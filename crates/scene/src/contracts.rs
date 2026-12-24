@@ -76,6 +76,13 @@ use crate::dynv::*;
 use crate::itemmaterials::ItemMaterials;
 use crate::itemstats::ItemStats;
 
+/// Resolved values by (record, depth).
+type Memo = HashMap<(usize, usize), Option<Arc<Value>>>;
+/// The contracts of one generator record and the named values it adds.
+type Generated = (Vec<Value>, Vec<(String, Value)>);
+/// Row of each id; rows and their kind by blueprint; rows by resource.
+type Lookups = (HashMap<String, usize>, HashMap<String, Vec<(String, &'static str)>>, HashMap<String, Vec<String>>);
+
 pub const CONTRACT_STRUCTS: [&str; 3] = ["Contract", "CareerContract", "ContractLegacy"];
 pub const STRING_PARAMS: [&str; 5] = ["Title", "TitleHUD", "Description", "Contractor", "CommsChannelName"]; // enum ContractStringParamType (EMPIRICAL order)
 pub const RESULT_NAMES: [&str; 5] = ["completed", "in progress", "failed", "abandoned", "withdrawn"];
@@ -93,7 +100,7 @@ pub fn pretty(name: &str) -> String {
         if i > 0 {
             let (a, b) = (cs[i - 1], cs[i]);
             let c1 = a.is_ascii_lowercase() && (b.is_ascii_uppercase() || b.is_ascii_digit());
-            let c2 = a.is_ascii_uppercase() && b.is_ascii_uppercase() && cs.get(i + 1).map_or(false, |c| c.is_ascii_lowercase());
+            let c2 = a.is_ascii_uppercase() && b.is_ascii_uppercase() && cs.get(i + 1).is_some_and(|c| c.is_ascii_lowercase());
             if c1 || c2 {
                 sp.push(' ');
             }
@@ -163,7 +170,7 @@ pub struct Reader<'a> {
     pub items: &'a ItemMaterials,
     pub stats: &'a ItemStats<'a>,
     by_struct: HashMap<String, Vec<usize>>,
-    memo: Mutex<HashMap<(usize, usize), Option<Arc<Value>>>>,
+    memo: Mutex<Memo>,
     memo2: Mutex<HashMap<String, Arc<Value>>>,
     pool: OnceLock<ShipPool>,
     tag_names: Mutex<HashMap<String, String>>,
@@ -1249,7 +1256,7 @@ pub fn build(items: &ItemMaterials, stats: &ItemStats) -> Value {
     let d = items.datacore().expect("DataCore");
     let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
     use rayon::prelude::*;
-    let gens: Vec<(Vec<Value>, Vec<(String, Value)>)> = pool.install(|| rd.records("ContractGenerator").par_iter().map(|&i| rd.generator(i)).collect());
+    let gens: Vec<Generated> = pool.install(|| rd.records("ContractGenerator").par_iter().map(|&i| rd.generator(i)).collect());
     let mut rows: Vec<Value> = vec![];
     let mut legacy: HashMap<String, Value> = HashMap::new();
     for (r, lg) in gens {
@@ -1500,7 +1507,7 @@ pub struct Contracts {
 
 impl Contracts {
     pub fn new(data: Value) -> Self {
-        let (mut by_id, mut by_bp, mut by_res): (HashMap<String, usize>, HashMap<String, Vec<(String, &'static str)>>, HashMap<String, Vec<String>>) = Default::default();
+        let (mut by_id, mut by_bp, mut by_res): Lookups = Default::default();
         for (i, r) in arr(&data["rows"]).iter().enumerate() {
             let id = label_text(&r["id"]);
             by_id.insert(id.clone(), i);

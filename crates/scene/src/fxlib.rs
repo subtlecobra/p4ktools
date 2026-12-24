@@ -281,9 +281,9 @@ pub fn flatten(effect: &Element) -> Vec<Value> {
 pub fn find_effect<'a>(lib: &'a Element, guid: &str, name: &str) -> Option<&'a Element> {
     let mut all = vec![];
     lib.iter("Particles", &mut all);
-    all.iter().copied().find(|e| e.get("GUID").map_or(false, |g| g.eq_ignore_ascii_case(guid))).or_else(|| all.iter().copied().find(|e| e.get("Name") == Some(name)))
+    all.iter().copied().find(|e| e.get("GUID").is_some_and(|g| g.eq_ignore_ascii_case(guid))).or_else(|| all.iter().copied().find(|e| e.get("Name") == Some(name)))
         // EMPIRICAL: some libraries (template_fps_impacts) prefix the effect names with the library name ("Template_FPS_Impacts.Imp_Metal")
-        .or_else(|| all.iter().copied().find(|e| e.get("Name").map_or(false, |n| n.len() > name.len() && n.ends_with(name) && n[..n.len() - name.len()].ends_with('.'))))
+        .or_else(|| all.iter().copied().find(|e| e.get("Name").is_some_and(|n| n.len() > name.len() && n.ends_with(name) && n[..n.len() - name.len()].ends_with('.'))))
 }
 
 /// `helper` -> first person effect path, in record order, from `SWeaponParticleEffectParams` anywhere in the record JSON.  The first entry

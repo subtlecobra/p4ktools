@@ -219,7 +219,7 @@ pub fn scan(items: &ItemMaterials, stats: &ItemStats, weapons: &Weapons, p4k: &P
         if !truthy(att) || !truthy(g(att, "Type")) {
             return None;
         }
-        let Some(cl) = classify(s(g(att, "Type")), s(g(att, "SubType"))) else { return None };
+        let cl = classify(s(g(att, "Type")), s(g(att, "SubType")))?;
         let ident = stats.identity(cls);
         let loc = g(att, "Localization");
         let geo = g(comp("SGeometryResourceParams").unwrap_or(&null), "Geometry");
@@ -268,7 +268,7 @@ fn mode_of(vals: &[String]) -> String {
     }
     let mut best: Option<(&String, usize)> = None;
     for (v, n) in count {
-        if best.map_or(true, |(_, bn)| n > bn) {
+        if best.is_none_or(|(_, bn)| n > bn) {
             best = Some((v, n));
         }
     }
@@ -317,19 +317,19 @@ pub fn link_variants(entries: &mut [Value]) {
     let words = slot_words_by_data(&by_slot);
     let mut fam: Vec<(String, Vec<usize>)> = vec![];
     let mut fidx: HashMap<String, usize> = HashMap::new();
-    for i in 0..n {
-        let armor = s(g(&entries[i], "kind")) == "armor";
-        let set = if armor { Some(stem_of(s(g(&entries[i], "cls")), words.get(s(g(&entries[i], "slot"))).map(Vec::as_slice).unwrap_or(&[]))) } else { None };
+    for (i, entry) in entries.iter_mut().enumerate().take(n) {
+        let armor = s(g(entry, "kind")) == "armor";
+        let set = if armor { Some(stem_of(s(g(entry, "cls")), words.get(s(g(entry, "slot"))).map(Vec::as_slice).unwrap_or(&[]))) } else { None };
         match set {
             Some(k) if !k.is_empty() => {
-                entries[i]["set"] = json!(k);
+                entry["set"] = json!(k);
                 let at = *fidx.entry(k.clone()).or_insert_with(|| {
                     fam.push((k, vec![]));
                     fam.len() - 1
                 });
                 fam[at].1.push(i);
             }
-            _ => entries[i]["set"] = if armor { json!("") } else { Value::Null },
+            _ => entry["set"] = if armor { json!("") } else { Value::Null },
         }
     }
     for (_, members) in &fam {

@@ -31,6 +31,9 @@ use crate::itemmaterials::ItemMaterials;
 use crate::itemstats::{comp, ItemStats, RECORD};
 use crate::weaponstats::{classify_damage, WeaponStats};
 
+/// The ports of a class by name.
+type Ports = std::sync::Arc<Vec<(String, Port)>>;
+
 pub const GROUPS: [(&str, &str); 6] = [
     ("fps", "Personal weapons"),
     ("melee", "Melee"),
@@ -133,7 +136,7 @@ pub struct Weapons<'a> {
     pub stats: &'a ItemStats<'a>,
     model_cache: Mutex<HashMap<String, Option<String>>>,
     pal_rev: OnceLock<HashMap<usize, String>>,
-    ports_cache: Mutex<HashMap<String, std::sync::Arc<Vec<(String, Port)>>>>,
+    ports_cache: Mutex<HashMap<String, Ports>>,
 }
 
 /// One item port definition (the part of `swaps::Port` the weapon code reads).
@@ -370,11 +373,10 @@ impl<'a> Weapons<'a> {
                 let mut best: Option<usize> = None;
                 for &b in &grp[..pos] {
                     let bc = s(g(&entries[b], "cls"));
-                    if low.starts_with(&format!("{}_", bc.to_lowercase())) && base[b].is_none() {
-                        if best.map_or(true, |x| bc.chars().count() > s(g(&entries[x], "cls")).chars().count()) {
+                    if low.starts_with(&format!("{}_", bc.to_lowercase())) && base[b].is_none()
+                        && best.is_none_or(|x| bc.chars().count() > s(g(&entries[x], "cls")).chars().count()) {
                             best = Some(b);
                         }
-                    }
                 }
                 if let Some(b) = best {
                     base[i] = Some(s(g(&entries[b], "cls")).to_string());
@@ -662,7 +664,7 @@ impl<'a> Weapons<'a> {
             if c == '_' {
                 out.push(' ');
             } else {
-                if c.is_ascii_digit() && prev.map_or(false, |p| p.is_ascii_alphabetic()) {
+                if c.is_ascii_digit() && prev.is_some_and(|p| p.is_ascii_alphabetic()) {
                     out.push(' ');
                 }
                 out.push(c);

@@ -17,6 +17,9 @@ use crate::error::*;
 use crate::ivo::{self, IvoFile, Mesh};
 use crate::xmlq::{crc32, latin1, split_nul};
 
+/// Per vertex the eight bone indices and their weights.
+type Skin = (Vec<[u16; 8]>, Vec<[u8; 8]>);
+
 pub const CH_BONES: u32 = 0xC2011111;
 pub const STREAM_SKIN: u32 = 0x6ECA3708;
 /// The other skin stream, stride 12: 4 x u16 bone index (into the `.skin`'s own bone list), then 4 x u8 weight.  EMPIRICAL: on 427 distinct models
@@ -65,7 +68,7 @@ pub fn crc_of(name: &str) -> u32 {
 
 /// (8 bone indices per vertex, 8 weights 0..255 per vertex) of a parsed mesh, or empty vectors without a skin stream.  A `STREAM_SKIN4` mesh fills the
 /// first four slots.
-pub fn mesh_skin(m: &Mesh) -> Result<(Vec<[u16; 8]>, Vec<[u8; 8]>)> {
+pub fn mesh_skin(m: &Mesh) -> Result<Skin> {
     let Some(s) = m.streams.get(&STREAM_SKIN) else { return mesh_skin4(m) };
     let (mut idx, mut wt) = (Vec::with_capacity(s.cnt), Vec::with_capacity(s.cnt));
     for i in 0..s.cnt {
@@ -82,7 +85,7 @@ pub fn mesh_skin(m: &Mesh) -> Result<(Vec<[u16; 8]>, Vec<[u8; 8]>)> {
     Ok((idx, wt))
 }
 
-fn mesh_skin4(m: &Mesh) -> Result<(Vec<[u16; 8]>, Vec<[u8; 8]>)> {
+fn mesh_skin4(m: &Mesh) -> Result<Skin> {
     let Some(s) = m.streams.get(&STREAM_SKIN4).filter(|s| s.stride == 12) else { return Ok((vec![], vec![])) };
     let (mut idx, mut wt) = (Vec::with_capacity(s.cnt), Vec::with_capacity(s.cnt));
     for i in 0..s.cnt {

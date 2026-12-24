@@ -97,7 +97,7 @@ pub fn state_option(options: &[AdbOption], class_tag: &str, state: &str, request
                     let second = if strict { ft.intersection(&req).count() as i64 } else { -(ft.len() as i64) };
                     let key = (tags.len(), second);
                     // the first of equal keys wins
-                    if best.map_or(true, |(k, _)| key > k) {
+                    if best.is_none_or(|(k, _)| key > k) {
                         best = Some((key, o));
                     }
                 }
@@ -129,7 +129,7 @@ pub fn seat_sequences(options: &[AdbOption], class_tag: &str, templates: &[Strin
             }
             let o = if dropped.contains(st) { None } else { state_option(options, class_tag, st, &req, loose) };
             if let Some(o) = o {
-                if !seq.last().map_or(false, |l| l.anim == o.anim && l.speed == o.speed) {
+                if !seq.last().is_some_and(|l| l.anim == o.anim && l.speed == o.speed) {
                     seq.push(o);
                 }
             }

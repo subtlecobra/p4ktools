@@ -19,6 +19,11 @@ use crate::items::ItemMaterialSource;
 use crate::materials::MatRegistry;
 use crate::overlay::Overlay;
 
+/// The subsets of one render group, each with its world matrix.
+type PlacedSubsets = Vec<(usize, [f64; 12])>;
+/// Positions, UVs, vertex colours and triangles of a render group.
+type Geometry = (Vec<V3>, Vec<[f64; 2]>, Vec<[u8; 4]>, Vec<[u32; 3]>);
+
 // Collision shapes that do not stop the player.  CONFIRMED against the engine: the player collides with a geometry
 // iff its pe_geomparams flags carry geom_colltype_player (0x2).  The node record's phys_flags (+0x98) remove that bit: 0x20 = $IP
 // interaction point (flags 0x20000 only: seen by the interaction ray, not solid), 0x10 = $shield hit volume (flags 0x40),
@@ -152,7 +157,7 @@ fn proxy_match(s: &str) -> bool {
     let mut from = 0;
     while let Some(p) = l[from..].find("_coll") {
         let end = from + p + 5;
-        if l[end..].chars().next().map_or(true, |c| !is_word(c)) {
+        if l[end..].chars().next().is_none_or(|c| !is_word(c)) {
             return true;
         }
         from += p + 1;
@@ -403,7 +408,7 @@ impl<'a> GeoSource<'a> {
     }
 
     pub fn contains(&self, name: &str) -> bool {
-        self.overlay.map_or(false, |o| o.contains(name)) || self.p4k.contains(name)
+        self.overlay.is_some_and(|o| o.contains(name)) || self.p4k.contains(name)
     }
 
     /// Bytes of an overlay file or archive entry, None when neither exists; Err when an archive entry cannot be read.
@@ -686,7 +691,7 @@ fn render_groups(m: &ivo::Mesh, nodes: &[Node], info: &mut Info, with_frames: bo
         return Ok((vec![], None));
     }
     let smats = vertex_matrices(m, nodes, &pos, &idx);
-    let mut groups: BTreeMap<(u32, u32), Vec<(usize, [f64; 12])>> = BTreeMap::new();
+    let mut groups: BTreeMap<(u32, u32), PlacedSubsets> = BTreeMap::new();
     for (si, s) in m.subsets.iter().enumerate() {
         groups.entry((s.mat_id >> 16, s.mat_id & 0xFFFF)).or_default().push((si, smats[si]));
     }
@@ -695,11 +700,11 @@ fn render_groups(m: &ivo::Mesh, nodes: &[Node], info: &mut Info, with_frames: bo
     let mut ntri = 0usize;
     for ((ni, sub), subs) in &groups {
         let node = nodes.get(*ni as usize);
-        let name_proxy = node.map_or(false, |n| proxy_match(&n.name) || props_say_proxy(&n.props));
+        let name_proxy = node.is_some_and(|n| proxy_match(&n.name) || props_say_proxy(&n.props));
         let same = subs.iter().all(|(_, w)| *w == subs[0].1);
         let mut dense: Vec<u32> = if same { vec![u32::MAX; pos.len()] } else { vec![] };
         let mut sparse: HashMap<(i64, usize), u32> = HashMap::new();
-        let (mut verts, mut uv, mut vc, mut tris): (Vec<V3>, Vec<[f64; 2]>, Vec<[u8; 4]>, Vec<[u32; 3]>) = (vec![], vec![], vec![], vec![]);
+        let (mut verts, mut uv, mut vc, mut tris): Geometry = (vec![], vec![], vec![], vec![]);
         let (mut nrm, mut tan): (Vec<V3>, Vec<[f64; 4]>) = (vec![], vec![]);
         // helper nodes do not move their vertices; subsets stored in object space neither (vertex_matrices)
         let mut fill = || -> Result<(), String> {

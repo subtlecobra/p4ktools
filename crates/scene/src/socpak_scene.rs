@@ -308,7 +308,7 @@ pub fn prefetched_classes(stats: &Stats) -> (Vec<String>, Vec<String>) {
                 continue;
             }
             desc.insert(c);
-            if en.geometry.as_deref().map_or(true, str::is_empty) {
+            if en.geometry.as_deref().is_none_or(str::is_empty) {
                 geo.insert(c);
             }
         }
@@ -398,7 +398,7 @@ pub fn collect_instances_cat(
             if c == "TransitGateway" || c.starts_with("TransitInteractionUIPanel") {
                 stats.transit_ents.push((c.to_string(), [m[3], m[7], m[11]]));
             }
-            if c.starts_with("ElevatorDoor") && en.geometry.as_deref().map_or(false, |g| !g.is_empty()) {
+            if c.starts_with("ElevatorDoor") && en.geometry.as_deref().is_some_and(|g| !g.is_empty()) {
                 stats.transit_doors.push(m);
             }
         }

@@ -191,7 +191,7 @@ pub fn skin_parts(p4k: &P4k, skin_path: &str, mtl_path: &str) -> Vec<MPart> {
             let base = ivo::subset_index_base(s, seg);
             for t in 0..(s.num_indices as usize / 3) {
                 let mut tri = [0u32; 3];
-                for k in 0..3 {
+                for (k, corner) in tri.iter_mut().enumerate() {
                     let Some(&ix) = idx.get(fi + 3 * t + k) else { continue };
                     let vi = base + ix as i64;
                     let id = *vmap.entry(vi).or_insert_with(|| {
@@ -211,7 +211,7 @@ pub fn skin_parts(p4k: &P4k, skin_path: &str, mtl_path: &str) -> Vec<MPart> {
                         }
                         n
                     });
-                    tri[k] = id;
+                    *corner = id;
                 }
                 p.tris.push(tri);
             }
@@ -315,6 +315,7 @@ pub struct Ctx<'a> {
 /// `load` = {port path: class or ''} overrides (path = lower-case port names from the root joined by '/'); '' = empty.  The default item of a
 /// port is the root's default-loadout entry for it; the item on a port brings its own default loadout (down to MAX_DEPTH levels).  With
 /// `models` None no model is read (frames are unknown, `m` stays None).
+#[allow(clippy::too_many_arguments)]
 pub fn port_state(ctx: &Ctx, cls: &str, load: &HashMap<String, String>, depth: usize, parent_path: &str, parent_m: Mat,
                   models: &mut Option<&mut HashMap<String, Option<ItemModel>>>, out: &mut Vec<PortRow>) {
     let table = swaps::item_ports(ctx.stats, cls);
@@ -354,7 +355,7 @@ pub fn port_state(ctx: &Ctx, cls: &str, load: &HashMap<String, String>, depth: u
                 }
             }
             let go = match models.as_ref() {
-                Some(ms) => ms.get(&cur).map_or(false, |m| m.is_some()),
+                Some(ms) => ms.get(&cur).is_some_and(|m| m.is_some()),
                 None => true,
             };
             if go {
@@ -443,8 +444,7 @@ pub fn build_scene(ctx: &Ctx, cls: &str, load: &HashMap<String, String>) -> Resu
     add(&mut sc, &root, None, "body");
     for r in &rows {
         let model = models.get(&r.cls).and_then(|m| m.as_ref());
-        if !r.cls.is_empty() && r.m.is_some() && model.is_some() {
-            let model = model.unwrap();
+        if let Some(model) = model.filter(|_| !r.cls.is_empty() && r.m.is_some()) {
             add(&mut sc, model, r.m.as_ref(), &r.path);
             notes.extend(model.notes.iter().cloned());
         } else if !r.cls.is_empty() && r.m.is_none() {
@@ -527,7 +527,7 @@ fn truthy(v: Option<&Value>) -> bool {
     match v {
         None | Some(Value::Null) => false,
         Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64().map_or(true, |x| x != 0.0),
+        Some(Value::Number(n)) => n.as_f64() != Some(0.0),
         Some(Value::String(s)) => !s.is_empty(),
         Some(Value::Array(a)) => !a.is_empty(),
         Some(Value::Object(o)) => !o.is_empty(),
@@ -555,13 +555,14 @@ fn glow_re() -> &'static Regex {
 /// head), on which the game draws a UI while the item is used.  Nothing draws that UI on an item here, so the plane would be a bare
 /// dark quad sticking out of the item.
 fn is_empty_hud(base: &Value) -> bool {
-    base["rtt"].as_str() == Some("hud") && base["tex"].as_i64().map_or(true, |t| t < 0)
+    base["rtt"].as_str() == Some("hud") && base["tex"].as_i64().is_none_or(|t| t < 0)
 }
 
 /// `{materials: [{color, emissive, opacity, alpha_test, tex, name, ...}], textures: [...]}` for `slots` with the tint palette `palette` and, for
 /// the 'body' slots, the material file `material` instead of the model's.  NoDraw slots and empty head-up planes get opacity 0.  `looks` = {slot src: look} for the
 /// attachments (a src without an entry is tinted with nothing).  `lazy` (the item pages): textures are not embedded; layered materials carry
 /// `layered` and `pal`, plain ones their diffuse map as `tex`.
+#[allow(clippy::too_many_arguments)]
 pub fn slot_materials(p4k: &P4k, items: &ItemMaterials, slots: &[Slot], palette: Option<&str>, material: Option<&str>, with_textures: bool,
                       max_tex: usize, looks: &HashMap<String, Look>, lazy: bool) -> Value {
     let mut reg = MatRegistry::with_options(p4k, max_tex, with_textures, lazy);

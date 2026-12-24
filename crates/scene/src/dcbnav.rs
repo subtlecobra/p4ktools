@@ -24,6 +24,9 @@ use serde_json::{json, Map, Value};
 
 use crate::dynv::*;
 
+/// The folders below a path with their record counts, and the records in it.
+pub type Listing = (Vec<(String, usize)>, Vec<usize>);
+
 const NULL: u32 = 0xFFFF_FFFF;
 
 fn guid_re() -> &'static Regex {
@@ -59,7 +62,7 @@ pub struct DcbNav<'a> {
     keys: Vec<String>,
     types: OnceLock<Vec<Value>>,
     alias: OnceLock<(HashMap<usize, String>, HashMap<String, usize>)>,
-    ls_cache: std::sync::Mutex<HashMap<String, std::sync::Arc<(Vec<(String, usize)>, Vec<usize>)>>>,
+    ls_cache: std::sync::Mutex<HashMap<String, std::sync::Arc<Listing>>>,
 }
 
 impl<'a> DcbNav<'a> {
@@ -204,7 +207,7 @@ impl<'a> DcbNav<'a> {
     /// `(folders, records)` directly inside virtual folder `path` ('' = root): folders = `[(display name, record count)]` and records
     /// = `[record index]` of the files in it, both in name order.  Cost is proportional to the number of children (a binary search skips
     /// each subtree).
-    pub fn children(&self, path: &str) -> std::sync::Arc<(Vec<(String, usize)>, Vec<usize>)> {
+    pub fn children(&self, path: &str) -> std::sync::Arc<Listing> {
         let path = norm_path(path);
         if let Some(v) = self.ls_cache.lock().unwrap().get(&path) {
             return v.clone();
@@ -342,7 +345,7 @@ impl<'a> DcbNav<'a> {
             let props: Vec<Value> = d.own_props(st).ok()?.iter().map(|p| self.describe_prop(&p.name, p.s, p.t, p.c)).collect();
             groups.push(json!({"struct": d.struct_name(st).ok()?, "own": st == si, "props": props}));
         }
-        let mut kids: Vec<String> = (0..d.n_struct).filter(|&k| d.struct_def(k).map_or(false, |x| x.parent == si as i32)).map(|k| d.struct_name(k).unwrap().to_string()).collect();
+        let mut kids: Vec<String> = (0..d.n_struct).filter(|&k| d.struct_def(k).is_ok_and(|x| x.parent == si as i32)).map(|k| d.struct_name(k).unwrap().to_string()).collect();
         kids.sort_by_key(|k| k.to_lowercase());
         // stable sort by lower-case text
         let rec_count = self.sidx.iter().filter(|&&x| x == si).count();
@@ -394,8 +397,8 @@ impl<'a> DcbNav<'a> {
             let mut seen: Vec<usize> = self.sidx.clone();
             seen.sort_unstable();
             seen.dedup();
-            let exact: Vec<usize> = seen.iter().copied().filter(|&si| self.d.struct_name(si).map_or(false, |n| n.to_lowercase() == tq)).collect();
-            let want: Vec<usize> = if exact.is_empty() { seen.iter().copied().filter(|&si| self.d.struct_name(si).map_or(false, |n| n.to_lowercase().contains(&tq))).collect() } else { exact };
+            let exact: Vec<usize> = seen.iter().copied().filter(|&si| self.d.struct_name(si).is_ok_and(|n| n.to_lowercase() == tq)).collect();
+            let want: Vec<usize> = if exact.is_empty() { seen.iter().copied().filter(|&si| self.d.struct_name(si).is_ok_and(|n| n.to_lowercase().contains(&tq))).collect() } else { exact };
             ids.retain(|i| want.contains(&self.sidx[*i]));
         }
         if terms.len() == 1 && guid_re().is_match(&terms[0]) && (field == "all" || field == "guid") {

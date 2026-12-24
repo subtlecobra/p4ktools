@@ -70,7 +70,7 @@ fn colour_mip(def: &Value, which: &str, mip: &str) -> Option<(usize, Vec<[u8; 4]
 /// Opaque RGBA of the surface colour: every splat texel looks its `(R, G)` up in the LUT (see the module doc for the order).
 pub fn lut_colour_rgba(splat: &[u8], lut: &[[u8; 4]]) -> Vec<u8> {
     let mut out = Vec::with_capacity(splat.len());
-    for t in splat.chunks_exact(4) {
+    for t in splat.as_chunks::<4>().0 {
         let c = lut[(t[1] as usize >> 1) * LUT_SIDE + (t[0] as usize >> 1)];
         out.extend([c[0], c[1], c[2], 255]);
     }
@@ -93,14 +93,15 @@ pub fn climate_colour_rgba(clim: &[u8], side: usize, lut: &[[u8; 4]]) -> Vec<u8>
         (x.floor() as usize, (x.floor() as usize + 1).min(side - 1), x.fract())
     };
     let mut out = Vec::with_capacity(clim.len());
-    for t in clim.chunks_exact(4) {
+    for t in clim.as_chunks::<4>().0 {
         let ((x0, x1, fx), (y0, y1, fy)) = (at(t[0]), at(t[1]));
-        for c in 0..3 {
-            let v = |x: usize, y: usize| f64::from(lut[y * side + x][c]);
-            let top = v(x0, y0) * (1.0 - fx) + v(x1, y0) * fx;
-            let bottom = v(x0, y1) * (1.0 - fx) + v(x1, y1) * fx;
-            out.push((top * (1.0 - fy) + bottom * fy).round() as u8);
-        }
+        let corners = [lut[y0 * side + x0], lut[y0 * side + x1], lut[y1 * side + x0], lut[y1 * side + x1]];
+        out.extend((0..3).map(|c| {
+            let [a, b, d, e] = corners.map(|texel| f64::from(texel[c]));
+            let top = a * (1.0 - fx) + b * fx;
+            let bottom = d * (1.0 - fx) + e * fx;
+            (top * (1.0 - fy) + bottom * fy).round() as u8
+        }));
         out.push(255);
     }
     out
@@ -117,7 +118,7 @@ fn srgb_byte(v: f64) -> u8 {
 fn flood(rgba: &mut [u8], w: usize, h: usize, elevation: (usize, usize, &[u8]), heights: (f64, f64), level_m: f64, water: [u8; 3]) {
     let (ew, eh, bytes) = elevation;
     let (scale, negative) = heights;
-    for (i, p) in rgba.chunks_exact_mut(4).enumerate().take(w * h) {
+    for (i, p) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate().take(w * h) {
         let at = ((i / w) * eh / h * ew + (i % w) * ew / w) * 2;
         let Some(v) = bytes.get(at..at + 2) else { continue };
         if (f64::from(u16::from_le_bytes([v[0], v[1]])) / R16_MAX - negative) * scale < level_m - WATER_DEPTH_M {
@@ -188,7 +189,7 @@ pub fn bedrock_slope_cutoff(def: &Value) -> Option<f64> {
 
 /// The ecosystem class of each texel (high nibble of the splat B channel).
 pub fn classes(splat: &[u8]) -> Vec<u8> {
-    splat.chunks_exact(4).map(|t| t[2] >> 4).collect()
+    splat.as_chunks::<4>().0.iter().map(|t| t[2] >> 4).collect()
 }
 
 /// Majority class in the `(2r+1)^2` window around every texel (wraps in longitude, clamps at the poles; ties go to the lower class).  A VIEWER
@@ -274,7 +275,7 @@ pub fn tile_mean(r16: &[u8]) -> Option<f64> {
     if n == 0 {
         return None;
     }
-    let sum: u64 = r16.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]) as u64).sum();
+    let sum: u64 = r16.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]]) as u64).sum();
     Some((sum as f64 / n as f64 / 65535.0 - 0.5) * 2000.0)
 }
 

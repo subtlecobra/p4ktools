@@ -26,6 +26,9 @@ use serde_json::{json, Map, Value};
 
 use crate::error::{Error, Result};
 
+/// A parser of a node's body: the bytes and, once the node base is skipped, the offset to go on from.
+type Parse<'a, T> = &'a dyn Fn(&[u8], Option<usize>) -> R<T>;
+
 /// Wwise's id for a name: 32-bit FNV-1 of the lower-cased bytes.
 pub fn fnv1(name: &str) -> u32 {
     fnv1_bytes(name.as_bytes())
@@ -89,7 +92,7 @@ fn rd<const N: usize>(b: &[u8], o: usize) -> R<[u8; N]> {
 }
 /// Reads a multi-field record: the error names the start offset.
 fn chk(b: &[u8], o: usize, n: usize) -> R<()> {
-    if o.checked_add(n).map_or(true, |e| e > b.len()) {
+    if o.checked_add(n).is_none_or(|e| e > b.len()) {
         return bad(format!("truncated at {}", o));
     }
     Ok(())
@@ -574,7 +577,7 @@ pub fn parse_music_ranseq(b: &[u8], forced: Option<usize>) -> R<MRanSeq> {
 
 /// `parse(b)`; when the node base is not understood the child list is searched instead: the first offset holding a count and that many
 /// ids of this bank for which the rest of the object parses to its exact end.  The result carries `approx` and no parent.
-fn scan_music<T>(parse: &dyn Fn(&[u8], Option<usize>) -> R<T>, b: &[u8], ids: &std::collections::HashSet<u32>) -> R<T> {
+fn scan_music<T>(parse: Parse<T>, b: &[u8], ids: &std::collections::HashSet<u32>) -> R<T> {
     let err = match parse(b, None) {
         Ok(v) => return Ok(v),
         Err(e) => e,
@@ -582,7 +585,7 @@ fn scan_music<T>(parse: &dyn Fn(&[u8], Option<usize>) -> R<T>, b: &[u8], ids: &s
     if b.len() > 13 {
         for o in 5..b.len() - 8 {
             let n = u32::from_le_bytes(b[o..o + 4].try_into().unwrap()) as usize;
-            if n >= 1 && (n as i64) <= (b.len() as i64 - o as i64).div_euclid(4) - 1 && (0..n).all(|i| ids.contains(&u32::from_le_bytes(b[o + 4 + 4 * i..o + 8 + 4 * i].try_into().unwrap()))) {
+            if n >= 1 && (n as i64) < (b.len() as i64 - o as i64).div_euclid(4) && (0..n).all(|i| ids.contains(&u32::from_le_bytes(b[o + 4 + 4 * i..o + 8 + 4 * i].try_into().unwrap()))) {
                 if let Ok(v) = parse(b, Some(o)) {
                     return Ok(v);
                 }
