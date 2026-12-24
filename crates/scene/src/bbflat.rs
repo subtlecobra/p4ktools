@@ -7,8 +7,9 @@
 //! and tags into widget fields.
 //!
 //! What it does not say, so what is INFERRED here: the order the entry lists apply in (shared default, default, brand, embedded); that
-//! entries act only on the widgets of their own canvas, while their conditions see the tags of the widgets around it; that a variable
-//! nobody gives is false / 0 / empty; an animation that holds its end (`fillMode` Forward) has ended; which brand style stands for a maker with several.  Widgets the game fills from code (lists,
+//! entries act only on the widgets of their own canvas, while their conditions see the tags of the widgets around it; that a widget's
+//! own `inlineStyles` apply after them; that a variable nobody gives is false / 0 / empty (and a number computed from it is not
+//! written); an animation that holds its end (`fillMode` Forward) has ended; which brand style stands for a maker with several.  Widgets the game fills from code (lists,
 //! runtime images, copies) are not drawn.
 
 use crate::bbcanvas::{colour_of, with_limits, Rgba, TextOf, CANVAS_STRUCT_PREFIX, PALETTE_ORDER, PLACEHOLDER_KEY};
@@ -31,6 +32,9 @@ const LANGUAGE_SEPARATOR: char = '\u{2}';
 /// The brand styles given apply in this order when a context names several (`Ctx::brand`).
 const BRAND_SEPARATOR: char = ',';
 const PARAM_PREFIX: &str = "ParamInput";
+const PARAMETER_SUFFIX: &str = "ComponentParameter";
+/// A variable whose name starts with this sizes the layout.
+const LAYOUT_MARK: char = '_';
 const BINDING_PREFIX: &str = "BuildingBlocks_Bindings";
 const CONDITION_PREFIX: &str = "BuildingBlocks_StyleSelectorCondition";
 const OPERATION_PREFIXES: [&str; 2] = ["BindingsOperation_", "BindingsOperations_"];
@@ -97,7 +101,7 @@ pub struct Ctx<'a> {
     /// Binding variables by lower-case name.
     pub vars: HashMap<String, Var>,
     /// Whether the styles of a canvas reach the canvases nested in it, an animation whose timeline is a record of its own is run to
-    /// its end, the colours the styles give are applied and the empty inputs of a binding are passed over.  The head-up display needs all of it.  A cockpit display does not ask for it: its pages fade in from nothing by such
+    /// its end and the empty inputs of a binding are passed over.  The head-up display needs all of it.  A cockpit display does not ask for it: its pages fade in from nothing by such
     /// animations, which this reading would leave unseen.  It also turns a reversed animation to its start.
     pub deep_styles: bool,
 }
@@ -106,7 +110,7 @@ pub struct Ctx<'a> {
 /// under (the `urlPostfix` of the canvas widgets around it, lower-case, ending in `/`; empty at the root).
 #[derive(Clone, Copy)]
 struct Scope<'a> {
-    params: &'a [Vec<Var>],
+    params: &'a [Slot],
     ns: &'a str,
 }
 
@@ -123,6 +127,11 @@ fn variable_name(node: &Value, ns: &str) -> String {
 /// A text already in both languages as one value of a [`Var::Lit`].
 pub(crate) fn both(en: &str, es: &str) -> String {
     format!("{en}{LANGUAGE_SEPARATOR}{es}")
+}
+
+/// Whether a variable is a sizing constant of the layout (a pip's height), which is no measurement.
+fn sizes_layout(name: &str) -> bool {
+    name.rsplit('/').next().is_some_and(|n| n.starts_with(LAYOUT_MARK))
 }
 
 /// The namespace under the one `ns` of a canvas widget with this `urlPostfix`.
@@ -150,14 +159,22 @@ fn number_text(x: f64, places: usize, zeros: usize, trailing: bool) -> String {
 
 /// The value of a parameter slot a node of `kind` reads: the parameters are typed, so a flag and a number can share a slot; else
 /// the last given.
-fn parameter(slot: &[Var], kind: &str) -> Option<Var> {
+fn parameter(slot: &[(Var, bool)], kind: &str) -> Option<(Var, bool)> {
     let wanted = |v: &Var| match v {
         Var::Bool(_) => kind.starts_with("Boolean"),
         Var::Num(_) => kind.starts_with("Number") || kind.starts_with("Integer"),
         Var::Str(_) | Var::Lit(_) => kind.starts_with("String") || kind.starts_with("Locali"),
     };
-    slot.iter().rev().find(|v| wanted(v)).or_else(|| slot.last()).cloned()
+    slot.iter().rev().find(|(v, _)| wanted(v)).or_else(|| slot.last()).cloned()
 }
+
+/// The parameter slot a component parameter node reads.
+fn slot_of(node: &Value) -> Option<usize> {
+    text(node.get("parameter")).strip_prefix(PARAM_PREFIX).and_then(|n| n.parse().ok())
+}
+
+/// The values handed down for one parameter, each with whether the data behind it was given.
+type Slot = Vec<(Var, bool)>;
 
 /// What a style condition sees of a widget.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -260,10 +277,9 @@ impl Ctx<'_> {
                 Some(ready @ Var::Lit(_)) => ready,
                 other => Var::Str(other.map_or(String::new(), |v| v.text())),
             },
-            _ if kind.ends_with("ComponentParameter") => {
-                let slot = text(node.get("parameter")).strip_prefix(PARAM_PREFIX).and_then(|n| n.parse::<usize>().ok());
-                match slot.and_then(|s| parameter(params.get(s)?, kind)) {
-                    Some(v) => v,
+            _ if kind.ends_with(PARAMETER_SUFFIX) => {
+                match slot_of(node).and_then(|s| parameter(params.get(s)?, kind)) {
+                    Some((v, _)) => v,
                     None => match node.get("defaultValue")? {
                         Value::Bool(b) => Var::Bool(*b),
                         Value::Str(s) => Var::Str(s.clone()),
@@ -386,13 +402,18 @@ impl Ctx<'_> {
         })
     }
 
-    /// Whether every variable read by the node's input tree was given.
+    /// Whether every variable read by the node's input tree was given: a component parameter nobody handed a value counts as
+    /// not given, whatever its default.
     fn given(&self, node: &Value, sc: Scope, depth: usize) -> bool {
         if depth > MAX_DEPTH {
             return true;
         }
         if node.get("binding").is_some() {
-            return self.vars.contains_key(&variable_name(node, sc.ns));
+            let name = variable_name(node, sc.ns);
+            return !sizes_layout(&name) && self.vars.contains_key(&name);
+        }
+        if let Some(kind) = struct_of(node).strip_prefix(BINDING_PREFIX).filter(|k| k.ends_with(PARAMETER_SUFFIX)) {
+            return slot_of(node).and_then(|s| parameter(sc.params.get(s)?, kind)).is_some_and(|(_, given)| given);
         }
         ["input", "inputB", "inputL", "inputR"].iter().filter_map(|k| node.get(k)).map(|v| self.follow(v)).all(|n| n.as_obj().is_none() || self.given(&n, sc, depth + 1))
     }
@@ -548,7 +569,7 @@ fn selector_kind(kind: &str) -> &'static str {
 struct Place<'a> {
     parent: i64,
     around: &'a [Sel],
-    params: &'a [Vec<Var>],
+    params: &'a [Slot],
     ns: &'a str,
     /// The styles of the canvases around: they reach the widgets of the canvases nested in them, under those canvases' own.
     inherited: &'a [Value],
@@ -601,7 +622,11 @@ fn label_json(ctx: &Ctx, w: &Value, fields: &Fields) -> Json {
     if p.is_some_and(|p| !flag(p.get("show"), true)) {
         return Json::Null;
     }
-    let style = || json!({"style": text(p.and_then(|p| p.get("style"))), "upper": text(p.and_then(|p| p.get("caseModifier"))) == "Upper"});
+    // a plain text (`WidgetText`) has no component: its string and case are its own
+    let part = |k: &str| p.map_or_else(|| w.get(k), |p| p.get(k));
+    let heading = || text(part("style"));
+    let upper = || fields.get("CaseModifier").and_then(Value::as_str).unwrap_or_else(|| text(part("caseModifier"))) == "Upper";
+    let style = || json!({"style": heading(), "upper": upper()});
     let bound = fields.get("ParamInput0").or_else(|| fields.get("Text")).and_then(Value::as_str);
     if let Some(ready) = bound.and_then(|b| b.strip_prefix(LIT_MARK)) {
         let [en, es] = ctx.words(&Var::Lit(ready.to_string()));
@@ -613,13 +638,13 @@ fn label_json(ctx: &Ctx, w: &Value, fields: &Fields) -> Json {
         o["es"] = json!(es);
         return o;
     }
-    let key = bound.unwrap_or_else(|| text(p.and_then(|p| p.get("label"))));
+    let key = bound.unwrap_or_else(|| text(p.map_or_else(|| w.get("locString"), |p| p.get("label"))));
     // a bound empty text shows nothing; a placeholder nobody filled shows nothing either
     if key.is_empty() || key == PLACEHOLDER_KEY || key == EMPTY_KEY {
         return Json::Null;
     }
     let Some([en, es]) = (ctx.loc)(key) else { return Json::Null };
-    json!({"key": key, "en": en, "es": es, "style": text(p.and_then(|p| p.get("style"))), "upper": text(p.and_then(|p| p.get("caseModifier"))) == "Upper"})
+    json!({"key": key, "en": en, "es": es, "style": heading(), "upper": upper()})
 }
 
 /// The widgets another widget copies (a list's or a clone's template): not drawn where they are.  A scroll bar's target is the
@@ -700,20 +725,23 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], sc: Sco
     let kind = struct_of(w).strip_prefix(CANVAS_STRUCT_PREFIX).unwrap_or("");
     let mut sel = Sel { kind: selector_kind(kind), tags: list(w, "styleTags").iter().filter_map(tag_id).collect() };
     let mut fields = Fields::default();
-    let mut bound: Vec<(&str, Var)> = vec![];
+    // the values the bindings write, and whether the data behind each was given
+    let mut bound: Vec<(&str, Var, bool)> = vec![];
     for op in tree.ops.get(&n).into_iter().flatten() {
         let field = text(op.get("field"));
-        let Some(value) = op.get("input").map(|i| ctx.follow(i)).and_then(|node| ctx.eval(&node, sc, 0)) else { continue };
+        let Some(node) = op.get("input").map(|i| ctx.follow(i)) else { continue };
+        let Some(value) = ctx.eval(&node, sc, 0) else { continue };
         if TAG_FIELDS.contains(&field) {
             sel.tags.extend(Some(value.text()).filter(|t| !t.is_empty()));
         } else {
-            bound.push((field, value));
+            bound.push((field, value, ctx.given(&node, sc, 0)));
         }
     }
-    for entry in &tree.entries {
-        if !ctx.matches(entry, &sel, around) {
-            continue;
-        }
+    // a widget's own entries (with no condition: always) apply after the canvas's
+    let inline: Vec<Value> = list(w, "inlineStyles").iter().map(|e| ctx.follow(e)).collect();
+    let applies = |entry: &&Value| ctx.matches(entry, &sel, around);
+    let own = inline.iter().filter(|e| list(e, "conditionsList").is_empty() || applies(e));
+    for entry in tree.entries.iter().filter(applies).chain(own) {
         for m in list(entry, "modifiers") {
             let m = ctx.follow(m);
             if struct_of(&m).ends_with(ANIMATION_MODIFIER) {
@@ -726,7 +754,7 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], sc: Sco
             match m.get("field") {
                 Some(Value::Str(name)) => {
                     // a colour is given as such, not as a value
-                    if let Some(v) = m.get("value").or_else(|| m.get("color").filter(|_| ctx.deep_styles)) {
+                    if let Some(v) = m.get("value").or_else(|| m.get("color")) {
                         fields.values.insert(name.clone(), v.clone());
                     }
                 }
@@ -744,7 +772,7 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], sc: Sco
         }
     }
     // bindings write over what the styles give
-    for (field, value) in &bound {
+    for (field, value, _) in &bound {
         let v = match value {
             Var::Bool(b) => Value::Bool(*b),
             Var::Num(x) => Value::Float(*x),
@@ -779,6 +807,8 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], sc: Sco
     // A surface of the render-to-texture material shows what is drawn into it (the widgets it holds), not its own colour.
     let holder = text(w.get("primitiveSettings").and_then(|p| p.get("primitiveMaterialPath"))).to_ascii_lowercase().ends_with(RTT_MATERIAL);
     let shows_bg = shows_bg && !(holder && kind == "WidgetCard");
+    // A colour under a material a style gives multiplies that material, which is not drawn: alone it would be a flat block.
+    let shows_bg = shows_bg && fields.get("PrimitiveMaterialPath").and_then(Value::as_str).is_none_or(str::is_empty);
     let bg = shows_bg.then(|| colour_field(ctx, &fields, "BackgroundColor", background.and_then(|b| b.get("color")))).flatten();
     let mut o = Map::new();
     o.insert("kind".into(), json!(kind));
@@ -817,6 +847,8 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], sc: Sco
         o.insert("border".into(), border);
     }
     let fill = || colour_field(ctx, &fields, "FillColor", w.get("colorStyleOverride"));
+    // a plain text keeps its colour, size and string as its own properties, a text field in its component's
+    let text_colour = || fill().or_else(|| colour_field(ctx, &fields, "Color", w.get("color"))).or_else(|| ctx.palette.get("Base").copied());
     match kind {
         "WidgetCircle" | "WidgetRadialProgressMeter" => {
             let meter = kind == "WidgetRadialProgressMeter";
@@ -838,12 +870,12 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], sc: Sco
             let label = label_json(ctx, w, &fields);
             if !label.is_null() {
                 o.insert("label".into(), label);
-                o.insert("color".into(), json!(fill().or_else(|| ctx.palette.get("Base").copied())));
+                o.insert("color".into(), json!(text_colour()));
                 o.insert("textAlign".into(), json!(text(w.get("textAlignment"))));
                 let font = w.get("fontStyle").and_then(|f| ctx.record(f)).map_or_else(String::new, |r| ctx.short_name(r));
                 o.insert("font".into(), json!(font));
                 let heading = text(w.get("labelProperties").and_then(|p| p.get("style")));
-                let px = fields.num("FontSize").filter(|_| !on("AutoFontSize", false));
+                let px = fields.num("FontSize").or_else(|| w.get("fontSize").and_then(Value::as_f64)).filter(|&px| px > 0.0 && !on("AutoFontSize", flag(w.get("autoFontSize"), false)));
                 o.insert("size".into(), json!(px.unwrap_or_else(|| HEADING_PX.iter().find(|(h, _)| *h == heading).map_or(DEFAULT_TEXT_PX, |(_, px)| *px))));
             }
         }
@@ -868,7 +900,7 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], sc: Sco
                     o.insert("contain".into(), json!(text(svg_fill.and_then(|s| s.get("scalingBehavior"))) == "Contain"));
                     let flip = |field: &str, own: &str| on(field, svg_fill.is_some_and(|s| flag(s.get(own), false)));
                     o.insert("flip".into(), json!([flip("SvgFlipHorizontal", "flipHorizontal"), flip("SvgFlipVertical", "flipVertical")]));
-                } else if let Some(c) = fill().filter(|_| ctx.deep_styles) {
+                } else if let Some(c) = fill() {
                     // a picture is multiplied by the colour a style gives it
                     o.insert("tint".into(), json!(c));
                 }
@@ -906,15 +938,15 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], sc: Sco
         let reference = fields.get(RECORD_REF_FIELD).or_else(|| w.get("canvas"));
         if let Some(child) = reference.and_then(|r| ctx.record(r)) {
             // the parameters the canvas widget hands down, by slot
-            let mut handed: Vec<Vec<Var>> = vec![];
-            let mut hand = |field: &str, value: Var| {
+            let mut handed: Vec<Slot> = vec![];
+            let mut hand = |field: &str, value: Var, given: bool| {
                 if let Some(slot) = field.strip_prefix(PARAM_PREFIX).and_then(|s| s.parse::<usize>().ok()).filter(|&s| s < PARAM_SLOTS) {
                     if handed.len() <= slot {
                         handed.resize(slot + 1, vec![]);
                     }
                     // a slot holds one value of each type: the later of the same type wins
-                    handed[slot].retain(|v| std::mem::discriminant(v) != std::mem::discriminant(&value));
-                    handed[slot].push(value);
+                    handed[slot].retain(|(v, _)| std::mem::discriminant(v) != std::mem::discriminant(&value));
+                    handed[slot].push((value, given));
                 }
             };
             // the values the widget itself gives, and over them what its bindings write
@@ -926,10 +958,10 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], sc: Sco
                     Some(v) => Var::Num(v.as_f64().unwrap_or(0.0)),
                     None => continue,
                 };
-                hand(text(given.get("parameter")), value);
+                hand(text(given.get("parameter")), value, true);
             }
-            for (field, value) in &bound {
-                hand(field, value.clone());
+            for (field, value, given) in &bound {
+                hand(field, value.clone(), *given);
             }
             // the nested canvas fills the widget's box
             let ns = namespace(sc.ns, text(w.get("urlPostfix")));
@@ -994,10 +1026,10 @@ mod tests {
 
     #[test]
     fn a_parameter_slot_is_read_by_type() {
-        let slot = [Var::Num(5.0), Var::Bool(true)];
-        assert_eq!(parameter(&slot, "NumberComponentParameter"), Some(Var::Num(5.0)));
-        assert_eq!(parameter(&slot, "BooleanComponentParameter"), Some(Var::Bool(true)));
-        assert_eq!(parameter(&slot, "StringComponentParameter"), Some(Var::Bool(true)));
+        let slot = [(Var::Num(5.0), false), (Var::Bool(true), true)];
+        assert_eq!(parameter(&slot, "NumberComponentParameter"), Some((Var::Num(5.0), false)));
+        assert_eq!(parameter(&slot, "BooleanComponentParameter"), Some((Var::Bool(true), true)));
+        assert_eq!(parameter(&slot, "StringComponentParameter"), Some((Var::Bool(true), true)));
         assert_eq!(parameter(&[], "BooleanComponentParameter"), None);
     }
 
@@ -1007,6 +1039,12 @@ mod tests {
         assert_eq!(number_text(36.0, 1, 0, false), "36");
         assert_eq!(number_text(36.0, 1, 0, true), "36.0");
         assert_eq!(number_text(-7.0, 0, 3, false), "-007");
+    }
+
+    #[test]
+    fn a_sizing_constant_is_no_measurement() {
+        assert!(sizes_layout("_pipheight") && sizes_layout("a/_pipspacing"));
+        assert!(!sizes_layout("health/ratio") && !sizes_layout("a_b"));
     }
 
     #[test]
