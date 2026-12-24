@@ -16,8 +16,10 @@
 //! * `Data/Libs/EcoSystems/PU/**/*.eco` are plain JSON `{GUID, name, SoundEffect, Textures{ecoSystemClimateTexture, ...}}` (131 files, all
 //!   under `system/planet_techv4/`).
 //!
-//! Not known: how the engine mixes the surface and bedrock LUTs (soil amount, slope), and what `groundTexIDLUT` / `brushIDLUT` feed
-//! (they are 128 x 128 maps over the same coordinates; `groundTexIDLUT` holds values 66..111, not indices into the 32 ground layers).
+//! Which table is used where is read from the shaders: planet-driven rocks take each layer's from its material (`Organic@MaterialBufferGenCS`,
+//! see [`PlanetTables`]), and the ground takes the bedrock's where it is steeper than `fBedrockSlopeCutoff`, the soil's elsewhere
+//! (`PlanetTerrain@PlanetTerrainZPassPS`). Both sample them at the climate values moved by the ecosystem's climate texture; how far it
+//! moves them is a parameter not read. Not known: what `brushIDLUT` feeds beyond the scatter.
 
 use std::collections::HashMap;
 
@@ -82,34 +84,72 @@ pub fn lut_colour_rgba(splat: &[u8], lut: &[[u8; 4]]) -> Vec<u8> {
     out
 }
 
-/// The table the far planet is coloured from, and the level of it the engine samples.
-const DISTANT_LUT: &str = "nearColorGlossLUT";
-const DISTANT_MIP: &str = "mip1";
+/// The soil's colour table (also the far planet's) and the rock's, and the level of them the engine samples.
+const SOIL_LUT: &str = "nearColorGlossLUT";
+const BEDROCK_LUT: &str = "bedrockColorGlossLUT";
+const TABLE_MIP: &str = "mip1";
 /// `General.bV5Planet` of a body drawn by the newer terrain shaders (an enum name, not a bool).
 const V5_PLANET: &str = "eV5";
 /// Elevation this far below the ocean's level (metres) counts as water: the ground detail that the global map lacks is smaller than this.
 const WATER_DEPTH_M: f64 = 1.0;
 const R16_MAX: f64 = 65535.0;
 
-/// Climate texels (RGBA) looked up in a colour table as the far-planet shader does: `u` = climate R, `v` = climate G, bilinear, clamped.
-pub fn climate_colour_rgba(clim: &[u8], side: usize, lut: &[[u8; 4]]) -> Vec<u8> {
-    let at = |v: u8| {
-        let x = (f64::from(v) / 256.0 * side as f64 - 0.5).clamp(0.0, (side - 1) as f64);
+/// A colour table's entry at the climate values `u` (R) and `v` (G), each 0 to 255, bilinear and clamped, as its stored (sRGB) bytes.
+fn table_colour(lut: &[[u8; 4]], side: usize, u: f64, v: f64) -> [f64; 3] {
+    let at = |v: f64| {
+        let x = (v / 256.0 * side as f64 - 0.5).clamp(0.0, (side - 1) as f64);
         (x.floor() as usize, (x.floor() as usize + 1).min(side - 1), x.fract())
     };
+    let ((x0, x1, fx), (y0, y1, fy)) = (at(u), at(v));
+    let corners = [lut[y0 * side + x0], lut[y0 * side + x1], lut[y1 * side + x0], lut[y1 * side + x1]];
+    [0, 1, 2].map(|c| {
+        let [a, b, d, e] = corners.map(|texel| f64::from(texel[c]));
+        let top = a * (1.0 - fx) + b * fx;
+        let bottom = d * (1.0 - fx) + e * fx;
+        top * (1.0 - fy) + bottom * fy
+    })
+}
+
+/// Climate texels (RGBA) looked up in a colour table as the far-planet shader does: `u` = climate R, `v` = climate G.
+pub fn climate_colour_rgba(clim: &[u8], side: usize, lut: &[[u8; 4]]) -> Vec<u8> {
     let mut out = Vec::with_capacity(clim.len());
     for t in clim.as_chunks::<4>().0 {
-        let ((x0, x1, fx), (y0, y1, fy)) = (at(t[0]), at(t[1]));
-        let corners = [lut[y0 * side + x0], lut[y0 * side + x1], lut[y1 * side + x0], lut[y1 * side + x1]];
-        out.extend((0..3).map(|c| {
-            let [a, b, d, e] = corners.map(|texel| f64::from(texel[c]));
-            let top = a * (1.0 - fx) + b * fx;
-            let bottom = d * (1.0 - fx) + e * fx;
-            (top * (1.0 - fy) + bottom * fy).round() as u8
-        }));
+        out.extend(table_colour(lut, side, f64::from(t[0]), f64::from(t[1])).map(|c| c.round() as u8));
         out.push(255);
     }
     out
+}
+
+/// The two colours (linear light) the planet hands what lies on it: its soil's and its rock's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlanetColours {
+    pub soil: [f64; 3],
+    pub bedrock: [f64; 3],
+}
+
+/// The soil and rock colour tables of a body, at the level the game reads them.
+///
+/// CONFIRMED (`Organic@MaterialBufferGenCS`, planet-driven rocks): `nearColorGlossLUT` (soil) and `bedrockColorGlossLUT` (rock) are
+/// sampled at mip 1, at the climate map's `(R, G)` moved by the ecosystem's climate texture.
+pub struct PlanetTables {
+    side: usize,
+    soil: Vec<[u8; 4]>,
+    bedrock: Vec<[u8; 4]>,
+}
+
+impl PlanetTables {
+    /// None for a body without the two tables.
+    pub fn load(def: &Value) -> Option<PlanetTables> {
+        let (side, soil) = colour_mip(def, SOIL_LUT, TABLE_MIP)?;
+        let (rock_side, bedrock) = colour_mip(def, BEDROCK_LUT, TABLE_MIP)?;
+        (rock_side == side).then_some(PlanetTables { side, soil, bedrock })
+    }
+
+    /// The colours at the climate values `(R, G)`, each 0 to 255.
+    pub fn at(&self, [u, v]: [f64; 2]) -> PlanetColours {
+        let linear = |lut: &[[u8; 4]]| table_colour(lut, self.side, u, v).map(|c| linear_of(c.round() as u8));
+        PlanetColours { soil: linear(&self.soil), bedrock: linear(&self.bedrock) }
+    }
 }
 
 /// A linear colour channel (0..1) as an sRGB byte.
@@ -152,7 +192,7 @@ pub fn distant_colour(p4k: &P4k, def: &Value, b: &BodyFiles, cap: usize) -> Opti
     if sphere["bGasGiant"].as_bool().unwrap_or(false) || def["data"]["General"]["bV5Planet"] == V5_PLANET {
         return None;
     }
-    let (side, lut) = colour_mip(def, DISTANT_LUT, DISTANT_MIP)?;
+    let (side, lut) = colour_mip(def, SOIL_LUT, TABLE_MIP)?;
     let maps = resolve_maps(p4k, def, b);
     let tex = DdsTexture::new(p4k, p4k.get(maps["clim"].as_str()?)?, false).ok()?;
     let (w, h, climate) = decode_rgba(&tex, cap)?;
@@ -377,6 +417,15 @@ pub fn ecosystem_legend(def: &Value, classes: &[u8], ecos: &HashMap<String, Eco>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_planets_colours_come_from_the_soils_and_the_rocks_tables() {
+        let level = |c: u8| serde_json::json!({"mip1": [[[c, c, c, 255], [c, c, c, 255]], [[c, c, c, 255], [c, c, c, 255]]]});
+        let def = json!({"data": {"nearColorGlossLUT": level(255), "bedrockColorGlossLUT": level(0)}});
+        let colours = PlanetTables::load(&def).unwrap().at([10.0, 200.0]);
+        assert_eq!(colours, PlanetColours { soil: [1.0; 3], bedrock: [0.0; 3] });
+        assert!(PlanetTables::load(&json!({"data": {"nearColorGlossLUT": level(255)}})).is_none());
+    }
+
     #[test]
     fn ground_ids_read_flat_or_in_rows() {
         let n = LUT_SIDE * LUT_SIDE;

@@ -47,6 +47,7 @@ use crate::bbmfd;
 use crate::mfd;
 use crate::overlay::Overlay;
 use crate::panelstyle::PanelStyle;
+use crate::planetsurface::PlanetColours;
 use crate::socpak_scene::{collect_instances, collect_instances_cat, missing_geometry_note, no_geometry_note, prefetch_containers, prefetched_classes, summarise, Instance, Stats, Tag};
 
 mod inter;
@@ -297,8 +298,8 @@ pub struct ZoneSpec {
     /// archive path of the exterior model (drawn at the origin)
     pub hull: Option<String>,
     pub extras: Vec<Extra>,
-    /// the colour (linear light) of the ground a planet's scatter stands on, see `MatRegistry::ground`
-    pub ground: Option<[f64; 3]>,
+    /// the planet's colours where a planet's scatter stands, see `MatRegistry::ground`
+    pub ground: Option<PlanetColours>,
     /// Groups of hull parts (the CRC-32 of each part's node name, see `split`) that are compiled as geometries of their own,
     /// so that a viewer can take one off the hull or move it; the loadout items on a group go with it.
     pub splits: Vec<Vec<u32>>,

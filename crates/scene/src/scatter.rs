@@ -111,6 +111,8 @@ pub struct Scatter {
     masks: Vec<Option<(usize, Vec<u8>)>>,
     /// The ground tint of each table cell, mixed over its brush's blend: linear RGB times its weight, and the weight.
     tint: Vec<[f64; 4]>,
+    /// The body's soil and rock colour tables, when it has them.
+    colours: Option<ps::PlanetTables>,
     bedrock_cutoff: f64,
     seed: u64,
 }
@@ -187,6 +189,7 @@ pub fn load(p4k: &P4k, files: &BodyFiles, def: &Value, ecos: &HashMap<String, ps
         brush_lut,
         brushes,
         tint,
+        colours: ps::PlanetTables::load(def),
         presets,
         shifts,
         masks,
@@ -398,19 +401,50 @@ impl Scatter {
         value
     }
 
-    /// The ground tint at a unit direction, between the four climate texels about it: linear RGB times its weight, and the weight.
-    pub fn ground_tint(&self, field: &HeightField, d: [f64; 3]) -> [f64; 4] {
-        let (w, h, px) = &self.climate;
+    /// The soil and rock colours the game hands what lies on the ground at a unit direction: its tables at the climate there,
+    /// between the four texels about it, moved by the ecosystem. None for a body without the tables.
+    pub fn planet_colours(&self, field: &HeightField, d: [f64; 3]) -> Option<ps::PlanetColours> {
+        self.colours_shifted(d, self.shift(field, d))
+    }
+
+    /// `ground_tint` and `planet_colours` at once: the ecosystem's climate texture, which both need, is read one time.
+    pub fn ground_at(&self, field: &HeightField, d: [f64; 3]) -> ([f64; 4], Option<ps::PlanetColours>) {
+        let shift = self.shift(field, d);
+        (self.tint_shifted(d, shift), self.colours_shifted(d, shift))
+    }
+
+    fn colours_shifted(&self, d: [f64; 3], [r, g]: [f64; 2]) -> Option<ps::PlanetColours> {
+        let tables = self.colours.as_ref()?;
+        let climate = self.climate_texels(d).into_iter().fold([0.0; 2], |acc, (t, weight)| {
+            [acc[0] + f64::from(self.climate.2[t]) * weight, acc[1] + f64::from(self.climate.2[t + 1]) * weight]
+        });
+        Some(tables.at([climate[0] + r * SHIFT_SPAN, climate[1] + g * SHIFT_SPAN].map(|v| v.clamp(0.0, BYTE))))
+    }
+
+    /// Where in the climate map's bytes the four texels about a unit direction begin, with their bilinear weights.
+    fn climate_texels(&self, d: [f64; 3]) -> [(usize, f64); 4] {
+        let (w, h, _) = &self.climate;
         let (u, v) = planet_uv(d);
         let (x, y) = (u * *w as f64 - 0.5, (v * *h as f64 - 0.5).clamp(0.0, (*h - 1) as f64));
         let (x0, y0) = (x.floor(), y.floor());
         let (fx, fy) = (x - x0, y - y0);
-        let [r, g] = self.shift(field, d);
-        let mut out = [0.0; 4];
-        for (k, weight) in [(1.0 - fx) * (1.0 - fy), fx * (1.0 - fy), (1.0 - fx) * fy, fx * fy].into_iter().enumerate() {
+        let weights = [(1.0 - fx) * (1.0 - fy), fx * (1.0 - fy), (1.0 - fx) * fy, fx * fy];
+        std::array::from_fn(|k| {
             let xi = (x0 as i64 + (k & 1) as i64).rem_euclid(*w as i64) as usize;
             let yi = (y0 as i64 + (k >> 1) as i64).clamp(0, *h as i64 - 1) as usize;
-            let t = (yi * *w + xi) * 2;
+            ((yi * *w + xi) * 2, weights[k])
+        })
+    }
+
+    /// The ground tint at a unit direction, between the four climate texels about it: linear RGB times its weight, and the weight.
+    pub fn ground_tint(&self, field: &HeightField, d: [f64; 3]) -> [f64; 4] {
+        self.tint_shifted(d, self.shift(field, d))
+    }
+
+    fn tint_shifted(&self, d: [f64; 3], [r, g]: [f64; 2]) -> [f64; 4] {
+        let px = &self.climate.2;
+        let mut out = [0.0; 4];
+        for (t, weight) in self.climate_texels(d) {
             let tint = self.tint[(usize::from(shifted(px[t + 1], g)) >> 1) * ps::LUT_SIDE + (usize::from(shifted(px[t], r)) >> 1)];
             out.iter_mut().zip(tint).for_each(|(o, t)| *o += t * weight);
         }
