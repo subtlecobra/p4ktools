@@ -761,7 +761,7 @@ pub fn canvas_json(d: &Dcb, key: &str, loc: TextOf) -> Option<Json> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -880,7 +880,7 @@ mod tests {
     }
 
     /// A DataCore with no structs and no records: enough for values that are given inline.
-    fn empty_dcb() -> Dcb {
+    pub(crate) fn empty_dcb() -> Dcb {
         let mut bytes = vec![0; 4096];
         bytes[4] = 8;
         Dcb::open(bytes).expect("an empty DataCore opens")

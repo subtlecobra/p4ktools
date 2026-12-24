@@ -7,8 +7,14 @@
 //! colour while its value is inside the threshold range of a condition of the component, the injury levels from the wear
 //! thresholds, and the range of the body temperature scale (the temperatures at which cold and heat start to hurt).
 //!
-//! A display is named by a key `hud.<health>.<temp>.<hunger>.<thirst>.<drug>.<wear>.<change>` (see [`Readout`]), so that it can be
-//! asked for and kept like any other screen.  A value that is `x` was not given: its widget is not drawn.
+//! A display is named by a key `hud.<health>.<temp>.<hunger>.<thirst>.<drug>.<wear>.<change>.<throwables>.<consumables>` (see
+//! [`Readout`]), so that it can be asked for and kept like any other screen.  A value that is `x` was not given: its widget is not
+//! drawn.
+//!
+//! The grenades and consumables panel is the game's own (`HC_HUD_WeaponsAndHeldItems_A`), which its bindings show only with the
+//! visor on and a weapon in the hand.  INFERRED: its variables are filled by
+//! game code, so which kind it shows as the one in hand is not known (one of them is shown) and no key binding is
+//! written; the list variables are the ones the canvases name (`/throwables`, `/consumables`).
 
 use crate::bbcanvas::{TextOf, PALETTE_ORDER};
 use crate::bbflat::{flatten, palette, Ctx, Var};
@@ -51,8 +57,44 @@ const MAIN_NORMAL: f64 = 2.0;
 const NOT_BLEEDING: f64 = 2.0;
 /// A value that was not given.
 const UNKNOWN: &str = "x";
+/// The two lists of the items panel, by their variables: the namespace each panel reads its own count and class under, and the
+/// place in the list of the kind it shows (the grenade panel's namespace is the list's second place).
+const WEAPON_IN_HAND: &str = "helditem/isweapon";
+const THROWABLES: (&str, &str, usize) = ("throwables", "throwables/[0001]/", 1);
+const CONSUMABLES: (&str, &str, usize) = ("consumables", "", 0);
+/// In the key: between the kinds of a list, between a class and its count, a list with nothing.
+const KIND_SEPARATOR: char = '+';
+const COUNT_SEPARATOR: char = '~';
+const NOTHING: &str = "0";
 /// Body temperatures in the key are tenths of a degree.
 const TENTHS: f64 = 10.0;
+
+/// The grenades and consumables on a person, by class name with their number (in the order of the names).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Items {
+    pub throwables: Vec<(String, u16)>,
+    pub consumables: Vec<(String, u16)>,
+}
+
+/// A list of the key: `0` for nothing carried, else `class~count` joined by `+`.
+fn list_key(list: &[(String, u16)]) -> String {
+    if list.is_empty() {
+        return NOTHING.to_string();
+    }
+    list.iter().map(|(class, n)| format!("{class}{COUNT_SEPARATOR}{n}")).collect::<Vec<_>>().join(&KIND_SEPARATOR.to_string())
+}
+
+fn list_of(s: &str) -> Option<Vec<(String, u16)>> {
+    if s == NOTHING {
+        return Some(vec![]);
+    }
+    s.split(KIND_SEPARATOR)
+        .map(|kind| {
+            let (class, n) = kind.split_once(COUNT_SEPARATOR)?;
+            (!class.is_empty() && class.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')).then(|| Some((class.to_string(), n.parse().ok()?)))?
+        })
+        .collect()
+}
 
 /// What a person's head-up display shows.  `None` is a value nobody recorded.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -67,6 +109,8 @@ pub struct Readout {
     pub wear: Option<[u16; 6]>,
     /// Whether health, temperature, hunger and thirst were going up (1), down (-1) or neither.
     pub change: [i8; 4],
+    /// The items panel, which the game shows while a weapon is in the hand: `None` when it is not shown or not known.
+    pub items: Option<Items>,
 }
 
 impl Readout {
@@ -75,12 +119,17 @@ impl Readout {
         let temperature = self.temperature.map_or(UNKNOWN.to_string(), |t| format!("{}", (t * TENTHS).round() as i64));
         let wear = self.wear.map_or(UNKNOWN.to_string(), |w| w.map(|v| v.to_string()).join("-"));
         let change: String = self.change.iter().map(|&c| match c.signum() { 1 => 'u', -1 => 'd', _ => 'n' }).collect();
-        format!("{KEY_PREFIX}{}.{temperature}.{}.{}.{}.{wear}.{change}", n(self.health), n(self.hunger), n(self.thirst), n(self.drug))
+        let [throwables, consumables] = self.items.as_ref().map_or([UNKNOWN; 2].map(String::from), |c| [list_key(&c.throwables), list_key(&c.consumables)]);
+        format!("{KEY_PREFIX}{}.{temperature}.{}.{}.{}.{wear}.{change}.{throwables}.{consumables}", n(self.health), n(self.hunger), n(self.thirst), n(self.drug))
     }
 
     pub fn parse(key: &str) -> Option<Readout> {
         let parts: Vec<&str> = key.strip_prefix(KEY_PREFIX)?.split('.').collect();
-        let [health, temperature, hunger, thirst, drug, wear, change] = parts[..] else { return None };
+        let [health, temperature, hunger, thirst, drug, wear, change, throwables, consumables] = parts[..] else { return None };
+        let items = match (throwables, consumables) {
+            (UNKNOWN, UNKNOWN) => None,
+            _ => Some(Items { throwables: list_of(throwables)?, consumables: list_of(consumables)? }),
+        };
         fn value<T: std::str::FromStr>(s: &str) -> Option<Option<T>> {
             if s == UNKNOWN {
                 Some(None)
@@ -103,6 +152,7 @@ impl Readout {
             drug: value(drug)?,
             wear,
             change: directions.try_into().ok()?,
+            items,
         })
     }
 }
@@ -152,6 +202,12 @@ fn threshold(all: &[Condition], stat: &str, status: &str) -> Option<(f64, f64)> 
 /// The variables the canvases read for a readout.
 fn variables(r: &Readout, all: &[Condition]) -> HashMap<String, Var> {
     let mut vars = HashMap::new();
+    if let Some(held) = &r.items {
+        // the canvas shows the panel only while a weapon is in the hand
+        vars.insert(WEAPON_IN_HAND.to_string(), Var::Num(1.0));
+        items(&mut vars, THROWABLES, &held.throwables);
+        items(&mut vars, CONSUMABLES, &held.consumables);
+    }
     let mut set = |name: String, v: f64| vars.insert(name, Var::Num(v));
     for name in ["lensdisplay/isvisible", "lensdisplay/isvisoractive", "visor.isactive"] {
         set(name.to_string(), 1.0);
@@ -201,6 +257,25 @@ fn variables(r: &Readout, all: &[Condition]) -> HashMap<String, Var> {
         }
     }
     vars
+}
+
+/// The variables of one list of the items panel: the number of kinds, each kind of the list, and the one shown in full, which
+/// the panel reads under its own namespace.
+fn items(vars: &mut HashMap<String, Var>, (list, shown, place): (&str, &str, usize), kinds: &[(String, u16)]) {
+    vars.insert(list.to_string(), Var::Num(kinds.len() as f64));
+    let mut put = |ns: String, (class, n): &(String, u16), equipped: bool| {
+        vars.insert(format!("{ns}count"), Var::Num(f64::from(*n)));
+        vars.insert(format!("{ns}entityclassname"), Var::Str(class.clone()));
+        vars.insert(format!("{ns}isequipped"), Var::Bool(equipped));
+    };
+    let Some(last) = kinds.len().checked_sub(1) else { return };
+    let pick = place.min(last);
+    for (i, kind) in kinds.iter().enumerate() {
+        put(format!("{list}/[{i:04}]/"), kind, i == pick);
+    }
+    if let Some(kind) = kinds.get(pick) {
+        put(shown.to_string(), kind, true);
+    }
 }
 
 /// A font by the name a font record has (`BlenderPro-Medium`) among the fonts of the archive (`Blender Pro Medium`).
@@ -259,13 +334,29 @@ mod tests {
 
     #[test]
     fn a_key_round_trips_and_keeps_what_was_not_given() {
-        let r = Readout { health: Some(73), temperature: Some(36.5), hunger: None, thirst: Some(5), drug: Some(0), wear: Some([0, 14, 250, 0, 0, 0]), change: [-1, 0, 0, 1] };
-        assert_eq!(r.key(), "hud.73.365.x.5.0.0-14-250-0-0-0.dnnu");
+        let r = Readout { health: Some(73), temperature: Some(36.5), hunger: None, thirst: Some(5), drug: Some(0), wear: Some([0, 14, 250, 0, 0, 0]), change: [-1, 0, 0, 1], items: None };
+        assert_eq!(r.key(), "hud.73.365.x.5.0.0-14-250-0-0-0.dnnu.x.x");
         assert_eq!(Readout::parse(&r.key()), Some(r));
         assert_eq!(Readout::parse(&Readout::default().key()), Some(Readout::default()));
-        for bad in ["hud.", "mfd.DRAK.Shields.100", "hud.1.2.3.4.5.6.nnnn", "hud.a.x.x.x.x.x.nnnn", "hud.x.x.x.x.x.x.nnn", "hud.x.x.x.x.x.x.nnnq"] {
+        let held = Items { throwables: vec![("test_frag".into(), 4)], consumables: vec![] };
+        let items = Readout { items: Some(held), ..Readout::default() };
+        assert_eq!(items.key(), "hud.x.x.x.x.x.x.nnnn.test_frag~4.0");
+        assert_eq!(Readout::parse(&items.key()), Some(items));
+        for bad in ["hud.", "mfd.DRAK.Shields.100", "hud.1.2.3.4.5.6.nnnn", "hud.a.x.x.x.x.x.nnnn.x.x", "hud.x.x.x.x.x.x.nnn.x.x", "hud.x.x.x.x.x.x.nnnn.x.0", "hud.x.x.x.x.x.x.nnnn.a.0", "hud.x.x.x.x.x.x.nnnn.a/~1.0"] {
             assert_eq!(Readout::parse(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_list_of_items_counts_its_kinds_and_shows_the_one_the_panel_reads() {
+        let mut v = HashMap::new();
+        items(&mut v, THROWABLES, &[("test_flash".into(), 1), ("test_frag".into(), 3)]);
+        assert_eq!(v.get("throwables"), Some(&Var::Num(2.0)));
+        assert_eq!(v.get("throwables/[0001]/count"), Some(&Var::Num(3.0)));
+        assert_eq!(v.get("throwables/[0000]/isequipped"), Some(&Var::Bool(false)));
+        let mut one = HashMap::new();
+        items(&mut one, CONSUMABLES, &[("test_pen".into(), 2)]);
+        assert_eq!((one.get("count"), one.get("entityclassname")), (Some(&Var::Num(2.0)), Some(&Var::Str("test_pen".into()))));
     }
 
     #[test]

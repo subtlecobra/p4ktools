@@ -101,7 +101,8 @@ pub struct Ctx<'a> {
     /// Binding variables by lower-case name.
     pub vars: HashMap<String, Var>,
     /// Whether the styles of a canvas reach the canvases nested in it, an animation whose timeline is a record of its own is run to
-    /// its end and the empty inputs of a binding are passed over.  The head-up display needs all of it.  A cockpit display does not ask for it: its pages fade in from nothing by such
+    /// its end, the empty inputs of a binding are passed over, a switch on a text is read and a binding may name a list's
+    /// variable.  The head-up display needs all of it.  A cockpit display does not ask for it: its pages fade in from nothing by such
     /// animations, which this reading would leave unseen.  It also turns a reversed animation to its start.
     pub deep_styles: bool,
 }
@@ -350,6 +351,12 @@ impl Ctx<'_> {
             "NumberClamp" => {
                 let x = self.input(node, "input", sc, depth).map_or(0.0, |v| v.num());
                 Var::Num(x.max(num(node.get("minValue"))).min(num(node.get("maxValue"))))
+            }
+            // cases of a text and what it gives
+            "StringFromStringSwitch" if self.deep_styles => {
+                let at = self.input(node, "input", sc, depth).map_or(String::new(), |v| v.text()).to_lowercase();
+                let hit = list(node, "values").iter().map(|p| self.follow(p)).find(|p| text(p.get("first")).to_lowercase() == at);
+                Var::Str(hit.as_ref().map_or_else(|| text(node.get("defaultValue")), |p| text(p.get("second"))).to_string())
             }
             "TagFromBoolean" => {
                 let on = self.input(node, "input", sc, depth)?.truthy();
@@ -919,7 +926,8 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], sc: Sco
     // a list draws the widget it copies once per element, each with the variables of its element
     if kind == LIST_KIND && depth < MAX_DEPTH {
         if let Some(&target) = pointer(w.get("target")).and_then(|p| tree.pos.get(&p)) {
-            let array = text(w.get("arrayVariable")).to_lowercase();
+            // a list is named by the canvas or by a binding
+            let array = fields.get("VariableInput0").and_then(Value::as_str).filter(|a| ctx.deep_styles && !a.is_empty()).unwrap_or_else(|| text(w.get("arrayVariable"))).to_lowercase();
             let array = array.strip_prefix('/').map_or_else(|| format!("{}{array}", sc.ns), str::to_string);
             let count = ctx.vars.get(&array).map_or(0.0, Var::num).clamp(0.0, MAX_LIST_ITEMS as f64) as usize;
             for i in 0..count {
@@ -997,6 +1005,24 @@ mod tests {
 
     fn obj(name: &str, fields: Vec<(&str, Value)>) -> Value {
         Value::Obj(p4k_formats::dcb::Obj { struct_name: name.into(), fields: fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect() })
+    }
+
+    #[test]
+    fn a_switch_on_a_text_gives_its_case_or_the_default_for_the_head_up_display_only() {
+        let d = crate::bbcanvas::tests::empty_dcb();
+        let pair = obj("BuildingBlocks_StringStringPair", vec![("first", Value::Str("Test_Pen".into())), ("second", Value::Str("pen.svg".into()))]);
+        let node = |name: &str| {
+            let input = obj("BuildingBlocks_BindingsStringVariable", vec![("binding", Value::Str(name.into()))]);
+            obj("BuildingBlocks_BindingsStringFromStringSwitch", vec![("input", input), ("values", Value::List(vec![pair.clone()])), ("defaultValue", Value::Str("none.svg".into()))])
+        };
+        let loc: TextOf = &|_| None;
+        let vars = HashMap::from([("kind".to_string(), Var::Str("test_pen".into()))]);
+        let mut ctx = Ctx { d: &d, loc, brand: String::new(), palette: HashMap::new(), vars, deep_styles: true };
+        let sc = Scope { params: &[], ns: "" };
+        assert_eq!(ctx.eval(&node("kind"), sc, 0), Some(Var::Str("pen.svg".into())));
+        assert_eq!(ctx.eval(&node("other"), sc, 0), Some(Var::Str("none.svg".into())));
+        ctx.deep_styles = false;
+        assert_eq!(ctx.eval(&node("kind"), sc, 0), None);
     }
 
     #[test]
