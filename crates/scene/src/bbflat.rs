@@ -101,8 +101,8 @@ pub struct Ctx<'a> {
     /// Binding variables by lower-case name.
     pub vars: HashMap<String, Var>,
     /// Whether the styles of a canvas reach the canvases nested in it, an animation whose timeline is a record of its own is run to
-    /// its end, the empty inputs of a binding are passed over, a switch on a text is read and a binding may name a list's
-    /// variable.  The head-up display needs all of it.  A cockpit display does not ask for it: its pages fade in from nothing by such
+    /// its end, the empty inputs of a binding are passed over, a switch on a text is read, a binding may name a list's
+    /// variable and a layout wraps.  The head-up display needs all of it.  A cockpit display does not ask for it: its pages fade in from nothing by such
     /// animations, which this reading would leave unseen.  It also turns a reversed animation to its start.
     pub deep_styles: bool,
 }
@@ -845,7 +845,8 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], sc: Sco
         "flex".into(),
         flex.as_ref().map_or(Json::Null, |f| {
             json!({"dir": text(f.get("direction")), "main": text(f.get("axisJustification")), "cross": text(f.get("crossAxisJustification")),
-                   "item": text(f.get("itemAlignment")), "col": num(f.get("columnSpacing")), "row": num(f.get("rowSpacing"))})
+                   "item": text(f.get("itemAlignment")), "col": num(f.get("columnSpacing")), "row": num(f.get("rowSpacing")),
+                   "wrap": if ctx.deep_styles { text(f.get("wrap")) } else { "" }})
         }),
     );
     o.insert("bg".into(), json!(bg));
