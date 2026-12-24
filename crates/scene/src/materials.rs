@@ -2103,12 +2103,21 @@ fn layer_diffuse(mode: i64, entry_tint: [f64; 3], layer: [f64; 3], owner: [f64; 
 /// The TintMode of a metal layer file: its tint colours what the layer reflects, its diffuse stays its own.
 const SPECULAR_TINT_MODE: i64 = 2;
 
+/// The least a tinted metal layer reflects: what a non-metal does.
+const MIN_TINTED_METAL_SPECULAR: f64 = 0.04;
+
 /// The specular colour of a layer of a layered material: the layer file's own, times the TintColor of the material's layer entry
 /// for a metal (TintMode 2).  INFERRED from the files: such a layer has a black Diffuse, and colour variants without a tint palette
 /// give it a coloured TintColor (gilded armour: a gold tint on brushed iron; anodised parts: red, blue), which can show nowhere else.
+///
+/// A tint that would leave the metal reflecting less than a non-metal is not applied.  EMPIRICAL: a black or nearly black TintColor
+/// sits on layers that materials name raw, bare, grey or aluminium metal (ship hulls among them), which are not black.
 fn layer_specular(mode: i64, entry_tint: [f64; 3], layer: [f64; 3]) -> [f64; 3] {
-    let tinted = mode == SPECULAR_TINT_MODE;
-    std::array::from_fn(|k| if tinted { entry_tint[k] } else { 1.0 } * layer[k])
+    if mode != SPECULAR_TINT_MODE {
+        return layer;
+    }
+    let tinted: [f64; 3] = std::array::from_fn(|k| entry_tint[k] * layer[k]);
+    if tinted.iter().all(|c| *c < MIN_TINTED_METAL_SPECULAR) { layer } else { tinted }
 }
 
 #[cfg(test)]
@@ -2129,6 +2138,9 @@ mod tests {
         assert_eq!(layer_specular(2, gold, iron), [0.4, 0.25, 0.125]);
         assert_eq!(layer_specular(1, gold, iron), iron); // paint: the tint is its diffuse colour
         assert_eq!(layer_specular(0, gold, iron), iron);
+        // black, or nearly so, would leave the metal reflecting nothing
+        assert_eq!(layer_specular(2, [0.0; 3], iron), iron);
+        assert_eq!(layer_specular(2, [0.008; 3], iron), iron);
     }
 
     #[test]
