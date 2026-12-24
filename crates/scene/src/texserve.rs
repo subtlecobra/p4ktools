@@ -15,8 +15,9 @@
 //! `size` is snapped to the nearest of `TEX_SIZES` (64 .. 4096) so the cache stays small.  `TextureHost` keeps an in-memory
 //! cache.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use p4k_formats::dds;
 use p4k_formats::png::png_rgba;
@@ -242,19 +243,70 @@ pub fn hue_lut(p4k: &P4k) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// `texture(path, chan, wear, accept, size)` with a small in-memory cache keyed by all those
-/// parts.  Thread-safe: concurrent requests build concurrently, a repeated request is served from the cache.
+/// What the served textures kept in memory may hold together (bytes), whatever the number of hosts.
+pub const CACHE_BYTES: usize = 192 << 20;
+
+/// The served textures kept, least recently used first out, with the bytes they hold.
+#[derive(Default)]
+struct Kept {
+    map: HashMap<(PathBuf, ServedKey), (Served, u64)>,
+    order: BTreeMap<u64, (PathBuf, ServedKey)>,
+    bytes: usize,
+    tick: u64,
+}
+
+impl Kept {
+    fn get(&mut self, key: &(PathBuf, ServedKey)) -> Option<Served> {
+        let (served, at) = self.map.get_mut(key)?;
+        self.tick += 1;
+        self.order.remove(at);
+        self.order.insert(self.tick, key.clone());
+        *at = self.tick;
+        Some(served.clone())
+    }
+
+    /// Keeps a texture, dropping the ones used longest ago until all fit in `budget`; one larger than that is not kept.
+    fn put(&mut self, key: (PathBuf, ServedKey), served: Served, budget: usize) {
+        let size = served.1.len();
+        if size > budget || self.map.contains_key(&key) {
+            return;
+        }
+        while self.bytes + size > budget {
+            let Some((_, oldest)) = self.order.pop_first() else { break };
+            if let Some((gone, _)) = self.map.remove(&oldest) {
+                self.bytes -= gone.1.len();
+            }
+        }
+        self.tick += 1;
+        self.bytes += size;
+        self.order.insert(self.tick, key.clone());
+        self.map.insert(key, (served, self.tick));
+    }
+}
+
+/// One cache for all hosts: a program with many zones open would otherwise keep a pile of textures for each, most of them
+/// the same ones.
+static KEPT: LazyLock<Mutex<Kept>> = LazyLock::new(Mutex::default);
+
+fn kept() -> std::sync::MutexGuard<'static, Kept> {
+    KEPT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Lets go of every kept texture: a later request builds it again, byte for byte.
+pub fn forget_textures() {
+    *kept() = Kept::default();
+}
+
+/// `texture(path, chan, wear, accept, size)` with an in-memory cache keyed by all those parts and the archive, shared by all
+/// hosts and bounded by `CACHE_BYTES`.  Thread-safe: concurrent requests build concurrently, a repeated request is served from the cache.
 pub struct TextureHost<'a> {
     p4k: &'a P4k,
-    cache: Mutex<HashMap<ServedKey, Served>>,
     lut: Mutex<Option<Option<Vec<u8>>>>,
 }
 
 impl<'a> TextureHost<'a> {
-    pub const CACHE_MAX: usize = 256;
-
     pub fn new(p4k: &'a P4k) -> Self {
-        TextureHost { p4k, cache: Mutex::new(HashMap::new()), lut: Mutex::new(None) }
+        TextureHost { p4k, lut: Mutex::new(None) }
     }
 
     pub fn texture(&self, e: &TexRef, accept: &[&str], size: usize) -> Option<Served> {
@@ -266,19 +318,13 @@ impl<'a> TextureHost<'a> {
         if entry.chan != "hw" {
             entry.wear.clear(); // only the hw channel has a wear map
         }
-        let key = (entry.clone(), acc.clone(), size);
-        if let Some(h) = self.cache.lock().unwrap().get(&key) {
-            return Some(h.clone());
+        let key = (self.p4k.path.clone(), (entry.clone(), acc.clone(), size));
+        if let Some(h) = kept().get(&key) {
+            return Some(h);
         }
         let acc_ref: Vec<&str> = acc.iter().map(String::as_str).collect();
         let got = build_texture(self.p4k, &entry, &acc_ref, size)?; // a miss is not cached
-        let mut c = self.cache.lock().unwrap();
-        if c.len() >= Self::CACHE_MAX {
-            if let Some(k) = c.keys().next().cloned() {
-                c.remove(&k);
-            }
-        }
-        c.insert(key, got.clone());
+        kept().put(key, got.clone(), CACHE_BYTES);
         Some(got)
     }
 
@@ -300,6 +346,22 @@ mod tests {
         assert_eq!(snap_size(5000), 4096);
         assert_eq!(snap_size(1), 64);
         assert_eq!(snap_size(200), 256);
+    }
+
+    #[test]
+    fn kept_textures_stay_within_the_budget() {
+        let key = |n: &str| (PathBuf::from("a"), (TexRef::new(n, "diff", ""), Vec::new(), 64));
+        let served = |n: usize| ("t", Arc::new(vec![0u8; n]));
+        let mut kept = Kept::default();
+        kept.put(key("a"), served(4), 10);
+        kept.put(key("b"), served(4), 10);
+        assert!(kept.get(&key("a")).is_some());
+        kept.put(key("c"), served(4), 10);
+        assert!(kept.get(&key("b")).is_none(), "the one used longest ago goes");
+        assert!(kept.get(&key("a")).is_some() && kept.get(&key("c")).is_some());
+        kept.put(key("d"), served(11), 10);
+        assert!(kept.get(&key("d")).is_none());
+        assert_eq!(kept.bytes, 8);
     }
 
     #[test]
