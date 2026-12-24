@@ -11,7 +11,7 @@
 //! nobody gives is false / 0 / empty; an animation that holds its end (`fillMode` Forward) has ended; which brand style stands for a maker with several.  Widgets the game fills from code (lists,
 //! runtime images, copies) are not drawn.
 
-use crate::bbcanvas::{colour_of, Rgba, TextOf, CANVAS_STRUCT_PREFIX, PALETTE_ORDER, PLACEHOLDER_KEY};
+use crate::bbcanvas::{colour_of, with_limits, Rgba, TextOf, CANVAS_STRUCT_PREFIX, PALETTE_ORDER, PLACEHOLDER_KEY};
 use p4k_formats::dcb::{guid_str, Dcb, Value};
 use serde_json::{json, Map, Value as Json};
 use std::collections::{HashMap, HashSet};
@@ -324,6 +324,12 @@ impl Ctx<'_> {
                     "Max" => l.max(r),
                     _ => return None,
                 })
+            }
+            "NumberFromInteger" => Var::Num(self.input(node, "input", sc, depth)?.num()),
+            // `amount` decimals are kept
+            "NumberRound" => {
+                let step = 10f64.powf(num(node.get("amount")));
+                Var::Num((self.input(node, "input", sc, depth)?.num() * step).round() / step)
             }
             "NumberClamp" => {
                 let x = self.input(node, "input", sc, depth).map_or(0.0, |v| v.num());
@@ -779,8 +785,8 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], sc: Sco
     o.insert("name".into(), json!(text(w.get("name"))));
     o.insert("parent".into(), json!(parent));
     o.insert("active".into(), json!(true));
-    o.insert("w".into(), size_json(sizing.and_then(|s| s.get("width")), fields.num("SizeX")));
-    o.insert("h".into(), size_json(sizing.and_then(|s| s.get("height")), fields.num("SizeY")));
+    o.insert("w".into(), with_limits(size_json(sizing.and_then(|s| s.get("width")), fields.num("SizeX")), sizing, "Width", 1.0));
+    o.insert("h".into(), with_limits(size_json(sizing.and_then(|s| s.get("height")), fields.num("SizeY")), sizing, "Height", 1.0));
     o.insert("pad".into(), json!(padding));
     o.insert("anchor".into(), json!(xy("anchor", "AnchorX", "AnchorY")));
     o.insert("pivot".into(), json!(xy("pivot", "PivotX", "PivotY")));

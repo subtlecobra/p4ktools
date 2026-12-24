@@ -42,6 +42,19 @@ pub const VALUES_MARK: char = '~';
 const SECTION_HULL: char = 'h';
 const SECTION_SHIELDS: char = 's';
 const SECTION_PARTS: char = 'p';
+const SECTION_CLASS: char = 'c';
+const SECTION_PIPS: char = 'w';
+/// The most pips of one system.
+const MAX_PIPS: u8 = 64;
+/// The widget the game draws the ship's own hologram into, while it runs.
+const HOLOGRAM_KIND: &str = "WidgetRuntimeImage";
+const HOLOGRAM_NAME: &str = "Own Vehicle Hologram";
+/// The picture of a ship's hologram: this, the ship's class and `HOLOGRAM_SUFFIX` (made by `shipsys::outline_svg`).
+pub const HOLOGRAM_PREFIX: &str = "hologram:";
+pub const HOLOGRAM_SUFFIX: &str = ".svg";
+/// The page that draws its controls over the hologram, and how strong the hologram stays under them. VIEWER CHOICE.
+const HOLOGRAM_BEHIND: &str = "Shields";
+const HOLOGRAM_BEHIND_ALPHA: f64 = 0.4;
 /// A value that was not recorded.
 const UNKNOWN: &str = "x";
 /// The most parts a readout names.
@@ -51,6 +64,10 @@ const PERCENT: f64 = 100.0;
 /// The values of one ship a display shows: nothing is made up, a value nobody recorded stays `None`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Readout {
+    /// The ship's class, for its hologram.
+    pub class: Option<String>,
+    /// The pips of each system that is fed, by its key (`engines`, `shields`, `weapons` ...).
+    pub pips: Vec<(String, u8)>,
     /// The hull's health in percent.
     pub hull: Option<u8>,
     /// The charge of each shield face, in the generator's own units.
@@ -80,6 +97,13 @@ impl Readout {
     pub fn suffix(&self) -> String {
         let mut out = String::new();
         let mut section = |id: char, body: String| out.push_str(&format!("{VALUES_MARK}{id}{body}"));
+        if let Some(class) = self.class.as_ref().filter(|c| word(c)) {
+            section(SECTION_CLASS, class.clone());
+        }
+        if !self.pips.is_empty() {
+            let pips = self.pips.iter().filter(|(c, _)| word(c)).take(MAX_PARTS);
+            section(SECTION_PIPS, pips.map(|(c, n)| format!("{c}:{n}")).collect::<Vec<_>>().join(","));
+        }
         if self.hull.is_some() {
             section(SECTION_HULL, written(&self.hull));
         }
@@ -101,6 +125,16 @@ impl Readout {
             let id = chars.next()?;
             let body = chars.as_str();
             match id {
+                SECTION_CLASS => r.class = Some(body.to_string()).filter(|c| word(c)),
+                SECTION_PIPS => {
+                    r.pips = body
+                        .split(',')
+                        .map(|p| p.split_once(':').filter(|(c, _)| word(c)).and_then(|(c, n)| Some((c.to_string(), n.parse().ok().filter(|n| *n <= MAX_PIPS)?))))
+                        .collect::<Option<_>>()?;
+                    if r.pips.len() > MAX_PARTS {
+                        return None;
+                    }
+                }
                 SECTION_HULL => r.hull = optional(body)?,
                 SECTION_SHIELDS => r.shields = body.split(',').map(optional).collect::<Option<_>>()?,
                 SECTION_PARTS => {
@@ -211,10 +245,55 @@ fn lit(loc: TextOf, key: &str) -> Var {
     Var::Lit(crate::bbflat::both(&en, &es))
 }
 
+/// The systems in the order the power page shows them (INFERRED), each with the icon of its column (the engines have no
+/// common icon in the records' vector pictures).
+const POWER_COLUMNS: [(&str, &str); 7] = [
+    ("weapons", "icon_common_weapon_gun"),
+    ("engines", ""),
+    ("shields", "icon_common_generator_shield"),
+    ("radar", "icon_common_radar"),
+    ("tractor", "icon_common_tractor_static"),
+    ("mining", "icon_common_mining"),
+    ("salvage", "icon_common_salvage"),
+];
+const COMMON_ICONS: &str = "UI/Textures/Vector/General/CommonIcons/";
+/// The height of a pip and the room between two, in canvas units: the game's code gives them. INFERRED.
+const PIP_HEIGHT: f64 = 30.0;
+const PIP_SPACING: f64 = 4.0;
+
+/// The variables of the power page: a column of pips for each system the distribution feeds.
+fn power_vars(pips: &[(String, u8)]) -> Vec<(String, Var)> {
+    const POWER: &str = "resourcenetworkui/powermanagement";
+    let columns: Vec<(&str, u8)> = POWER_COLUMNS.iter().filter_map(|(system, icon)| pips.iter().find(|(s, n)| s == system && *n > 0).map(|(_, n)| (*icon, *n))).collect();
+    let longest = columns.iter().map(|(_, n)| *n).max().unwrap_or(0);
+    let mut vars = vec![
+        (format!("{POWER}/systemlist"), Var::Num(columns.len() as f64)),
+        (format!("{POWER}/pipslengthmax"), Var::Num(f64::from(longest))),
+        ("_pipheight".to_string(), Var::Num(PIP_HEIGHT)),
+        ("_pipspacing".to_string(), Var::Num(PIP_SPACING)),
+    ];
+    for (i, (icon, n)) in columns.iter().enumerate() {
+        let at = format!("{POWER}/systemlist/[{i:04}]");
+        if !icon.is_empty() {
+            vars.push((format!("{at}/itemicon"), Var::Str(format!("{COMMON_ICONS}{icon}.svg"))));
+        }
+        vars.push((format!("{at}/piplist"), Var::Num(f64::from(*n))));
+        for pip in 0..*n {
+            vars.push((format!("{at}/piplist/[{pip:04}]/pipamount"), Var::Num(1.0)));
+        }
+    }
+    vars
+}
+
 /// The variables of the lists and numbers a readout fills.
 fn readout_vars(d: &Dcb, r: &Readout, loc: TextOf) -> HashMap<String, Var> {
     let mut vars = HashMap::new();
     let mut set = |name: String, v: Var| vars.insert(name, v);
+    if !r.pips.is_empty() {
+        for (name, v) in power_vars(&r.pips) {
+            set(name, v);
+        }
+    }
     if let Some(h) = r.hull {
         set("health/ratio".into(), Var::Num(f64::from(h) / PERCENT));
     }
@@ -293,7 +372,18 @@ pub fn mfd_json(d: &Dcb, key: &str, loc: TextOf) -> Option<Json> {
     ]);
     vars.extend(readout_vars(d, &readout, loc));
     let ctx = Ctx { d, loc, brand: brand.clone(), palette: pal, vars, deep_styles: false };
-    let widgets = flatten(&ctx, content);
+    let mut widgets = flatten(&ctx, content);
+    if let Some(class) = &readout.class {
+        let base = ctx.palette.get("Base").copied();
+        for w in widgets.iter_mut().filter(|w| w["kind"] == HOLOGRAM_KIND && w["name"] == HOLOGRAM_NAME) {
+            w["image"] = json!(format!("{HOLOGRAM_PREFIX}{class}{HOLOGRAM_SUFFIX}"));
+            w["color"] = json!(base);
+            if view.eq_ignore_ascii_case(HOLOGRAM_BEHIND) {
+                w["alpha"] = json!(HOLOGRAM_BEHIND_ALPHA);
+            }
+            w["contain"] = json!(true);
+        }
+    }
     let colours: Map<String, Json> = PALETTE_ORDER.iter().filter_map(|n| ctx.palette.get(n).map(|c| (n.to_string(), json!(c)))).collect();
     Some(json!({
         "class": key,
@@ -312,6 +402,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_power_page_has_a_column_for_each_system_fed() {
+        let pips = [("shields".to_string(), 2), ("weapons".to_string(), 3), ("mining".to_string(), 0)];
+        let vars: std::collections::HashMap<_, _> = power_vars(&pips).into_iter().collect();
+        let num = |name: &str| match vars.get(&format!("resourcenetworkui/powermanagement/{name}")) {
+            Some(Var::Num(n)) => Some(*n),
+            _ => None,
+        };
+        assert_eq!((num("systemlist"), num("pipslengthmax")), (Some(2.0), Some(3.0)), "a system without pips has no column");
+        assert_eq!((num("systemlist/[0000]/piplist"), num("systemlist/[0001]/piplist")), (Some(3.0), Some(2.0)), "weapons stand before shields");
+        assert_eq!(num("systemlist/[0001]/piplist/[0001]/pipamount"), Some(1.0));
+    }
+
+    #[test]
     fn the_aspect_of_a_quad_follows_its_texture_axes() {
         // 4 m wide, 3 m high, mapped on the top left quarter of the texture
         let tri = ([[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 0.0, -3.0]], [[0.0, 0.0], [0.5, 0.0], [0.0, 0.5]]);
@@ -321,10 +424,10 @@ mod tests {
 
     #[test]
     fn a_readout_goes_into_a_key_and_back() {
-        let r = Readout { hull: Some(50), shields: vec![Some(6169), None], parts: vec![("COOL_X_S01".into(), Some(100)), ("RADR_Y".into(), None)] };
+        let r = Readout { class: Some("AEGS_X".into()), pips: vec![("engines".into(), 4)], hull: Some(50), shields: vec![Some(6169), None], parts: vec![("COOL_X_S01".into(), Some(100)), ("RADR_Y".into(), None)] };
         let k = format!("{}{}", key("DRAK", "Shields", 1.0), r.suffix());
         assert_eq!(parse_key(&k), Some(("DRAK", "Shields", 100)));
-        assert_eq!(k, "mfd.DRAK.Shields.100~h50~s6169,x~pCOOL_X_S01:100,RADR_Y:x");
+        assert_eq!(k, "mfd.DRAK.Shields.100~cAEGS_X~wengines:4~h50~s6169,x~pCOOL_X_S01:100,RADR_Y:x");
         assert_eq!(Readout::parse(k.split_once(VALUES_MARK).unwrap().1), Some(r));
         assert_eq!(Readout::default().suffix(), "");
         for bad in ["", "q1", "h", "s1,b", "pa b:1", "pA"] {

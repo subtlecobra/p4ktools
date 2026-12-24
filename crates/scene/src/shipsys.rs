@@ -370,9 +370,51 @@ pub fn hull_outline(ships: &Ships, p4k: &P4k, items: &ItemMaterials, cls: &str, 
     Some(json!({"seg": flat, "ext": ext}))
 }
 
+/// How a hologram shows the ship: turned about its own up axis and looked down on, in degrees.
+const HOLOGRAM_YAW: f64 = 35.0;
+const HOLOGRAM_PITCH: f64 = 50.0;
+/// The longer side of the picture, in pixels, and the width of its lines.
+const HOLOGRAM_PX: f64 = 768.0;
+const HOLOGRAM_LINE: f64 = 1.5;
+
+/// The picture of a `hull_outline` as the displays show the ship: its edges in white, seen from behind and above, the nose up
+/// and to the right.  `None` for an outline with no segment.
+pub fn outline_svg(outline: &Value) -> Option<String> {
+    let flat: Vec<f64> = outline.get("seg")?.as_array()?.iter().filter_map(Value::as_f64).collect();
+    let (yaw, pitch) = (HOLOGRAM_YAW.to_radians(), HOLOGRAM_PITCH.to_radians());
+    // ship space is y forward, z up; a picture's y runs down
+    let seen = |p: &[f64]| {
+        let (x, y) = (p[0] * yaw.cos() + p[1] * yaw.sin(), p[1] * yaw.cos() - p[0] * yaw.sin());
+        [x, -(y * pitch.sin() + p[2] * pitch.cos())]
+    };
+    let segments: Vec<[[f64; 2]; 2]> = flat.as_chunks::<6>().0.iter().map(|s| [seen(&s[..3]), seen(&s[3..])]).collect();
+    let points = || segments.iter().flatten();
+    let low = points().fold([f64::MAX; 2], |m, p| [m[0].min(p[0]), m[1].min(p[1])]);
+    let high = points().fold([f64::MIN; 2], |m, p| [m[0].max(p[0]), m[1].max(p[1])]);
+    let size = [high[0] - low[0], high[1] - low[1]];
+    let longest = size[0].max(size[1]);
+    if segments.is_empty() || longest <= 0.0 {
+        return None;
+    }
+    let scale = (HOLOGRAM_PX - 2.0 * HOLOGRAM_LINE) / longest;
+    let at = |p: [f64; 2]| [(p[0] - low[0]) * scale + HOLOGRAM_LINE, (p[1] - low[1]) * scale + HOLOGRAM_LINE];
+    let path: String = segments.iter().map(|[a, b]| (at(*a), at(*b))).map(|(a, b)| format!("M{:.1} {:.1}L{:.1} {:.1}", a[0], a[1], b[0], b[1])).collect();
+    let [w, h] = [size[0] * scale + 2.0 * HOLOGRAM_LINE, size[1] * scale + 2.0 * HOLOGRAM_LINE].map(f64::ceil);
+    Some(format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}"><path d="{path}" fill="none" stroke="#fff" stroke-width="{HOLOGRAM_LINE}" stroke-linecap="round"/></svg>"##
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hologram_fits_its_picture() {
+        let svg = outline_svg(&json!({"seg": [-1000, 0, 0, 1000, 0, 0, 0, -1000, 0, 0, 1000, 0]})).unwrap();
+        assert!(svg.starts_with("<svg") && svg.contains("width=\"768\"") && svg.matches('M').count() == 2, "{svg}");
+        assert_eq!(outline_svg(&json!({"seg": []})), None);
+    }
 
     #[test]
     fn cross_section_mean_of_two_largest() {

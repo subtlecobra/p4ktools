@@ -23,7 +23,9 @@
 
 use p4k_formats::dcb::{guid_str, Dcb, Value};
 use serde_json::{json, Map, Value as Json};
+use regex::Regex;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 const COMPONENT_NAME: &str = "UIBuildingBlocksEntityComponentParams";
 const MAIN_LAYER: &str = "_main";
@@ -207,6 +209,53 @@ fn size_of(v: Option<&Value>, value: Option<&Value>, behaviour: Option<&Value>, 
     let m = behaviour.and_then(Value::as_str).unwrap_or_else(|| text(v.and_then(|o| o.get("behavior"))));
     let n = num(value.or_else(|| v.and_then(|o| o.get("value"))), 0.0);
     json!({"v": if m == "Fixed" { n * scale } else { n }, "m": m})
+}
+
+/// A shape of a vector picture names the palette colour it is drawn in by its id: `colorstyle:<name>_opacity:<percent>` (the
+/// colon can be written `_x3A_`).
+const COLOURED_SHAPE: &str = r#"<[a-zA-Z]+\s[^<>]*?id="colorstyle(?::|_x3A_)([A-Za-z0-9]+?)_opacity(?::|_x3A_)(\d+)[^"]*"[^<>]*?>"#;
+const PERCENT: f64 = 100.0;
+/// The paint attributes of such a shape that the palette colour replaces.
+const PAINT: &str = r#"\s(fill|stroke|fill-opacity|stroke-opacity)="([^"]*)""#;
+const NO_PAINT: &str = "none";
+
+/// A vector picture with its shapes in the palette colours their ids name (`colour` gives a name's colour); `None` when no
+/// shape changes.
+pub fn recolour_svg(svg: &str, colour: impl Fn(&str) -> Option<Rgba>) -> Option<String> {
+    static SHAPE: OnceLock<Regex> = OnceLock::new();
+    static ATTRIBUTE: OnceLock<Regex> = OnceLock::new();
+    let shape = SHAPE.get_or_init(|| Regex::new(COLOURED_SHAPE).unwrap());
+    let attribute = ATTRIBUTE.get_or_init(|| Regex::new(PAINT).unwrap());
+    let mut changed = false;
+    let out = shape.replace_all(svg, |m: &regex::Captures| {
+        let (tag, percent) = (&m[0], m[2].parse::<f64>().unwrap_or(PERCENT));
+        let Some(c) = colour(&m[1]) else { return tag.to_string() };
+        changed = true;
+        // what the shape paints stays what it painted: its line only when it has no fill
+        let paints = |name: &str| attribute.captures_iter(tag).find(|a| &a[1] == name).map(|a| a[2] != *NO_PAINT);
+        let (fill, stroke) = (paints("fill") != Some(false), paints("stroke") == Some(true));
+        let rgb = format!("rgb({},{},{})", c[0].round(), c[1].round(), c[2].round());
+        let opacity = c[3] * percent / PERCENT;
+        let mut paint = if fill { format!(r#" fill="{rgb}" fill-opacity="{opacity}""#) } else { format!(r#" fill="{NO_PAINT}""#) };
+        if stroke {
+            paint.push_str(&format!(r#" stroke="{rgb}" stroke-opacity="{opacity}""#));
+        }
+        let bare = attribute.replace_all(tag, "");
+        let end = if bare.ends_with("/>") { bare.len() - 2 } else { bare.len() - 1 };
+        format!("{}{paint}{}", &bare[..end], &bare[end..])
+    });
+    changed.then(|| out.into_owned())
+}
+
+/// Adds to a size of `size_of` the least and the most the widget's `sizing` enables on that axis (`Width` or `Height`), as `min` and
+/// `max` sizes of their own; fixed ones scaled.
+pub(crate) fn with_limits(mut size: Json, sizing: Option<&Value>, axis: &str, scale: f64) -> Json {
+    for (field, bound) in [("min", "Min"), ("max", "Max")] {
+        if sizing.and_then(|s| s.get(&format!("enable{bound}{axis}"))) == Some(&Value::Bool(true)) {
+            size[field] = size_of(sizing.and_then(|s| s.get(&format!("{field}{axis}"))), None, None, scale);
+        }
+    }
+    size
 }
 
 /// What the style entries of a canvas give a widget, by field name.
@@ -525,8 +574,9 @@ impl Reader<'_> {
             o.insert("active".into(), json!(active));
             // the body background fills its parent whatever size the data gives it (INFERRED: it is given 64 x 64, and whole layouts hang under it)
             let fill = (kind == WIDGET_BODY).then(|| json!({"v": 1.0, "m": "Percent"}));
-            o.insert("w".into(), fill.clone().unwrap_or_else(|| size_of(sizing.and_then(|s| s.get("width")), got("SizeX"), got("WidthBehavior"), scale)));
-            o.insert("h".into(), fill.unwrap_or_else(|| size_of(sizing.and_then(|s| s.get("height")), got("SizeY"), got("HeightBehavior"), scale)));
+            let sized = |axis: &str, key: &str, value: &str, behaviour: &str| with_limits(size_of(sizing.and_then(|s| s.get(key)), got(value), got(behaviour), scale), sizing, axis, scale);
+            o.insert("w".into(), fill.clone().unwrap_or_else(|| sized("Width", "width", "SizeX", "WidthBehavior")));
+            o.insert("h".into(), fill.unwrap_or_else(|| sized("Height", "height", "SizeY", "HeightBehavior")));
             o.insert("pad".into(), json!(["top", "right", "bottom", "left"].map(|k| num(pad.and_then(|p| p.get(k)), 0.0) * scale)));
             o.insert("anchor".into(), json!(vec_of(w.get("anchor"), ["x", "y"])));
             o.insert("pivot".into(), json!(vec_of(w.get("pivot"), ["x", "y"])));
@@ -789,6 +839,31 @@ mod tests {
         assert_eq!(variable_key(&obj(INPUT_STRING_VARIABLE, "")), None);
         assert_eq!(variable_key(&obj("BuildingBlocks_BindingsLocalizedFromBoolean", "x")), None);
         assert_eq!(variable_key(&Value::Null), None);
+    }
+
+    #[test]
+    fn shapes_named_after_a_palette_colour_take_it() {
+        let svg = r##"<svg><path id="colorstyle:Base_opacity:20" fill="#FFFFFF" d="M0"/><rect id="colorstyle_x3A_Accent1_opacity_x3A_50_0001" fill="none" stroke="#000" width="2"/><path fill="#111"/></svg>"##;
+        let colour = |name: &str| (name == "Base").then_some([10.0, 20.0, 30.0, 1.0]).or((name == "Accent1").then_some([1.0, 2.0, 3.0, 1.0]));
+        assert_eq!(
+            recolour_svg(svg, colour).unwrap(),
+            r##"<svg><path id="colorstyle:Base_opacity:20" d="M0" fill="rgb(10,20,30)" fill-opacity="0.2"/><rect id="colorstyle_x3A_Accent1_opacity_x3A_50_0001" width="2" fill="none" stroke="rgb(1,2,3)" stroke-opacity="0.5"/><path fill="#111"/></svg>"##
+        );
+        assert_eq!(recolour_svg("<svg><path fill=\"#111\"/></svg>", colour), None);
+    }
+
+    #[test]
+    fn a_size_carries_the_limits_its_widget_enables() {
+        let size = |v: f32| Value::Obj(p4k_formats::dcb::Obj {
+            struct_name: "S".into(),
+            fields: vec![("value".into(), Value::Float(v.into())), ("behavior".into(), Value::Str("Percent".into()))],
+        });
+        let sizing = Value::Obj(p4k_formats::dcb::Obj {
+            struct_name: "S".into(),
+            fields: vec![("enableMinWidth".into(), Value::Bool(true)), ("minWidth".into(), size(0.5)), ("enableMaxWidth".into(), Value::Bool(false)), ("maxWidth".into(), size(1.0))],
+        });
+        let got = with_limits(json!({"v": 0.0, "m": "Percent"}), Some(&sizing), "Width", 1.0);
+        assert_eq!(got, json!({"v": 0.0, "m": "Percent", "min": {"v": 0.5, "m": "Percent"}}));
     }
 
     #[test]

@@ -1989,17 +1989,22 @@ impl<'a> Zone<'a> {
             dash_role = Some("panel".to_string());
         }
         for (mid, pts) in &by_mat {
-            let screen = dash_role.is_some() && *mid >= 0 && used[mid].get("rtt").and_then(Value::as_str) == Some("screen");
+            let rtt = if *mid >= 0 { used[mid].get("rtt").and_then(Value::as_str) } else { None };
+            let painted = dash_role.is_some() && rtt == Some("screen");
+            // some makers' displays are holographic planes like the head-up display's: those the dashboard lists as MFDs are screens too
+            let is_mfd = |node: &str| dash.as_ref().and_then(|d| mfd::node_kind(d["screens"].as_object()?, node)).is_some_and(|k| k["kind"] == "mfd");
+            let holographic = dash_role.as_deref().is_some_and(|r| r != "panel") && rtt == Some("hud") && pts.iter().any(|p| is_mfd(&p.name));
             // a seat dashboard's screens share one material: one range per screen node, so each is its own MFD
             let mut groups: Vec<(Option<&str>, Vec<&builder::Part>)> = vec![];
             for pt in pts {
-                let k = if screen { Some(pt.name.as_str()) } else { None };
+                let k = if painted || holographic { Some(pt.name.as_str()) } else { None };
                 match groups.iter_mut().find(|g| g.0 == k) {
                     Some(g) => g.1.push(pt),
                     None => groups.push((k, vec![*pt])),
                 }
             }
             for (node, pts) in &groups {
+            let screen = painted || (holographic && node.is_some_and(is_mfd));
             let first = idx.len();
             // a seat's screen with a page of its own shows the game's display canvas (see bbmfd): the screen's rectangle of the
             // texture is stretched over the whole picture
