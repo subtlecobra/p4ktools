@@ -17,7 +17,9 @@ use p4k_formats::dds;
 use p4k_formats::png::png_rgba;
 use p4k_formats::socpak::SocZip;
 use p4k::P4k;
+use serde_json::value::RawValue;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 
 use crate::textures::DdsTexture;
 
@@ -116,6 +118,30 @@ fn u32_at(d: &[u8], o: usize) -> Option<usize> {
 /// The JSON payload of a `CrChF` chunk file.  EMPIRICAL layout: `"CrChF"` + 3 bytes, u32 chunk count at 8, u32 table offset at 12 (0x10),
 /// then 16-byte entries `{u16 type, u16 version, u32 id, u32 size, u32 offset}`; the planet definition is the chunk whose data starts with `{`.
 pub fn read_ale(d: &[u8]) -> Result<Value, String> {
+    serde_json::from_slice(json_chunk(d)?).map_err(|e| format!("planet JSON: {}", e))
+}
+
+/// [`read_ale`] without the keys of `data` named in `skip`, whose values are passed over unread: the splat map and the random offsets of the
+/// biggest body are 42 million numbers, over a gigabyte as a `Value`.
+pub fn read_ale_without(d: &[u8], skip: &[&str]) -> Result<Value, String> {
+    type Raw<'a> = BTreeMap<&'a str, &'a RawValue>;
+    let json = |e: serde_json::Error| format!("planet JSON: {}", e);
+    let top: Raw = serde_json::from_slice(json_chunk(d)?).map_err(json)?;
+    let mut out = serde_json::Map::new();
+    for (key, raw) in top {
+        let value = if key == "data" {
+            let data: Raw = serde_json::from_str(raw.get()).map_err(json)?;
+            let kept = data.into_iter().filter(|(k, _)| !skip.contains(k)).map(|(k, v)| Ok((k.to_owned(), serde_json::from_str(v.get()).map_err(json)?)));
+            Value::Object(kept.collect::<Result<_, String>>()?)
+        } else {
+            serde_json::from_str(raw.get()).map_err(json)?
+        };
+        out.insert(key.to_owned(), value);
+    }
+    Ok(Value::Object(out))
+}
+
+fn json_chunk(d: &[u8]) -> Result<&[u8], String> {
     if d.get(..5) != Some(b"CrChF") {
         return Err("not a CrChF file".into());
     }
@@ -125,7 +151,7 @@ pub fn read_ale(d: &[u8]) -> Result<Value, String> {
         let (size, off) = (u32_at(d, e + 8).ok_or("short table")?, u32_at(d, e + 12).ok_or("short table")?);
         let Some(chunk) = d.get(off..off + size) else { continue };
         if chunk.first() == Some(&b'{') {
-            return serde_json::from_slice(chunk).map_err(|e| format!("planet JSON: {}", e));
+            return Ok(chunk);
         }
     }
     Err("no JSON chunk".into())
@@ -159,12 +185,24 @@ pub fn ale_summary(v: &Value) -> Value {
 
 /// Parsed definition of a body, or why there is none.
 pub fn read_definition(p4k: &P4k, b: &BodyFiles) -> Result<Value, String> {
+    read_ale(&ale_bytes(p4k, b)?)
+}
+
+/// The keys of a definition's `data` that hold its big per-texel arrays.
+pub const BIG_ARRAYS: [&str; 2] = ["splatMap", "randomOffset"];
+
+/// [`read_definition`] without [`BIG_ARRAYS`], for what only needs the parameters, the tables and the map names.
+pub fn read_parameters(p4k: &P4k, b: &BodyFiles) -> Result<Value, String> {
+    read_ale_without(&ale_bytes(p4k, b)?, &BIG_ARRAYS)
+}
+
+fn ale_bytes(p4k: &P4k, b: &BodyFiles) -> Result<Vec<u8>, String> {
     let name = format!("Data/ObjectContainers/PU/system/{}/{}.socpak", b.system, b.id);
     let e = p4k.get(&name).ok_or_else(|| format!("{} is not in the archive", name))?;
     let data = p4k.read(e).map_err(|e| e.to_string())?;
     let z = SocZip::open(&data).map_err(|e| e.to_string())?;
     let member = z.namelist().find(|n| n.to_lowercase().ends_with(".ale")).map(String::from).ok_or("the container has no .ale member")?;
-    read_ale(&z.read(&member).map_err(|e| e.to_string())?)
+    z.read(&member).map_err(|e| e.to_string())
 }
 
 /// The elevation map as little-endian u16 bytes: `(width, height, bytes)`.
@@ -271,6 +309,12 @@ mod tests {
         d.extend(0x20u32.to_le_bytes());
         d.extend(json.as_bytes());
         d
+    }
+
+    #[test]
+    fn skipped_arrays_are_not_read() {
+        let file = chunk_file(r#"{"GUID":"g","data":{"splatMap":[1,2],"General":{"a":1}}}"#);
+        assert_eq!(read_ale_without(&file, &BIG_ARRAYS).unwrap(), json!({"GUID":"g","data":{"General":{"a":1}}}));
     }
 
     #[test]

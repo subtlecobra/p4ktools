@@ -8,6 +8,7 @@
 //!   followed by mips 64 .. 2.  Indexing them with `row = G >> 1`, `col = R >> 1` gives physically sensible colour (bright ice towards
 //!   the poles, mean luminance 154 at |lat| > 75 against 125 at the equator for the surface LUT; the transposed order gives 107 / 134).
 //!   The row/column order is therefore INFERRED from that physical check, not read from the engine; `>> 1` is INFERRED too (256 -> 128).
+//!   Off the climate map itself the order is the other way round, as the terrain shader has it: see [`climate_colour_rgba`].
 //! * The class nibble selects one of `General.uniqueEcoSystemsGUIDs` (16 entries on Daymar, 16 classes).  CONFIRMED only as far as
 //!   the compute shader `PlanetTerrainVT@PlanetTerrainVT_UberBake` (GLCompute `PlanetTerrainVT_UberBake`) goes: it reads the splat
 //!   texture with `floor(value * 15.9375)` (= the high nibble of the byte) and uses the result as the array layer of `AlbedoEcoSystem`
@@ -20,7 +21,12 @@
 
 use std::collections::HashMap;
 
+use p4k::P4k;
 use serde_json::{json, Value};
+
+use crate::planet::{elevation, resolve_maps, BodyFiles};
+use crate::planetsky::sky_info;
+use crate::textures::{decode_rgba, DdsTexture};
 
 /// A 128 x 128 colour LUT (RGBA, row-major).
 pub const LUT_SIDE: usize = 128;
@@ -39,14 +45,17 @@ pub fn splat_rgba(def: &Value) -> Option<(usize, usize, Vec<u8>)> {
 
 /// Mip 0 of `nearColorGlossLUT` (`which = "nearColorGlossLUT"`) or `bedrockColorGlossLUT`, as 128 x 128 RGBA.
 pub fn colour_lut(def: &Value, which: &str) -> Option<Vec<[u8; 4]>> {
-    let rows = def["data"][which]["mip0"].as_array()?;
-    if rows.len() != LUT_SIDE {
-        return None;
-    }
-    let mut out = Vec::with_capacity(LUT_SIDE * LUT_SIDE);
+    colour_mip(def, which, "mip0").filter(|(side, _)| *side == LUT_SIDE).map(|(_, lut)| lut)
+}
+
+/// One level (`mip0` .. `mip6`) of a colour LUT: its side and its `side * side` RGBA entries.
+fn colour_mip(def: &Value, which: &str, mip: &str) -> Option<(usize, Vec<[u8; 4]>)> {
+    let rows = def["data"][which][mip].as_array()?;
+    let side = rows.len();
+    let mut out = Vec::with_capacity(side * side);
     for r in rows {
         let r = r.as_array()?;
-        if r.len() != LUT_SIDE {
+        if r.len() != side {
             return None;
         }
         for c in r {
@@ -55,7 +64,7 @@ pub fn colour_lut(def: &Value, which: &str) -> Option<Vec<[u8; 4]>> {
             out.push([b(0), b(1), b(2), b(3)]);
         }
     }
-    Some(out)
+    (side > 0).then_some((side, out))
 }
 
 /// Opaque RGBA of the surface colour: every splat texel looks its `(R, G)` up in the LUT (see the module doc for the order).
@@ -66,6 +75,87 @@ pub fn lut_colour_rgba(splat: &[u8], lut: &[[u8; 4]]) -> Vec<u8> {
         out.extend([c[0], c[1], c[2], 255]);
     }
     out
+}
+
+/// The table the far planet is coloured from, and the level of it the engine samples.
+const DISTANT_LUT: &str = "nearColorGlossLUT";
+const DISTANT_MIP: &str = "mip1";
+/// `General.bV5Planet` of a body drawn by the newer terrain shaders (an enum name, not a bool).
+const V5_PLANET: &str = "eV5";
+/// Elevation this far below the ocean's level (metres) counts as water: the ground detail that the global map lacks is smaller than this.
+const WATER_DEPTH_M: f64 = 1.0;
+const R16_MAX: f64 = 65535.0;
+
+/// Climate texels (RGBA) looked up in a colour table as the far-planet shader does: `u` = climate R, `v` = climate G, bilinear, clamped.
+pub fn climate_colour_rgba(clim: &[u8], side: usize, lut: &[[u8; 4]]) -> Vec<u8> {
+    let at = |v: u8| {
+        let x = (f64::from(v) / 256.0 * side as f64 - 0.5).clamp(0.0, (side - 1) as f64);
+        (x.floor() as usize, (x.floor() as usize + 1).min(side - 1), x.fract())
+    };
+    let mut out = Vec::with_capacity(clim.len());
+    for t in clim.chunks_exact(4) {
+        let ((x0, x1, fx), (y0, y1, fy)) = (at(t[0]), at(t[1]));
+        for c in 0..3 {
+            let v = |x: usize, y: usize| f64::from(lut[y * side + x][c]);
+            let top = v(x0, y0) * (1.0 - fx) + v(x1, y0) * fx;
+            let bottom = v(x0, y1) * (1.0 - fx) + v(x1, y1) * fx;
+            out.push((top * (1.0 - fy) + bottom * fy).round() as u8);
+        }
+        out.push(255);
+    }
+    out
+}
+
+/// A linear colour channel (0..1) as an sRGB byte.
+fn srgb_byte(v: f64) -> u8 {
+    let v = v.clamp(0.0, 1.0);
+    let s = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+    (s * 255.0).round() as u8
+}
+
+/// Paints the texels of an equirectangular picture that lie under the ocean with the water's colour.
+fn flood(rgba: &mut [u8], w: usize, h: usize, elevation: (usize, usize, &[u8]), heights: (f64, f64), level_m: f64, water: [u8; 3]) {
+    let (ew, eh, bytes) = elevation;
+    let (scale, negative) = heights;
+    for (i, p) in rgba.chunks_exact_mut(4).enumerate().take(w * h) {
+        let at = ((i / w) * eh / h * ew + (i % w) * ew / w) * 2;
+        let Some(v) = bytes.get(at..at + 2) else { continue };
+        if (f64::from(u16::from_le_bytes([v[0], v[1]])) / R16_MAX - negative) * scale < level_m - WATER_DEPTH_M {
+            p[..3].copy_from_slice(&water);
+        }
+    }
+}
+
+/// The body's own colour seen from far off, as `(width, height, RGBA)` in the planet UV, at the climate map's largest level up to `cap` a side.
+///
+/// CONFIRMED (`PlanetTerrain@DistantPlanetZPassPS`): the far planet's albedo is a colour table sampled at the climate map's `(R, G)` at mip 1, and
+/// nothing else. INFERRED: the table it binds (`PlanetDistantLUT`, filled by code not read) is taken to be `nearColorGlossLUT`, the one the
+/// near ground is coloured from; its result matches the star map's own pictures where those are of the body (Microtech, the Stanton moons).
+/// The ocean (the material's `Diffuse` over ground below `OceanRadius`, not when frozen) is this viewer's addition: the engine draws water as a
+/// sphere of its own. `None` for a gas giant, a V5
+/// body, or a body without a climate map or table of its own.
+pub fn distant_colour(p4k: &P4k, def: &Value, b: &BodyFiles, cap: usize) -> Option<(usize, usize, Vec<u8>)> {
+    let sphere = &def["data"]["General"]["tSphere"];
+    // the V5 shaders (Nyx I) do not use these tables
+    if sphere["bGasGiant"].as_bool().unwrap_or(false) || def["data"]["General"]["bV5Planet"] == V5_PLANET {
+        return None;
+    }
+    let (side, lut) = colour_mip(def, DISTANT_LUT, DISTANT_MIP)?;
+    let maps = resolve_maps(p4k, def, b);
+    let tex = DdsTexture::new(p4k, p4k.get(maps["clim"].as_str()?)?, false).ok()?;
+    let (w, h, climate) = decode_rgba(&tex, cap)?;
+    let mut rgba = climate_colour_rgba(&climate, side, &lut);
+    let ocean = sky_info(p4k, def)["ocean"].take();
+    let water: Vec<f64> = ocean["colors"]["diffuse"].as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
+    if ocean["enabled"] == true && ocean["frozen"] != true && water.len() == 3 {
+        if let (Some(level), Some(scale), Some(path)) = (ocean["oceanRadius"].as_f64(), sphere["fScaleH"].as_f64(), maps["elev"].as_str()) {
+            if let Ok((ew, eh, bytes)) = elevation(p4k, path) {
+                let negative = sphere["fNegativeOffsetWorld"].as_f64().unwrap_or(0.5);
+                flood(&mut rgba, w, h, (ew, eh, &bytes), (scale, negative), level, [0, 1, 2].map(|c| srgb_byte(water[c])));
+            }
+        }
+    }
+    Some((w, h, rgba))
 }
 
 /// The bits of a `groundTexIDLUT` value that name the ground layer (the rest are flags). CONFIRMED by the planet terrain shader's use of `value & 31`.
@@ -312,6 +402,21 @@ mod tests {
         assert_eq!(lut_colour_rgba(&s, &lut), [20, 10, 7, 255, 127, 127, 7, 255]);
         assert_eq!(classes(&s), [3, 15]);
         assert!(splat_rgba(&json!({"data": {"globalSplatXY": [2, 2], "splatMap": [1]}})).is_none());
+    }
+
+    #[test]
+    fn climate_red_is_the_column_and_green_the_row() {
+        // a 2 x 2 table: the red of an entry is its column, the green its row
+        let lut = [[0, 0, 7, 9], [200, 0, 7, 9], [0, 100, 7, 9], [200, 100, 7, 9]];
+        assert_eq!(climate_colour_rgba(&[0, 255, 0, 255, 255, 0, 0, 255], 2, &lut), [0, 100, 7, 255, 200, 0, 7, 255]);
+    }
+
+    #[test]
+    fn ground_below_the_ocean_is_water() {
+        let mut rgba = vec![9u8; 2 * 4];
+        let elev: Vec<u8> = [0u16, 65535].iter().flat_map(|v| v.to_le_bytes()).collect();
+        flood(&mut rgba, 2, 1, (2, 1, &elev), (100.0, 0.5), 0.0, [1, 2, 3]);
+        assert_eq!(rgba, [1, 2, 3, 9, 9, 9, 9, 9]);
     }
 
     #[test]

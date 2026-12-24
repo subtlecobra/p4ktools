@@ -7,7 +7,7 @@ license.workspace = true
 [dependencies]
 p4k = { path = "../p4k" }
 p4k-formats = { path = "../formats" }
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 base64.workspace = true
 regex.workspace = true
 rayon.workspace = true
