@@ -16,8 +16,8 @@
 //! game code, so which kind it shows as the one in hand is not known (one of them is shown) and no key binding is
 //! written; the list variables are the ones the canvases name (`/throwables`, `/consumables`).
 
-use crate::bbcanvas::{TextOf, PALETTE_ORDER};
-use crate::bbflat::{flatten, palette, Ctx, Var};
+use crate::bbcanvas::TextOf;
+use crate::bbflat::{doc_json, flatten, palette, Ctx, Var};
 use p4k_formats::dcb::{Dcb, Value};
 use p4k_formats::swffont::{Font, EM};
 use serde_json::{json, Map, Value as Json};
@@ -333,18 +333,9 @@ pub fn hud_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json>
     let ctx = Ctx { d, loc, brand: look.brands.to_string(), palette: pal, vars: variables(&readout, &conditions(d)), deep_styles: true, library_rows: false };
     let mut widgets = flatten(&ctx, root);
     let glyphs = fonts_of(&mut widgets, fonts);
-    let colours: Map<String, Json> = PALETTE_ORDER.iter().filter(|n| **n != BACKDROP).filter_map(|n| ctx.palette.get(n).map(|c| (n.to_string(), json!(c)))).collect();
-    Some(json!({
-        "class": key,
-        "canvas": look.canvas.rsplit('.').next().unwrap_or(""),
-        "w": CANVAS_SIZE[0],
-        "h": CANVAS_SIZE[1],
-        "brand": look.brand,
-        "brandInferred": true,
-        "palette": colours,
-        "widgets": widgets,
-        "fonts": glyphs,
-    }))
+    let mut doc = doc_json(&ctx, key, look.canvas, look.brand, CANVAS_SIZE, widgets, BACKDROP);
+    doc["fonts"] = json!(glyphs);
+    Some(doc)
 }
 
 #[cfg(test)]

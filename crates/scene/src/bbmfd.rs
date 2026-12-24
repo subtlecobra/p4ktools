@@ -8,10 +8,10 @@
 //! A key can end in `~` and the values of a ship (see [`Readout`]): the pages then list and count them.  INFERRED: how the
 //! values map on the variables the canvases read (the list of part types in the order given, one entry per generator face).
 
-use crate::bbcanvas::{TextOf, PALETTE_ORDER};
-use crate::bbflat::{flatten, palette, Ctx, Var};
+use crate::bbcanvas::TextOf;
+use crate::bbflat::{doc_json, flatten, palette, Ctx, Var};
 use p4k_formats::dcb::{Dcb, Value};
-use serde_json::{json, Map, Value as Json};
+use serde_json::{json, Value as Json};
 use std::collections::HashMap;
 
 /// The start of the key of a display's picture.
@@ -224,12 +224,22 @@ const TYPE_KEY_PREFIX: &str = "@item_Type";
 /// How deep an entity record is decoded to reach the name in its attachment definition.
 const ENTITY_DEPTH: usize = 6;
 
-fn item_of(d: &Dcb, class: &str, health: Option<u8>) -> Option<Item> {
+/// The components of the entity class `class`, decoded deep enough to reach its attachment definition.
+pub(crate) fn components_of(d: &Dcb, class: &str) -> Option<Vec<Value>> {
     let rec = d.find_records(&format!("{ENTITY_PREFIX}{class}"), true).first().copied()?;
     let data = d.record(rec).ok().and_then(|r| d.record_data(&r, ENTITY_DEPTH).ok())?;
-    let components = data.get("Components")?.as_list()?;
+    Some(data.get("Components")?.as_list()?.to_vec())
+}
+
+/// The attachment definition among the components of an entity class.
+pub(crate) fn attach_def(components: &[Value]) -> Option<&Value> {
+    components.iter().find(|c| c.as_obj().is_some_and(|o| o.struct_name == ATTACH_STRUCT))?.get("AttachDef")
+}
+
+fn item_of(d: &Dcb, class: &str, health: Option<u8>) -> Option<Item> {
+    let components = components_of(d, class)?;
     let component = |name: &str| components.iter().find(|c| c.as_obj().is_some_and(|o| o.struct_name == name));
-    let attach = component(ATTACH_STRUCT)?.get("AttachDef")?;
+    let attach = attach_def(&components)?;
     let shield = component(SHIELD_STRUCT).and_then(|c| c.get("MaxShieldHealth")).and_then(Value::as_f64);
     let kind = attach.get("Type").and_then(Value::as_str)?.to_string();
     let written = |k: &str| attach.get("Localization").and_then(|l| l.get(k)).and_then(Value::as_str).filter(|k| !k.is_empty() && *k != EMPTY_TEXT_KEY);
@@ -384,17 +394,7 @@ pub fn mfd_json(d: &Dcb, key: &str, loc: TextOf) -> Option<Json> {
             w["contain"] = json!(true);
         }
     }
-    let colours: Map<String, Json> = PALETTE_ORDER.iter().filter_map(|n| ctx.palette.get(n).map(|c| (n.to_string(), json!(c)))).collect();
-    Some(json!({
-        "class": key,
-        "canvas": CONTENT_CANVAS.rsplit('.').next().unwrap_or(""),
-        "w": (HEIGHT * f64::from(aspect) / 100.0).round(),
-        "h": HEIGHT,
-        "brand": brand,
-        "brandInferred": true,
-        "palette": colours,
-        "widgets": widgets,
-    }))
+    Some(doc_json(&ctx, key, CONTENT_CANVAS, &brand, [(HEIGHT * f64::from(aspect) / 100.0).round(), HEIGHT], widgets, ""))
 }
 
 #[cfg(test)]

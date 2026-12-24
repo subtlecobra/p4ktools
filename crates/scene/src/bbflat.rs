@@ -106,7 +106,8 @@ pub struct Ctx<'a> {
     /// variable and a layout wraps.  The head-up display needs all of it.  A cockpit display does not ask for it: its pages fade in from nothing by such
     /// animations, which this reading would leave unseen.  It also turns a reversed animation to its start.
     pub deep_styles: bool,
-    /// Whether a list's row keeps the children it has in the canvas's library (the chat window's rows do).
+    /// Whether a list's row keeps the children it has in the canvas's library (the rows of the chat window and the tiles of the
+    /// inventory screen do).
     pub library_rows: bool,
 }
 
@@ -1063,6 +1064,22 @@ pub fn flatten(ctx: &Ctx, rec: usize) -> Vec<Json> {
     let mut out = vec![];
     expand(ctx, rec, &Place { parent: -1, around: &[], params: &[], ns: "", inherited: &[] }, 0, &mut out);
     out
+}
+
+/// The picture of a flattened canvas as the JSON of `bbcanvas::canvas_json`: `class` names what was asked for, `canvas` the record
+/// (its last part is told) and `brand` the style; the palette colour named `without` is left out.
+pub(crate) fn doc_json(ctx: &Ctx, class: &str, canvas: &str, brand: &str, size: [f64; 2], widgets: Vec<Json>, without: &str) -> Json {
+    let colours: Map<String, Json> = PALETTE_ORDER.iter().filter(|n| **n != without).filter_map(|n| ctx.palette.get(n).map(|c| (n.to_string(), json!(c)))).collect();
+    json!({
+        "class": class,
+        "canvas": canvas.rsplit('.').next().unwrap_or(""),
+        "w": size[0],
+        "h": size[1],
+        "brand": brand,
+        "brandInferred": true,
+        "palette": colours,
+        "widgets": widgets,
+    })
 }
 
 /// The palette of a style record, by `PALETTE_ORDER` name.
