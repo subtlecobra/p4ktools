@@ -18,16 +18,43 @@
 //! texts, sizes, places and nested canvases), and the widgets of nested canvases are listed under the widget that holds them;
 //! popups, dialogs and error overlays are left out.
 //!
-//! The default state: a widget is active as authored, except where an `IsActive` binding takes its value from a tag switch, which
-//! gives the switch's default value when no state tag is set.  Text that game code pushes at run time (the location) stays empty, but the widget says under which key (`bind`, the name of the binding), so that a viewer can give it.
+//! The default state: a widget is active as authored, except where an `IsActive` binding says otherwise for the states the class's
+//! interaction state machine starts in (CONFIRMED on the records: a tag switch reads `StateType.<type>.TagGUID`, a flag
+//! `state.<type>.<name>`); a tag switch of a state the class does not give takes its default value.  Text that game code pushes at run
+//! time (the location) stays empty, but the widget says under which key (`bind`, the name of the binding), so that a viewer can give it.
+//!
+//! A digital sign shows the canvas its component names (`DigitalSignageComponentParams.defaultCanvas`), since the canvas of its view
+//! is an empty frame.  Not drawn: the templates a list makes its rows from (their parent is no widget of the scene), a designer's
+//! helpers (see `is_helper`), the choices of one place only the running game picks between (see `alternatives`), and a screen where nothing is left to draw, which the class then does not have.
 
 use p4k_formats::dcb::{guid_str, Dcb, Value};
 use serde_json::{json, Map, Value as Json};
 use regex::Regex;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 const COMPONENT_NAME: &str = "UIBuildingBlocksEntityComponentParams";
+const SIGNAGE_COMPONENT: &str = "DigitalSignageComponentParams";
+const STATE_COMPONENT: &str = "SInteractionStateMachineParams";
+/// The state types of a state machine whose flags a canvas reads by name.
+const METHOD_STATES: &str = "States";
+/// The bindings a canvas reads the states under: the tag of a state type's state, and a flag per state.
+const TAG_BINDING: (&str, &str) = ("statetype.", ".tagguid");
+const FLAG_BINDING: &str = "state.";
+const INPUT_TAG_SWITCH: &str = "BuildingBlocks_BindingsBooleanFromTagSwitch";
+const INPUT_INVERT: &str = "BuildingBlocks_BindingsBooleanInvert";
+const INPUT_AND: &str = "BuildingBlocks_BindingsBooleanEvaluateAnd";
+const INPUT_OR: &str = "BuildingBlocks_BindingsBooleanEvaluateOr";
+const INPUT_FLAG: &str = "BuildingBlocks_BindingsBooleanVariable";
+/// How deep the inputs of a binding are read.
+const BINDING_DEPTH: usize = 6;
+/// The name starts of the widgets a designer keeps beside the screen.
+const HELPER_PREFIXES: [&str; 3] = ["_", "REF", "DEBUG"];
+/// The part of a text key that marks a debug text, in lower case.
+const DEBUG_KEY: &str = "debug";
+const WIDGET_DISPLAY: &str = "DisplayWidget";
+/// The width and height the editor gives a new widget.
+const NEW_WIDGET_SIZE: f64 = 64.0;
 const MAIN_LAYER: &str = "_main";
 const DEFAULT_VIEW: &str = "_default";
 pub(crate) const CANVAS_STRUCT_PREFIX: &str = "BuildingBlocks_";
@@ -118,11 +145,20 @@ fn vec_of(v: Option<&Value>, keys: [&str; 2]) -> [f64; 2] {
     [num(v.and_then(|o| o.get(keys[0])), 0.0), num(v.and_then(|o| o.get(keys[1])), 0.0)]
 }
 
-/// The screen an entity class shows: its canvas record and the style record its component names, `None` without a canvas.  The
-/// view is `_default`, else the layer's default view, else its first one (a commodity kiosk names none: `Attract`, `Open`).
-fn class_screen(d: &Dcb, class: &str, resolve: &dyn Fn(Option<&Value>) -> Option<usize>) -> Option<(usize, Option<usize>)> {
+/// What an entity class says about its screen.
+struct Screen {
+    canvas: usize,
+    /// the style record its component names
+    style: Option<usize>,
+    states: States,
+}
+
+/// The screen an entity class shows, `None` without a canvas.  The view is `_default`, else the layer's default view, else its
+/// first one (a commodity kiosk names none: `Attract`, `Open`); a sign's own canvas comes before its view's.
+fn class_screen(d: &Dcb, class: &str, resolve: &dyn Fn(Option<&Value>) -> Option<usize>) -> Option<Screen> {
     let rec = d.record(*d.find_records(&format!("EntityClassDefinition.{class}"), true).first()?).ok()?;
-    let comp = d.record_components(&rec, &[COMPONENT_NAME], 4).ok()?.into_iter().next()?;
+    let component = |name| d.record_components(&rec, &[name], 5).ok().and_then(|c| c.into_iter().next());
+    let comp = component(COMPONENT_NAME)?;
     let layers = comp.get("layers")?.as_list()?;
     let layer = layers.iter().find(|l| text(l.get("layerName")) == MAIN_LAYER).or_else(|| layers.first())?;
     let views = layer.get("views").and_then(Value::as_list).unwrap_or(&[]);
@@ -131,13 +167,73 @@ fn class_screen(d: &Dcb, class: &str, resolve: &dyn Fn(Option<&Value>) -> Option
         .find(|v| text(v.get("name")) == DEFAULT_VIEW)
         .or_else(|| layer.get("defaultView").filter(|v| v.get("component").is_some()))
         .or_else(|| views.first())?;
-    let canvas = resolve(view.get("component")?.get("canvas"))?;
-    Some((canvas, resolve(comp.get("defaultStyle"))))
+    let sign = component(SIGNAGE_COMPONENT).and_then(|c| resolve(c.get("defaultCanvas")));
+    let canvas = sign.or_else(|| resolve(view.get("component")?.get("canvas")))?;
+    let states = component(STATE_COMPONENT).map(|m| States::of(&m)).unwrap_or_default();
+    Some(Screen { canvas, style: resolve(comp.get("defaultStyle")), states })
+}
+
+/// The states a class's state machine starts in, by state type.
+#[derive(Default)]
+struct States {
+    /// the UI tag of the starting state, of the state types that have one
+    tags: HashMap<String, String>,
+    /// the name of the starting state, of the state types read as flags
+    names: HashMap<String, String>,
+}
+
+impl States {
+    fn of(machine: &Value) -> States {
+        let mut out = States::default();
+        for t in machine.get("StateTypes").and_then(Value::as_list).unwrap_or(&[]) {
+            let (kind, Some(start)) = (text(t.get("StateTypeName")), t.get("DefaultState")) else { continue };
+            if let Some(tag) = start.get("uiBindingsTag").and_then(ref_guid).filter(|g| g.chars().any(|c| c != '0' && c != '-')) {
+                out.tags.insert(kind.to_ascii_lowercase(), tag.into());
+            }
+            if text(t.get("bindingsMethod")) == METHOD_STATES && !text(start.get("StateName")).is_empty() {
+                out.names.insert(kind.to_ascii_lowercase(), text(start.get("StateName")).into());
+            }
+        }
+        out
+    }
+
+    /// What a boolean binding input gives at the start, `None` when only the running game says.
+    fn value(&self, input: &Value) -> Option<bool> {
+        let parts = || input.get("inputs").and_then(Value::as_list).unwrap_or(&[]).iter().map(|i| self.value(i));
+        // `all` of the parts, or with `any` set any of them, unknown parts left open
+        let joined = |any: bool| {
+            let values: Vec<_> = parts().collect();
+            if values.contains(&Some(any)) {
+                Some(any)
+            } else {
+                values.iter().all(Option::is_some).then_some(!any)
+            }
+        };
+        match input.as_obj()?.struct_name.as_str() {
+            INPUT_TAG_SWITCH => {
+                let default = flag(input.get("defaultValue"), false);
+                // the canvases write the binding in either case
+                let key = text(input.get("input").and_then(|i| i.get("binding"))).to_ascii_lowercase();
+                let kind = key.split_once(TAG_BINDING.0).and_then(|(_, k)| k.strip_suffix(TAG_BINDING.1));
+                let tag = kind.and_then(|k| self.tags.get(k));
+                let excepted = tag.is_some_and(|t| input.get("exceptions").and_then(Value::as_list).unwrap_or(&[]).iter().filter_map(ref_guid).any(|g| g == t));
+                Some(default != excepted)
+            }
+            INPUT_INVERT => input.get("input").and_then(|i| self.value(i)).map(|v| !v),
+            INPUT_AND => joined(false),
+            INPUT_OR => joined(true),
+            INPUT_FLAG => {
+                let (kind, state) = text(input.get("binding")).split_once(FLAG_BINDING)?.1.split_once('.')?;
+                self.names.get(&kind.to_ascii_lowercase()).map(|start| start.eq_ignore_ascii_case(state))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// The canvas record an entity class shows by default, `None` when the class has no such canvas.
 pub fn class_canvas(d: &Dcb, class: &str) -> Option<usize> {
-    class_screen(d, class, &|v| ref_index(d, v)).map(|(canvas, _)| canvas)
+    class_screen(d, class, &|v| ref_index(d, v)).map(|s| s.canvas)
 }
 
 /// The GUID a reference value holds, `None` for a null one.
@@ -398,21 +494,17 @@ fn lettering(o: &mut Map<String, Json>, colour: Option<Rgba>, align: &str, size:
     }
 }
 
-/// Widgets switched by a binding, by (struct, instance) of the widget pointer: the default value of a tag switch, `None` for any
-/// other binding (a state the game sets at run time: no power, an override).
-fn default_active(d: &Dcb, ops: &[Value]) -> HashMap<(u32, u32), Option<bool>> {
+/// Widgets switched by a binding, by (struct, instance) of the widget pointer: what it gives in the starting `states`, `None` when
+/// only the running game says (no power, an override).
+fn default_active(d: &Dcb, ops: &[Value], states: &States) -> HashMap<(u32, u32), Option<bool>> {
     let mut out = HashMap::new();
     for op in ops {
         if op.as_obj().map(|o| o.struct_name.as_str()) != Some("BuildingBlocks_BindingsBooleanField") || text(op.get("field")) != "IsActive" {
             continue;
         }
         let (Some(Value::Weak(ws, wi) | Value::Strong(ws, wi)), Some(input)) = (op.get("widget"), op.get("input")) else { continue };
-        let Ok(input) = d.deref(input.clone(), 0, 1) else { continue };
-        if input.as_obj().map(|o| o.struct_name.as_str()) == Some("BuildingBlocks_BindingsBooleanFromTagSwitch") {
-            out.insert((*ws, *wi), Some(flag(input.get("defaultValue"), false)));
-        } else {
-            out.entry((*ws, *wi)).or_insert(None);
-        }
+        let Ok(input) = d.deref(input.clone(), 0, BINDING_DEPTH) else { continue };
+        out.insert((*ws, *wi), states.value(&input));
     }
     out
 }
@@ -527,6 +619,8 @@ fn animation_json(a: &Looping, base: &Base, colour: &dyn Fn(&Value) -> Option<Rg
 const STILL_BASE: &str = "Root";
 /// The widget that holds a brand's own animated attract picture.
 const ATTRACT_ANIMATION: &str = "Attract Animation";
+/// The text a canvas shows when its service fails (a "Service Error!" across a sign).
+const ERROR_TEXT: &str = "Error";
 /// The states of a terminal that asks for a login are its widgets named like this; the one nobody uses waits at the login.
 const STATE_PREFIX: &str = "Master_";
 const LOGIN_STATE: &str = "Master_LoginScreen";
@@ -548,7 +642,7 @@ fn drop_other_states(widgets: &mut [Json]) {
         }
         false
     };
-    let mut off = vec![];
+    let mut off: Vec<usize> = (0..widgets.len()).filter(|&i| widgets[i]["kind"] == WIDGET_TEXT && named(&widgets[i], ERROR_TEXT)).collect();
     for (a, holder) in widgets.iter().enumerate().filter(|(_, w)| named(w, ATTRACT_ANIMATION)) {
         if (0..widgets.len()).any(|i| draws(&widgets[i]) && under(widgets, i, a)) {
             off.extend((0..widgets.len()).filter(|&i| named(&widgets[i], STILL_BASE) && widgets[i]["parent"] == holder["parent"]));
@@ -609,6 +703,7 @@ struct Reader<'a> {
     loc: TextOf<'a>,
     brand: usize,
     resolve: &'a dyn Fn(Option<&Value>) -> Option<usize>,
+    states: &'a States,
 }
 
 impl Reader<'_> {
@@ -618,7 +713,7 @@ impl Reader<'_> {
         let (d, pal, loc) = (self.d, self.pal, self.loc);
         let items = canvas.get("scene").and_then(Value::as_list).unwrap_or(&[]);
         let ops = canvas.get("operations").and_then(Value::as_list).unwrap_or(&[]);
-        let switched = default_active(d, ops);
+        let switched = default_active(d, ops, self.states);
         let bound = text_bindings(d, ops);
         let entries = style_entries(d, canvas, self.brand, self.resolve);
         let pos_of = |id: &Value| ids.iter().position(|x| x == id);
@@ -638,6 +733,9 @@ impl Reader<'_> {
                 Face { kind: st.strip_prefix(CANVAS_STRUCT_PREFIX).unwrap_or(st), tags, parent }
             })
             .collect();
+        let debugging = debug_holders(items, &faces);
+        let open = |n: usize| ids.get(n).and_then(key_of).is_some_and(|k| switched.get(&k) == Some(&None));
+        let choices = alternatives(items, &faces, open);
         let base = out.len();
         let mut nested: Vec<(usize, usize, f64, f64)> = vec![];
         for (n, w) in items.iter().enumerate() {
@@ -661,6 +759,11 @@ impl Reader<'_> {
             };
             let animation = looping(d, w);
             let passes = passing(animation.as_ref());
+            // a list's row template hangs under a widget the scene does not list
+            let template = face.parent.is_none() && matches!(w.get("parent"), Some(Value::Weak(s, _) | Value::Strong(s, _)) if *s != NULL_INDEX);
+            let exported = flag(w.get("exportNode"), true);
+            let helper = is_helper(text(w.get("name")), exported) || !exported && debugging.contains(&n);
+            let switched_on = switched_on && !template && !helper && !choices.contains(&n);
             let active = switched_on && !passes;
             let flex = d.deref(w.get("layoutPolicy").cloned().unwrap_or(Value::Null), 0, 1).ok().filter(|f| !text(f.get("direction")).is_empty());
             let item = d.deref(w.get("layoutPolicyItem").cloned().unwrap_or(Value::Null), 0, 1).ok().filter(|i| i.as_obj().is_some());
@@ -678,7 +781,7 @@ impl Reader<'_> {
                 o.insert("passing".into(), json!(true));
             }
             // the body background fills its parent whatever size the data gives it (INFERRED: it is given 64 x 64, and whole layouts hang under it)
-            let fill = (kind == WIDGET_BODY).then(|| json!({"v": 1.0, "m": "Percent"}));
+            let fill = (kind == WIDGET_BODY || holds_a_larger_box(items, &faces, n) && got("SizeX").or(got("SizeY")).is_none()).then(|| json!({"v": 1.0, "m": "Percent"}));
             let sized = |axis: &str, key: &str, value: &str, behaviour: &str| with_limits(size_of(sizing.and_then(|s| s.get(key)), got(value), got(behaviour), scale), sizing, axis, scale);
             o.insert("w".into(), fill.clone().unwrap_or_else(|| sized("Width", "width", "SizeX", "WidthBehavior")));
             o.insert("h".into(), fill.unwrap_or_else(|| sized("Height", "height", "SizeY", "HeightBehavior")));
@@ -812,6 +915,84 @@ impl Reader<'_> {
     }
 }
 
+/// A widget the canvas does not export and names as a designer's reference picture or debug mark (INFERRED: the names; many exported
+/// pictures also sit in widgets that are not exported, so the flag alone does not say it).
+fn is_helper(name: &str, exported: bool) -> bool {
+    let name = name.to_ascii_uppercase();
+    !exported && HELPER_PREFIXES.iter().any(|p| name.starts_with(p))
+}
+
+/// The widgets of a canvas that hold, at any depth, a text with a debug key.
+fn debug_holders(items: &[Value], faces: &[Face]) -> HashSet<usize> {
+    let mut out = HashSet::new();
+    for (n, w) in items.iter().enumerate() {
+        let key = w.get("locString").or_else(|| w.get("labelProperties").and_then(|p| p.get("label")));
+        if !text(key).to_ascii_lowercase().contains(DEBUG_KEY) {
+            continue;
+        }
+        let mut at = faces[n].parent;
+        while let Some(p) = at {
+            if !out.insert(p) {
+                break;
+            }
+            at = faces.get(p).and_then(|f| f.parent);
+        }
+    }
+    out
+}
+
+/// The pictures that share their parent, size and image with another one and that only the running game switches (`open`), as the
+/// signs of a lift lobby's slots do, each a part of one sheet: which one shows is not known, so none is drawn (INFERRED).
+fn alternatives(items: &[Value], faces: &[Face], open: impl Fn(usize) -> bool) -> HashSet<usize> {
+    let mut sheets: HashMap<String, Vec<usize>> = HashMap::new();
+    for (n, w) in items.iter().enumerate().filter(|(n, _)| open(*n)) {
+        let image = text(w.get("imagePath"));
+        let size = ["width", "height"].map(|k| num(w.get("sizing").and_then(|s| s.get(k)).and_then(|v| v.get("value")), 0.0));
+        if !image.is_empty() {
+            sheets.entry(format!("{:?}{size:?}{image}", faces[n].parent)).or_default().push(n);
+        }
+    }
+    sheets.into_values().filter(|p| p.len() > 1).flatten().collect()
+}
+
+/// Whether widget `n` is a plain box left at a new widget's size, in the corner, that holds a fixed box larger than itself: a layout
+/// that was meant to fill its parent (INFERRED, as for the body background: the screen it holds would otherwise hang half outside).
+fn holds_a_larger_box(items: &[Value], faces: &[Face], n: usize) -> bool {
+    let sized = |w: &Value, key: &str| {
+        let size = w.get("sizing").and_then(|s| s.get(key));
+        (text(size.and_then(|v| v.get("behavior"))) == "Fixed").then(|| num(size.and_then(|v| v.get("value")), 0.0))
+    };
+    let both = |w: &Value| Some([sized(w, "width")?, sized(w, "height")?]);
+    let w = &items[n];
+    let in_corner = ["anchor", "pivot", "position", "positionOffset"].iter().all(|k| vec_of(w.get(k), ["x", "y"]) == [0.0, 0.0]);
+    faces[n].kind == WIDGET_DISPLAY
+        && in_corner
+        && both(w) == Some([NEW_WIDGET_SIZE; 2])
+        && items.iter().zip(faces).any(|(c, f)| f.parent == Some(n) && both(c).is_some_and(|s| s.iter().all(|&v| v > NEW_WIDGET_SIZE)))
+}
+
+/// Whether anything of the widgets is drawn: a picture, a text, a circle, a fill or a border, on an active widget under active ones.
+fn draws_something(widgets: &[Json]) -> bool {
+    let on = |w: &Json| w["active"] == true || w["passing"] == true;
+    let shown = |mut i: usize| {
+        for _ in 0..widgets.len() {
+            if !on(&widgets[i]) {
+                return false;
+            }
+            match widgets[i]["parent"].as_u64() {
+                Some(p) if (p as usize) < widgets.len() => i = p as usize,
+                _ => return true,
+            }
+        }
+        false
+    };
+    let said = |w: &Json, k: &str| w[k]["en"].as_str().is_some_and(|t| !t.is_empty());
+    widgets.iter().enumerate().any(|(i, w)| {
+        let marked = ["image", "circle"].iter().any(|k| w.get(k).is_some()) || !w["bg"].is_null() || !w["border"].is_null();
+        (marked || said(w, "label") || said(w, "caption") || w.get("bind").is_some()) && shown(i)
+    })
+}
+
 /// A canvas record's data and the pointers of its widgets.
 fn read_canvas(d: &Dcb, rec_index: usize) -> Option<(Value, Vec<Value>)> {
     let rec = d.record(rec_index).ok()?;
@@ -848,8 +1029,9 @@ pub fn canvas_json(d: &Dcb, key: &str, loc: TextOf) -> Option<Json> {
     let (class, own) = key.split_once(STYLE_MARK).map_or((key, None), |(c, g)| (c, Some(g)));
     let guids = guid_index(d);
     let resolve = |v: Option<&Value>| v.and_then(ref_guid).and_then(|g| guids.get(g).copied());
-    let (mut rec_index, style) = class_screen(d, class, &resolve)?;
-    let style = own.and_then(|g| guids.get(g).copied()).or(style);
+    let screen = class_screen(d, class, &resolve)?;
+    let mut rec_index = screen.canvas;
+    let style = own.and_then(|g| guids.get(g).copied()).or(screen.style);
     let (mut canvas, mut ids) = read_canvas(d, rec_index)?;
     // the brand is the class's own style, else one picked from the canvas the class names
     let (brand_rec, brand) = match style {
@@ -863,9 +1045,12 @@ pub fn canvas_json(d: &Dcb, key: &str, loc: TextOf) -> Option<Json> {
     let size = canvas.get("size");
     let colours: Map<String, Json> = PALETTE_ORDER.iter().filter_map(|n| pal.get(n).map(|c| (n.to_string(), json!(c)))).collect();
     let mut widgets = vec![];
-    Reader { d, pal: &pal, loc, brand: brand_rec, resolve: &resolve }.widgets(&canvas, &ids, -1, 1.0, 0, &mut widgets);
+    Reader { d, pal: &pal, loc, brand: brand_rec, resolve: &resolve, states: &screen.states }.widgets(&canvas, &ids, -1, 1.0, 0, &mut widgets);
     drop_doubled_texts(&mut widgets);
     drop_other_states(&mut widgets);
+    if !draws_something(&widgets) {
+        return None;
+    }
     Some(json!({
         "class": key,
         "canvas": d.record_name(rec_index).ok()?.rsplit('.').next().unwrap_or(""),
@@ -1069,11 +1254,85 @@ pub(crate) mod tests {
     #[test]
     fn a_widget_bound_to_a_state_has_no_default() {
         let d = empty_dcb();
-        let op = |widget: u32, input: &str| {
-            let fields = [("field", Value::Str("IsActive".into())), ("widget", Value::Weak(1, widget)), ("input", obj(input, &[("defaultValue", Value::Bool(true))]))];
+        let op = |widget: u32, input: Value| {
+            let fields = [("field", Value::Str("IsActive".into())), ("widget", Value::Weak(1, widget)), ("input", input)];
             obj("BuildingBlocks_BindingsBooleanField", &fields)
         };
-        let out = default_active(&d, &[op(1, "BuildingBlocks_BindingsBooleanFromTagSwitch"), op(2, "Other")]);
+        let switch = obj(INPUT_TAG_SWITCH, &[("defaultValue", Value::Bool(true))]);
+        let out = default_active(&d, &[op(1, switch), op(2, obj("Other", &[]))], &States::default());
         assert_eq!((out.get(&(1, 1)), out.get(&(1, 2))), (Some(&Some(true)), Some(&None)));
+    }
+
+    #[test]
+    fn bindings_read_the_states_the_machine_starts_in() {
+        let str_ = |s: &str| Value::Str(s.into());
+        let state = |name: &str, tag: &str| obj("S", &[("StateName", str_(name)), ("uiBindingsTag", Value::Ref(0, tag.into()))]);
+        let kind = |name: &str, method: &str, start: Value| obj("T", &[("StateTypeName", str_(name)), ("bindingsMethod", str_(method)), ("DefaultState", start)]);
+        let types = vec![kind("Power", "UiTag", state("Off", "a1")), kind("Login", METHOD_STATES, state("Out", "00"))];
+        let states = States::of(&obj("M", &[("StateTypes", Value::List(types))]));
+        let read = |key: &str| obj("BuildingBlocks_BindingsStringVariable", &[("binding", str_(key))]);
+        let switch = |default: bool| {
+            let fields = [("defaultValue", Value::Bool(default)), ("exceptions", Value::List(vec![Value::Ref(1, "a1".into())])), ("input", read("Terminal/StateType.Power.TagGUID"))];
+            obj(INPUT_TAG_SWITCH, &fields)
+        };
+        assert_eq!((states.value(&switch(false)), states.value(&switch(true))), (Some(true), Some(false)));
+        let lower = [("exceptions", Value::List(vec![Value::Ref(1, "a1".into())])), ("input", read("statetype.power.tagguid"))];
+        assert_eq!(states.value(&obj(INPUT_TAG_SWITCH, &lower)), Some(true));
+        let flagged = |key: &str| obj(INPUT_FLAG, &[("binding", str_(key))]);
+        assert_eq!(states.value(&flagged("state.Login.Out")), Some(true));
+        assert_eq!(states.value(&flagged("Terminal/state.login.In")), Some(false));
+        let unknown = flagged("state.Bar.Done");
+        assert_eq!(states.value(&unknown), None);
+        let join = |name: &str, parts: [Value; 2]| states.value(&obj(name, &[("inputs", Value::List(parts.to_vec()))]));
+        assert_eq!(join(INPUT_AND, [switch(true), unknown.clone()]), Some(false));
+        assert_eq!(join(INPUT_AND, [switch(false), unknown.clone()]), None);
+        assert_eq!(join(INPUT_OR, [switch(false), unknown.clone()]), Some(true));
+        assert_eq!(join(INPUT_OR, [switch(true), switch(true)]), Some(false));
+        assert_eq!(states.value(&obj(INPUT_INVERT, &[("input", switch(true))])), Some(true));
+    }
+
+    #[test]
+    fn a_designers_helper_is_one_that_is_not_exported_and_named_so() {
+        assert!(is_helper("_debug", false) && is_helper("REF___Magenta", false) && is_helper("Debug Edge", false));
+        assert!(!is_helper("_debug", true) && !is_helper("Tote Bag Base", false));
+    }
+
+    #[test]
+    fn a_new_sized_box_around_a_larger_one_fills_its_parent() {
+        let size = |v: f32| obj("S", &[("value", Value::Float(v.into())), ("behavior", Value::Str("Fixed".into()))]);
+        let boxed = |v: f32| obj("W", &[("sizing", obj("S", &[("width", size(v)), ("height", size(v))]))]);
+        let items = [boxed(64.0), boxed(500.0)];
+        let face = |parent| Face { kind: WIDGET_DISPLAY, tags: vec![], parent };
+        let faces = [face(None), face(Some(0))];
+        assert!(holds_a_larger_box(&items, &faces, 0));
+        assert!(!holds_a_larger_box(&items, &faces, 1));
+        assert!(!holds_a_larger_box(&[boxed(64.0), boxed(8.0)], &faces, 0));
+    }
+
+    #[test]
+    fn choices_of_one_sheet_are_those_only_the_game_switches() {
+        let of = |image: &str| obj("W", &[("imagePath", Value::Str(image.into()))]);
+        let items = [of("a"), of("a"), of("b"), of("a")];
+        let face = || Face { kind: WIDGET_IMAGE, tags: vec![], parent: None };
+        let faces = [face(), face(), face(), face()];
+        assert_eq!(alternatives(&items, &faces, |n| n < 3), HashSet::from([0, 1]));
+    }
+
+    #[test]
+    fn a_debug_text_marks_what_holds_it() {
+        let text_of = |k: &str| obj("W", &[("locString", Value::Str(k.into()))]);
+        let face = |parent| Face { kind: WIDGET_TEXT, tags: vec![], parent };
+        let items = [text_of(""), text_of(""), text_of("@a_DEBUG_1"), text_of("@b")];
+        let faces = [face(None), face(Some(0)), face(Some(1)), face(None)];
+        assert_eq!(debug_holders(&items, &faces), HashSet::from([0, 1]));
+    }
+
+    #[test]
+    fn a_screen_with_nothing_to_draw_is_none() {
+        let mut all = [widget("Root", -1, false), widget("Picture", 0, true)];
+        assert!(draws_something(&all));
+        all[0]["active"] = json!(false);
+        assert!(!draws_something(&all));
+        assert!(!draws_something(&[widget("Box", -1, false)]));
     }
 }
