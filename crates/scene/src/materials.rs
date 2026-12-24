@@ -1710,7 +1710,8 @@ impl<'a> MatRegistry<'a> {
             _ => 0.5,
         } * l.gloss_mult;
         // PaletteTint (0..3): which palette entry tints the layer (CONFIRMED).  Whether the diffuse and / or the specular is tinted
-        // follows the layer's TintMode, which is INFERRED (0 = both, 1 = diffuse, 2 = specular)
+        // follows the layer's TintMode, which is INFERRED (0 = both, 1 = diffuse, 2 = specular); `layer_specular` does the same
+        // for the layer entry's own TintColor
         let tex_i = match &tex {
             Some(t) => self.texture(t, ""),
             None => -1,
@@ -1718,7 +1719,7 @@ impl<'a> MatRegistry<'a> {
         Some(json!({"tint": g4(&tint), "tiling": rnd(tiling, 4), "pal": l.palette_tint,
                     "pd": if mode == 0 || mode == 1 { 1 } else { 0 }, "ps": if mode == 0 || mode == 2 { 1 } else { 0 },
                     "tex": tex_i, "ng": ng,
-                    "spec": f.as_ref().map_or(json!([0.04, 0.04, 0.04]), |f| g4(&f.specular)),
+                    "spec": f.as_ref().map_or(json!([0.04, 0.04, 0.04]), |f| g4(&layer_specular(mode, l.tint, f.specular))),
                     "gloss": rnd(gloss.min(1.0), 3)}))
     }
 
@@ -2099,6 +2100,17 @@ fn layer_diffuse(mode: i64, entry_tint: [f64; 3], layer: [f64; 3], owner: [f64; 
     std::array::from_fn(|k| if tinted { entry_tint[k] } else { 1.0 } * layer[k] * owner[k])
 }
 
+/// The TintMode of a metal layer file: its tint colours what the layer reflects, its diffuse stays its own.
+const SPECULAR_TINT_MODE: i64 = 2;
+
+/// The specular colour of a layer of a layered material: the layer file's own, times the TintColor of the material's layer entry
+/// for a metal (TintMode 2).  INFERRED from the files: such a layer has a black Diffuse, and colour variants without a tint palette
+/// give it a coloured TintColor (gilded armour: a gold tint on brushed iron; anodised parts: red, blue), which can show nowhere else.
+fn layer_specular(mode: i64, entry_tint: [f64; 3], layer: [f64; 3]) -> [f64; 3] {
+    let tinted = mode == SPECULAR_TINT_MODE;
+    std::array::from_fn(|k| if tinted { entry_tint[k] } else { 1.0 } * layer[k])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2109,6 +2121,14 @@ mod tests {
         assert_eq!(layer_diffuse(2, tint, [0.0; 3], white), [0.0; 3]); // a metal: dark, coloured by the palette's specular
         assert_eq!(layer_diffuse(2, tint, [0.5; 3], white), [0.5; 3]); // not multiplied by the entry's TintColor
         assert_eq!(layer_diffuse(1, tint, [0.5; 3], [0.5; 3]), [0.125, 0.1, 0.075]);
+    }
+
+    #[test]
+    fn a_metal_layer_reflects_the_colour_of_its_tint() {
+        let (gold, iron) = ([0.8, 0.5, 0.25], [0.5, 0.5, 0.5]);
+        assert_eq!(layer_specular(2, gold, iron), [0.4, 0.25, 0.125]);
+        assert_eq!(layer_specular(1, gold, iron), iron); // paint: the tint is its diffuse colour
+        assert_eq!(layer_specular(0, gold, iron), iron);
     }
 
     #[test]
