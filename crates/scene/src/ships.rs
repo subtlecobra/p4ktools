@@ -491,10 +491,18 @@ impl<'a> Ships<'a> {
     ) -> Vec<TreeNode> {
         let mut out = vec![];
         let helpers = self.port_helpers(parent_cls);
-        for e in entries {
-            let Dv::Obj(eo) = e else { continue };
-            let mut ecls = self.items.entry_class(eo);
-            let port = eo.get("itemPortName").and_then(Dv::as_str).unwrap_or("").to_lowercase();
+        let listed: Vec<(Option<&p4k_formats::dcb::Obj>, String)> = entries
+            .iter()
+            .filter_map(|e| match e {
+                Dv::Obj(eo) => Some((Some(eo), eo.get("itemPortName").and_then(Dv::as_str).unwrap_or("").to_string())),
+                _ => None,
+            })
+            .collect();
+        // Swaps may fill ports the loadout leaves unlisted (a port empty by default, or one only a swapped-in item has).
+        let unlisted = swaps.map_or_else(Vec::new, |s| unlisted_ports(s, path, listed.iter().map(|(_, port)| port.as_str())));
+        for (eo, name) in listed.into_iter().chain(unlisted.into_iter().map(|port| (None, port))) {
+            let mut ecls = eo.map_or_else(String::new, |eo| self.items.entry_class(eo));
+            let port = name.to_lowercase();
             let here = if path.is_empty() { port.clone() } else { format!("{}/{}", path, port) };
             let swapped = swaps.map_or(false, |s| s.get(&here).map_or(false, |c| *c != ecls));
             if swapped {
@@ -506,13 +514,13 @@ impl<'a> Ships<'a> {
                 None => (None, None),
             };
             if at.is_none() {
-                if inherited {
+                if inherited || eo.is_none() {
                     continue; // an item's own default loadout is only shown where its model has the port node
                 }
                 *unplaced += 1;
             }
             let m = at.map(|at| compose(&parent_matrix, &at));
-            let mut sub: Option<Vec<Dv>> = match eo.get("loadout") {
+            let mut sub: Option<Vec<Dv>> = match eo.and_then(|eo| eo.get("loadout")) {
                 Some(l @ Dv::Obj(_)) => {
                     let ent = list(l.get("entries"));
                     Some(ent.to_vec())
@@ -542,7 +550,7 @@ impl<'a> Ships<'a> {
             let kids = self.build(sub.as_deref().unwrap_or(&[]), child_nodes, m.unwrap_or(IDENT), depth + 1, &ecls, inh, &here, unplaced, swaps, accept);
             if !ecls.is_empty() || !kids.is_empty() {
                 out.push(TreeNode {
-                    port: eo.get("itemPortName").and_then(Dv::as_str).unwrap_or("").to_string(),
+                    port: name,
                     cls: ecls,
                     children: kids,
                     geo: geo.clone(),
@@ -630,6 +638,20 @@ impl<'a> Ships<'a> {
     }
 }
 
+/// The ports directly below `path` that `swaps` fills and `listed` does not name, in order.
+fn unlisted_ports<'a>(swaps: &HashMap<String, String>, path: &str, listed: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let listed: std::collections::HashSet<String> = listed.map(str::to_lowercase).collect();
+    let mut out: Vec<String> = swaps
+        .iter()
+        .filter(|(_, cls)| !cls.is_empty())
+        .filter_map(|(key, _)| if path.is_empty() { Some(key.as_str()) } else { key.strip_prefix(path)?.strip_prefix('/') })
+        .filter(|port| !port.contains('/') && !listed.contains(*port))
+        .map(str::to_string)
+        .collect();
+    out.sort();
+    out
+}
+
 /// Sets `sel` on every node of a placed loadout tree: 'own' = the node has a model placed on the hull; 'kids' = no model of its own but
 /// items below it have; 'parent' = unplaced but an ancestor is; 'none' = nothing to show.  Returns True when anything is placed.
 pub fn mark_selectable(nodes: &mut [TreeNode], anc: bool) -> bool {
@@ -693,6 +715,17 @@ mod gear_tests {
 #[cfg(test)]
 mod mount_tests {
     use super::*;
+
+    #[test]
+    fn a_swap_fills_a_port_the_loadout_does_not_list() {
+        let swaps: HashMap<String, String> = [("hardpoint_a", "X"), ("hardpoint_b", "Y"), ("hardpoint_c", ""), ("hardpoint_a/slot", "Z")]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect();
+        assert_eq!(unlisted_ports(&swaps, "", ["Hardpoint_A"].into_iter()), vec!["hardpoint_b"]);
+        assert_eq!(unlisted_ports(&swaps, "hardpoint_a", std::iter::empty()), vec!["slot"]);
+        assert!(unlisted_ports(&swaps, "hardpoint_b", std::iter::empty()).is_empty());
+    }
 
     #[test]
     fn a_port_mounts_at_its_helper_with_the_offset_else_at_its_own_node() {
