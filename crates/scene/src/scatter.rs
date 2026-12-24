@@ -6,6 +6,9 @@
 //! the bedrock gate; the first that passes spawns its brush items, each `nNumInstances` times with its own slope gate, offsets,
 //! scale, turn and lean.
 //!
+//! The climate a table is read at is moved by the ecosystem's climate texture, as the engine's ground shader moves it (the size
+//! of the move is INFERRED).
+//!
 //! NOT the game's: the candidate lattice is a jittered square grid on a cube face (the engine uses its own point patterns and
 //! per-point seeds, which were not recovered, so no object is where the game has that very one); an item of spawn level `L` is taken
 //! from the lattice of spacing `4.5 * 2^L` m (the engine gates levels by the spawn cell's level of detail; this spacing is INFERRED);
@@ -43,6 +46,12 @@ const MASK_KEY: &str = "ObjectPresetSpawnMask";
 const PRESET_SUFFIX: &str = ".opr";
 /// The widest climate map read.
 const CLIMATE_SIDE: usize = 2048;
+const SHIFT_KEY: &str = "ecoSystemClimateTexture";
+/// The widest climate texture of a class read (the game's are 1024).
+const SHIFT_SIDE: usize = 512;
+/// How far, in the climate maps' 0..255, a texel a whole unit from the middle moves a value: a quarter of the table. INFERRED:
+/// the shader takes it from the planet's parameters.
+const SHIFT_SPAN: f64 = 0.25 * 255.0;
 /// The multiplier and increment of the engine's per-point generator.
 const LCG_MUL: u64 = 0x343fd;
 const LCG_ADD: u64 = 0x269ec3;
@@ -96,6 +105,8 @@ pub struct Scatter {
     brushes: Vec<Blend>,
     /// The presets by their index in `uniqueObjectPresetsGUIDs`.
     presets: Vec<Option<ObjectPreset>>,
+    /// The climate texture of each class (two bytes a texel: the shifts of the two climate values about 128): its side and texels.
+    shifts: Vec<Option<(usize, Vec<u8>)>>,
     /// The spawn mask of each class: its side and bytes.
     masks: Vec<Option<(usize, Vec<u8>)>>,
     /// The ground tint of each table cell, mixed over its brush's blend: linear RGB times its weight, and the weight.
@@ -137,6 +148,21 @@ fn mask_of(p4k: &P4k, eco: &ps::Eco) -> Option<(usize, Vec<u8>)> {
     (side > 0 && side * side == bytes.len()).then_some((side, bytes))
 }
 
+/// The climate texture of a class (`ecoSystemClimateTexture`, the shader's `AlbedoEcoSystem`), red and green.
+fn shift_of(p4k: &P4k, eco: &ps::Eco) -> Option<(usize, Vec<u8>)> {
+    let (_, file) = eco.textures.iter().find(|(k, _)| k == SHIFT_KEY)?;
+    let file = file.replace('\\', "/");
+    let stem = file.rsplit_once('.').map_or(file.as_str(), |x| x.0);
+    let tex = DdsTexture::new(p4k, p4k.find_path(&format!("{MASK_FOLDER}{stem}.dds"), ".dds")?, false).ok()?;
+    let (_, w, h, px) = level_rgba(&tex, SHIFT_SIDE)?;
+    (w == h && w > 0).then(|| (w, px.as_chunks::<4>().0.iter().flat_map(|c| [c[0], c[1]]).collect()))
+}
+
+/// A climate value moved by an ecosystem's texel, as the engine's ground shader does: `climate + (texel - 0.5) * SHIFT_SPAN`.
+fn shifted(climate: u8, shift: f64) -> u8 {
+    (f64::from(climate) + shift * SHIFT_SPAN).round().clamp(0.0, 255.0) as u8
+}
+
 /// The scatter of a body, or None when its definition lacks a table or the climate map. `ecos` as in `planetsurface::class_slots`.
 pub fn load(p4k: &P4k, files: &BodyFiles, def: &Value, ecos: &HashMap<String, ps::Eco>) -> Option<Scatter> {
     let preset_lut = lut_bytes(&def["data"]["objectPresetLUT"])?;
@@ -153,6 +179,7 @@ pub fn load(p4k: &P4k, files: &BodyFiles, def: &Value, ecos: &HashMap<String, ps
     let tint = tints(&preset_lut, &brush_lut, &brushes, &presets);
     let (slots, _) = ps::class_slots(def, ecos);
     let masks = slots.iter().map(|s| s.eco.and_then(|e| mask_of(p4k, e))).collect();
+    let shifts = slots.iter().map(|s| s.eco.and_then(|e| shift_of(p4k, e))).collect();
     let seed = files.id.bytes().fold(0u64, |h, b| mix(h ^ u64::from(b)));
     Some(Scatter {
         climate: (w, h, climate),
@@ -161,6 +188,7 @@ pub fn load(p4k: &P4k, files: &BodyFiles, def: &Value, ecos: &HashMap<String, ps
         brushes,
         tint,
         presets,
+        shifts,
         masks,
         bedrock_cutoff: ps::bedrock_slope_cutoff(def).unwrap_or(f64::INFINITY),
         seed,
@@ -330,18 +358,34 @@ fn axes(up: [f64; 3], normal: [f64; 3], k: f64, yaw: f64, scale: f64) -> [[f64; 
 }
 
 impl Scatter {
-    /// The table cell of a unit direction: the climate map's `(R, G)` there.
-    fn cell(&self, d: [f64; 3]) -> usize {
+    /// How the ecosystems about `d` move the two climate values there (texel values minus their middle), blended and tiled as
+    /// their heights are. It is what mixes neighbouring presets into patches.
+    fn shift(&self, field: &HeightField, d: [f64; 3]) -> [f64; 2] {
+        let (u, v) = planet_uv(d);
+        [0, 1].map(|channel| {
+            field.blend_tiles(d, u, v, |class, x, y| match self.shifts.get(class).and_then(Option::as_ref) {
+                Some((side, texels)) => {
+                    let texel = |c: f64| ((c.rem_euclid(1.0) * *side as f64) as usize).min(side - 1);
+                    f64::from(texels[(texel(y) * side + texel(x)) * 2 + channel]) / 255.0 - 0.5
+                }
+                None => 0.0,
+            })
+        })
+    }
+
+    /// The table cell of a unit direction: the climate map's `(R, G)` there, moved by the ecosystems.
+    fn cell(&self, field: &HeightField, d: [f64; 3]) -> usize {
         let (w, h, px) = &self.climate;
         let (u, v) = planet_uv(d);
         let (x, y) = ((u * *w as f64) as usize % (*w).max(1), ((v * *h as f64) as usize).min(h.saturating_sub(1)));
         let t = (y * *w + x) * 2;
-        (px[t + 1] as usize >> 1) * ps::LUT_SIDE + (px[t] as usize >> 1)
+        let [r, g] = self.shift(field, d);
+        (usize::from(shifted(px[t + 1], g)) >> 1) * ps::LUT_SIDE + (usize::from(shifted(px[t], r)) >> 1)
     }
 
     /// The preset index at a unit direction: the table's value, with the painted brush's substitution (`pick` in 0..1).
-    fn preset_index(&self, d: [f64; 3], pick: f64) -> u8 {
-        let at = self.cell(d);
+    fn preset_index(&self, field: &HeightField, d: [f64; 3], pick: f64) -> u8 {
+        let at = self.cell(field, d);
         let value = self.preset_lut[at];
         let Some(entry) = blend_of(&self.brushes, self.brush_lut[at], value) else { return value };
         let mut left = pick * entry.iter().map(|e| e.1).sum::<f64>();
@@ -355,18 +399,19 @@ impl Scatter {
     }
 
     /// The ground tint at a unit direction, between the four climate texels about it: linear RGB times its weight, and the weight.
-    pub fn ground_tint(&self, d: [f64; 3]) -> [f64; 4] {
+    pub fn ground_tint(&self, field: &HeightField, d: [f64; 3]) -> [f64; 4] {
         let (w, h, px) = &self.climate;
         let (u, v) = planet_uv(d);
         let (x, y) = (u * *w as f64 - 0.5, (v * *h as f64 - 0.5).clamp(0.0, (*h - 1) as f64));
         let (x0, y0) = (x.floor(), y.floor());
         let (fx, fy) = (x - x0, y - y0);
+        let [r, g] = self.shift(field, d);
         let mut out = [0.0; 4];
         for (k, weight) in [(1.0 - fx) * (1.0 - fy), fx * (1.0 - fy), (1.0 - fx) * fy, fx * fy].into_iter().enumerate() {
             let xi = (x0 as i64 + (k & 1) as i64).rem_euclid(*w as i64) as usize;
             let yi = (y0 as i64 + (k >> 1) as i64).clamp(0, *h as i64 - 1) as usize;
             let t = (yi * *w + xi) * 2;
-            let tint = self.tint[(px[t + 1] as usize >> 1) * ps::LUT_SIDE + (px[t] as usize >> 1)];
+            let tint = self.tint[(usize::from(shifted(px[t + 1], g)) >> 1) * ps::LUT_SIDE + (usize::from(shifted(px[t], r)) >> 1)];
             out.iter_mut().zip(tint).for_each(|(o, t)| *o += t * weight);
         }
         out
@@ -393,7 +438,7 @@ impl Scatter {
                 continue;
             }
             let mut rng = Rng(seed);
-            let index = self.preset_index(d, rng.next());
+            let index = self.preset_index(field, d, rng.next());
             let Some(preset) = self.presets.get(index as usize).and_then(Option::as_ref) else { continue };
             // nothing of this level anywhere in the preset: the ground need not be read
             if !preset.groups.iter().any(|g| g.brush.iter().any(|b| b.mip_level == level)) {
@@ -440,7 +485,7 @@ impl Scatter {
                 continue;
             }
             let mut rng = Rng(seed);
-            let index = self.preset_index(d, rng.next());
+            let index = self.preset_index(field, d, rng.next());
             let Some(preset) = self.presets.get(index as usize).and_then(Option::as_ref) else { continue };
             if preset.groups.iter().all(|g| g.ground.is_empty()) {
                 continue;
@@ -475,6 +520,13 @@ impl Scatter {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_ecosystems_texel_moves_a_climate_value_by_up_to_an_eighth_of_the_table() {
+        assert_eq!(shifted(100, 0.0), 100);
+        assert_eq!((shifted(100, 0.5), shifted(100, -0.5)), (132, 68));
+        assert_eq!((shifted(250, 0.5), shifted(5, -0.5)), (255, 0));
+    }
 
     fn group(probability: f64, bedrock: bool) -> Value {
         json!({"name": format!("p{probability}"), "probability": probability, "Advanced Properties": {"bBedrockOnly": bedrock, "fMaxSpawnMask": 0.5}})

@@ -10,7 +10,8 @@
 //!   compatibility with the cache keys; decoding is fast here, but the viewer's own quality slider and the PNG fallback cap of 512 are
 //!   part of the contract);
 //! * `chan` "ng" (ddna normal + gloss packed), "hw" (hue/AO/luminance + wear map in the alpha), "ao" (macro AO map as hue/AO/luminance),
-//!   "or" (HairPBR opacity as alpha), "a" (the alpha / gloss companion file `.dds.a`).
+//!   "or" (HairPBR opacity as alpha), "a" (the alpha / gloss companion file `.dds.a`), "lut:<row>" (a `%LUT_TINTING` diffuse map
+//!   coloured by that row of the tint table).
 //!
 //! `size` is snapped to the nearest of `TEX_SIZES` (64 .. 4096) so the cache stays small.  `TextureHost` keeps an in-memory
 //! cache.
@@ -23,7 +24,7 @@ use p4k_formats::dds;
 use p4k_formats::png::png_rgba;
 use p4k::P4k;
 
-use crate::textures::{level_rgba, ng_png, opacity_png, texture_base, DdsTexture};
+use crate::textures::{level_rgba, ng_png, opacity_png, texture_base, tinted_png, DdsTexture, TINT_CHANNEL};
 
 /// A served texture is kept by its source, the other names it was asked under and its size.
 type ServedKey = (TexRef, Vec<String>, usize);
@@ -205,6 +206,9 @@ pub fn build_texture(p4k: &P4k, e: &TexRef, accept: &[&str], size: usize) -> Opt
         "hw" => return build_hw(p4k, &e.path, &e.wear, size),
         "ao" => return build_ao(p4k, &e.path, size),
         _ => {}
+    }
+    if let Some(row) = e.chan.strip_prefix(TINT_CHANNEL) {
+        return tinted_png(p4k, &base, row.parse().ok()?, size.min(TEX_PNG_MAX)).map(|g| ("image/png", Arc::new(g.2)));
     }
     let alpha = e.chan == "a";
     let ent = p4k.find_path(&format!("{}{}", base, if alpha { ".dds.a" } else { ".dds" }), if alpha { ".a" } else { ".dds" })?;

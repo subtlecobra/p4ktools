@@ -203,6 +203,36 @@ pub fn load_texture(p4k: &P4k, tex_path: &str, max_dim: usize) -> Option<LoadedT
     Some(LoadedTexture { fmt: "png", w: tw, h: th, data: png_rgba(tw as u32, th as u32, &dds::decode_bc(name, &data, tw, th)), srgb: false })
 }
 
+/// The colour table of `%LUT_TINTING` surfaces (the shader's `TintColorMap`): row `GradientIndex` is a gradient read by the grey
+/// value of the diffuse map.  INFERRED from the data (the grey "diffx" maps, rows named like their materials, column 0 a marker)
+/// and not from the shader, whose sampling was not decompiled.
+pub const TINT_LUT: &str = "Data/Textures/planets/flora/gradient_objects.dds";
+/// The `chan` of a tinted texture is this and then the row.
+pub const TINT_CHANNEL: &str = "lut:";
+
+/// Replaces each grey texel by the colour of `row` (RGBA per column) at its red value; the alpha (the cut-out) stays.
+pub fn tint_by_row(px: &mut [u8], row: &[u8]) {
+    let columns = row.len() / 4;
+    if columns == 0 {
+        return;
+    }
+    for p in px.as_chunks_mut::<4>().0 {
+        let x = (usize::from(p[0]) * columns / 256).min(columns - 1) * 4;
+        p[..3].copy_from_slice(&row[x..x + 3]);
+    }
+}
+
+/// The diffuse map at `path` coloured by row `row` of the tint table, largest mip with both sides <= `cap`, as PNG.
+pub fn tinted_png(p4k: &P4k, path: &str, row: usize, cap: usize) -> Option<(usize, usize, Vec<u8>)> {
+    let lut = DdsTexture::new(p4k, p4k.find_path(TINT_LUT, ".dds")?, false).ok()?;
+    let (_, lw, lh, table) = level_rgba(&lut, usize::MAX)?;
+    let line = table.get(row.min(lh.checked_sub(1)?) * lw * 4..)?.get(..lw * 4)?;
+    let tex = open_dds(p4k, &texture_base(path))?;
+    let (_, w, h, mut px) = level_rgba(&tex, cap)?;
+    tint_by_row(&mut px, line);
+    Some((w, h, png_rgba(w as u32, h as u32, &px)))
+}
+
 /// (level, w, h, RGBA) of the largest mip of `tex` with both sides <= `cap` that is available; None for a format that is not decoded.
 pub fn level_rgba(tex: &DdsTexture, cap: usize) -> Option<(usize, usize, usize, Vec<u8>)> {
     if !dds::DECODABLE.contains(&tex.format.name) {
@@ -308,6 +338,15 @@ pub fn cutout_coverage(p4k: &P4k, path: &str, cut: f64) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_grey_texel_takes_the_rows_colour_and_keeps_its_alpha() {
+        // a row of two columns: red, then blue
+        let row = [200, 10, 0, 255, 0, 20, 250, 255];
+        let mut px = vec![10, 10, 10, 7, 200, 200, 200, 255];
+        tint_by_row(&mut px, &row);
+        assert_eq!(px, [200, 10, 0, 7, 0, 20, 250, 255]);
+    }
 
     #[test]
     fn the_mean_colour_is_taken_in_linear_light() {

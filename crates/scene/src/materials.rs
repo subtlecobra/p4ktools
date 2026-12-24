@@ -91,6 +91,12 @@ fn r4s(c: &[f64]) -> Value {
     Value::Array(c.iter().map(|&x| json!(rnd(x, 4))).collect())
 }
 
+/// The `chan` the diffuse map of `s` is asked with: the tint table's row for a `%LUT_TINTING` material, else the map as it is.
+fn tint_channel(s: &Sub) -> String {
+    let row = if gen_has(&s.gen_mask, "LUT_TINTING") { param(&s.params, "GradientIndex").and_then(|v| v.parse::<u16>().ok()) } else { None };
+    row.map_or(String::new(), |r| format!("{}{}", textures::TINT_CHANNEL, r))
+}
+
 fn param<'a>(params: &'a [(String, String)], k: &str) -> Option<&'a str> {
     params.iter().find(|(pk, _)| pk == k).map(|(_, v)| v.as_str())
 }
@@ -715,6 +721,10 @@ impl<'a> MatRegistry<'a> {
             let got = if chan == "ng" { textures::ng_png(p4k, &texture_base(path), max_tex) } else { textures::opacity_png(p4k, &texture_base(path), max_tex) }?;
             return Some(json!({"fmt": "png", "w": got.0, "h": got.1, "srgb": false, "d": b64(&got.2)}));
         }
+        if let Some(row) = chan.strip_prefix(textures::TINT_CHANNEL) {
+            let got = textures::tinted_png(p4k, path, row.parse().ok()?, max_tex)?;
+            return Some(json!({"fmt": "png", "w": got.0, "h": got.1, "srgb": false, "d": b64(&got.2)}));
+        }
         let t = textures::load_texture(p4k, path, max_tex)?;
         Some(json!({"fmt": t.fmt, "w": t.w, "h": t.h, "srgb": t.srgb, "d": b64(&t.data)}))
     }
@@ -767,7 +777,7 @@ impl<'a> MatRegistry<'a> {
         let mut want: Vec<(String, String)> = vec![];
         if let Some(d) = &s.diffuse_tex {
             if !hair {
-                want.push((d.clone(), String::new()));
+                want.push((d.clone(), tint_channel(s)));
             }
         }
         if hair {
@@ -851,7 +861,9 @@ impl<'a> MatRegistry<'a> {
     fn describe(&mut self, s: &Sub) -> Value {
         let hair = hairpbr_params(s);
         self.prefetch(s, hair.is_some());
-        let tex = colour_texture(s, hair.is_some()).map_or(-1, |d| self.texture(d, ""));
+        // a hair card's picture is its opacity map, which the tint table has nothing to do with
+        let chan = if hair.is_some() { String::new() } else { tint_channel(s) };
+        let tex = colour_texture(s, hair.is_some()).map_or(-1, |d| self.texture(d, &chan));
         let sh = s.shader.as_str();
         let mut mat = Map::new();
         mat.insert("name".into(), json!(s.name));
@@ -2122,6 +2134,14 @@ fn layer_specular(mode: i64, entry_tint: [f64; 3], layer: [f64; 3]) -> [f64; 3] 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tinted_material_asks_for_its_row_of_the_table() {
+        let mut s = Sub { gen_mask: "%NORMAL_MAP%LUT_TINTING".into(), params: vec![("GradientIndex".into(), "34".into())], ..Sub::default() };
+        assert_eq!(tint_channel(&s), "lut:34");
+        s.gen_mask = "%NORMAL_MAP".into();
+        assert_eq!(tint_channel(&s), "");
+    }
 
     #[test]
     fn untinted_layers_keep_their_own_diffuse() {
