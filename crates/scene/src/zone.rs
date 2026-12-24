@@ -584,7 +584,7 @@ fn gidx_get<'a>(p4k: &'a P4k, path: &str) -> Option<&'a p4k::Entry> {
     let key = path.replace('\\', "/").to_lowercase();
     let key = key.trim_start_matches('/').to_string();
     for k in [key.clone(), format!("data/{}", key)] {
-        for ext in [".cgf", ".cga"] {
+        for ext in [".cgf", ".cga", ".skin"] {
             if let Some(&i) = p4k.lower_index(ext).map.get(&k) {
                 return Some(&p4k.entries[i]);
             }
@@ -1065,7 +1065,7 @@ fn compile_decals(stats: &Stats, reg: &mut MatRegistry) -> (Vec<u8>, Vec<Value>,
 /// ship spec + compile 0.83 s without, 0.40 s after it.
 pub fn warm(p4k: &P4k, items: Option<&ItemMaterials>) {
     let t0 = std::time::Instant::now();
-    const EXTS: [&str; 12] = [".cgf", ".cgfm", ".cga", ".cgam", ".caf", ".dds", ".mtl", ".xml", ".socpak", ".chrparams", ".adb", ".dba"];
+    const EXTS: [&str; 14] = [".cgf", ".cgfm", ".cga", ".cgam", ".skin", ".skinm", ".caf", ".dds", ".mtl", ".xml", ".socpak", ".chrparams", ".adb", ".dba"];
     rayon::join(
         || {
             EXTS.par_iter().for_each(|x| {

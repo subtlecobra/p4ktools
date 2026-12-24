@@ -218,7 +218,10 @@ pub const IDENT: [f64; 12] = ivo::IDENT34;
 /// nothing but a .cgfm, 3 .cgf files nothing but a .cgam).  INFERRED engine rule: the mesh file is the geometry file name + 'm'
 /// (the loader appends it; not traced).
 pub fn companion_exts(name: &str) -> [&'static str; 2] {
-    if name.to_lowercase().ends_with(".cga") {
+    let name = name.to_lowercase();
+    if name.ends_with(".skin") {
+        [".skinm", ".skinm"]
+    } else if name.ends_with(".cga") {
         [".cgam", ".cgfm"]
     } else {
         [".cgfm", ".cgam"]

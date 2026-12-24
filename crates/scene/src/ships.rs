@@ -44,6 +44,8 @@ const REF_GUID_AT: usize = 2;
 const GEAR_REF_DEPTH: usize = 2;
 const GEAR_RECORD_DEPTH: usize = 6;
 /// The model files of a gear: a skinned `.cdf` or a node-animated `.cga`.
+/// The attachment type of a `.cdf` that is a skinned mesh.
+const SKIN_ATTACHMENT: &str = "CA_SKIN";
 const GEAR_MODEL_EXTS: [&str; 2] = [".cdf", ".cga"];
 
 /// The gears of a decoded `VehicleLandingGearSystem` record (those without a model are left out).
@@ -179,6 +181,13 @@ fn list(v: Option<&Dv>) -> &[Dv] {
 
 fn opt_str(v: Option<&Dv>) -> Option<String> {
     v.and_then(Dv::as_str).filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
+/// The skin of a character's attachments `(type, file)` when it is all of them that have a file.
+fn only_skin<'a>(attachments: impl Iterator<Item = (&'a str, &'a str)>) -> Option<String> {
+    let mut with_file = attachments.filter(|(_, file)| !file.is_empty());
+    let (kind, file) = with_file.next()?;
+    (kind == SKIN_ATTACHMENT && with_file.next().is_none()).then(|| file.replace('\\', "/"))
 }
 
 /// Archive lookup key of a path written in a record ('objectcontainers\\ships\\...' or 'ObjectContainers/...').
@@ -404,6 +413,14 @@ impl<'a> Ships<'a> {
         a
     }
 
+    /// `(skin, cdf)` of a class whose model is a character made of one skinned mesh and nothing else, which the bind pose draws whole.
+    fn skinned_model(&self, cls: &str) -> Option<(String, String)> {
+        let cdf = self.items.class_skeleton(cls)?;
+        let data = self.p4k.find_path(&cdf, ".cdf").and_then(|e| self.p4k.read(e).ok())?;
+        let attachments = parse_cdf(&data).ok()?.attachments;
+        only_skin(attachments.iter().map(|a| (a.atype.as_str(), a.binding.as_str()))).map(|skin| (skin, cdf))
+    }
+
     /// {lower-case bone name: bind matrix} of the skeleton a `.cdf` names.
     fn bind_bones(&self, cdf: &str) -> Option<HashMap<String, Mat>> {
         let read = |path: &str, ext: &str| self.p4k.find_path(path, ext).and_then(|e| self.p4k.read(e).ok());
@@ -529,7 +546,11 @@ impl<'a> Ships<'a> {
             if swapped {
                 ecls = swaps.unwrap()[&here].clone();
             }
-            let geo = if !ecls.is_empty() { self.items.class_geometry(&ecls) } else { None };
+            // an item whose model is a skinned character (a mining arm) has its skin as its geometry and the skeleton's bones as nodes
+            let rigid = if !ecls.is_empty() { self.items.class_geometry(&ecls) } else { None };
+            let skinned = if rigid.is_none() && !ecls.is_empty() { self.skinned_model(&ecls) } else { None };
+            let geo = rigid.clone().or_else(|| skinned.as_ref().map(|(skin, _)| skin.clone()));
+            let nodes_from = rigid.or_else(|| skinned.map(|(_, cdf)| cdf));
             let (hn, at) = match parent_nodes.as_ref().and_then(|n| mount_of(n, &helpers, &port)) {
                 Some((hn, at)) => (Some(hn), Some(at)),
                 None => (None, None),
@@ -567,7 +588,7 @@ impl<'a> Ships<'a> {
                 sub = Some(self.own_loadout(&ecls).as_ref().clone());
                 inh = true;
             }
-            let child_nodes = if m.is_some() && geo.is_some() && depth < LOADOUT_DEPTH { Some(self.nodes_of(geo.as_deref().unwrap())) } else { None };
+            let child_nodes = if m.is_some() && geo.is_some() && depth < LOADOUT_DEPTH { Some(self.nodes_of(nodes_from.as_deref().unwrap())) } else { None };
             let kids = self.build(sub.as_deref().unwrap_or(&[]), child_nodes, m.unwrap_or(IDENT), depth + 1, &ecls, inh, &here, unplaced, swaps, accept);
             if !ecls.is_empty() || !kids.is_empty() {
                 out.push(TreeNode {
@@ -746,6 +767,14 @@ mod mount_tests {
         assert_eq!(unlisted_ports(&swaps, "", ["Hardpoint_A"].into_iter()), vec!["hardpoint_b"]);
         assert_eq!(unlisted_ports(&swaps, "hardpoint_a", std::iter::empty()), vec!["slot"]);
         assert!(unlisted_ports(&swaps, "hardpoint_b", std::iter::empty()).is_empty());
+    }
+
+    #[test]
+    fn a_character_is_drawn_by_its_skin_only_when_that_is_all_it_is_made_of() {
+        let skin = ("CA_SKIN", "a\\b.skin");
+        assert_eq!(super::only_skin([skin, ("CA_BONE", "")].into_iter()).as_deref(), Some("a/b.skin"));
+        assert_eq!(super::only_skin([skin, ("CA_BONE", "c.cgf")].into_iter()), None);
+        assert_eq!(super::only_skin([("CA_BONE", "c.cgf")].into_iter()), None);
     }
 
     #[test]
