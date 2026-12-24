@@ -279,6 +279,15 @@ fn read_name(p4k: &P4k, name: &str) -> Result<Vec<u8>> {
     p4k.read(ent).map_err(|e| Error::msg(e.to_string()))
 }
 
+/// The material file (without `.mtl`) a skin names: it lies beside the skin, but not always under the skin's name.
+pub fn skin_material(stem: &str, skin: &[u8]) -> Result<String> {
+    let f = IvoFile::new(skin)?;
+    let mc = f.get(ivo::CH_CGF_MATERIALS).ok_or_else(|| Error::msg("AttributeError: no material chunk"))?;
+    let name = latin1(split_nul(ivo::slice(skin, mc.offset, mc.offset + mc.size), usize::MAX - 1)[0]);
+    let folder = stem.rsplit_once('/').map_or("", |(a, _)| a);
+    Ok(format!("{folder}/{name}"))
+}
+
 type Clips = (Vec<String>, HashMap<String, (usize, Arc<Clip>)>);
 
 /// One human character kind ('male' / 'female'): skeleton, skinned body mesh, clip databases (all read lazily, thread safe).
@@ -368,11 +377,7 @@ impl<'a> Character<'a> {
             let uvs = mesh.uvs()?;
             let (mut idx, mut wts) = skeleton::mesh_skin(mesh)?;
             let rigid = idx.is_empty(); // EMPIRICAL (eyes): a part without a skin stream is fixed to the head bone
-            let f = IvoFile::new(&skin)?;
-            let mc = f.get(ivo::CH_CGF_MATERIALS).ok_or_else(|| Error::msg("AttributeError: no material chunk"))?;
-            let mname = latin1(split_nul(ivo::slice(&skin, mc.offset, mc.offset + mc.size), usize::MAX - 1)[0]);
-            let folder = stem_.rsplit_once('/').map_or("", |(a, _)| a);
-            let mats = self.materials(&format!("{}/{}.mtl", folder, mname))?;
+            let mats = self.materials(&format!("{}.mtl", skin_material(stem_, &skin)?))?;
             // a part's bone indices refer to its own sub-skeleton: append its mapping, shift this part's indices
             // EMPIRICAL: the head's sub-skeleton has face bones the body skeleton lacks; they follow their nearest known ancestor (rigidly)
             let known = |mut i: i64| -> usize {

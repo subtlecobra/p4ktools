@@ -109,7 +109,7 @@ fn por(params: &[(String, String)], k: &str, d: f64) -> Result<f64, ()> {
 }
 
 /// `"r,g,b"` as exactly three floats, else None.
-fn vec3(params: &[(String, String)], k: &str) -> Option<[f64; 3]> {
+pub(crate) fn vec3(params: &[(String, String)], k: &str) -> Option<[f64; 3]> {
     let v: Option<Vec<f64>> = param(params, k)?.split(',').map(float_text).collect();
     let v = v?;
     if v.len() == 3 {
@@ -119,7 +119,7 @@ fn vec3(params: &[(String, String)], k: &str) -> Option<[f64; 3]> {
     }
 }
 
-fn gen_has(gen_mask: &str, tok: &str) -> bool {
+pub(crate) fn gen_has(gen_mask: &str, tok: &str) -> bool {
     gen_mask.split('%').any(|t| t == tok)
 }
 

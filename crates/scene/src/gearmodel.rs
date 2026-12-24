@@ -17,6 +17,7 @@ use crate::dynv::{g, s};
 use crate::gear;
 use crate::itemmaterials::ItemMaterials;
 use crate::itemstats::ItemStats;
+use crate::materials;
 use crate::weaponmodel::{self as wm, ItemModel, Look, MPart, Mat, Scene, ScenePart, Slot};
 use crate::weapons::Weapons;
 
@@ -84,7 +85,7 @@ pub fn load_worn(p4k: &P4k, items: &ItemMaterials, path: &str, material: &str) -
     wm::load_model(p4k, items, path, Some(material).filter(|m| !m.is_empty()))
 }
 
-/// Render parts of the player body and head in the bind pose, material key None (drawn in SKIN_TONE).  The head and eyes are the separate skins
+/// Render parts of the player body and head in the bind pose, each keyed by its .mtl and sub-material.  The head and eyes are the separate skins
 /// `character` lists (`head: true`); their vertices share the body's bind space (EMPIRICAL: the head sits on the neck bone).
 pub fn body_parts(p4k: &P4k, sex: &str) -> Vec<MPart> {
     let file = body_file(sex);
@@ -92,14 +93,64 @@ pub fn body_parts(p4k: &P4k, sex: &str) -> Vec<MPart> {
     let kind = character::KINDS.iter().find(|k| k.name == sex).unwrap_or(&character::KINDS[0]);
     for spec in kind.parts {
         if spec.head {
-            let path = format!("{}.skin", &spec.skin["Data/".len()..]);
-            parts.extend(wm::skin_parts(p4k, &path, &path[..path.len() - 5]));
+            let stem = &spec.skin["Data/".len()..];
+            let path = format!("{stem}.skin");
+            let named = p4k.find_path(&path, ".skin").and_then(|e| p4k.read(e).ok()).and_then(|d| character::skin_material(stem, &d).ok());
+            parts.extend(wm::skin_parts(p4k, &path, named.as_deref().unwrap_or(stem)));
         }
     }
-    for p in parts.iter_mut() {
-        p.key = None;
-    }
     parts
+}
+
+/// The bare body with its own materials (skin, underwear, eyes), as a scene of src "body" slots.
+pub fn body_scene(p4k: &P4k, sex: &str) -> Scene {
+    let mut sc = Scene::default();
+    let mut idx = SlotIndex::new();
+    for pt in body_parts(p4k, sex) {
+        add_part(&mut sc, &mut idx, &pt, "body");
+    }
+    sc
+}
+
+const SKIN_SHADER: &str = "HumanSkin_V2";
+const TONE_FLAG: &str = "TONE_ADJUSTMENT";
+
+/// Bring the skin materials of a body to one tone. The head on it is another person's (the player's own is set at run
+/// time and not known), so each material with the game's tone adjustment is moved from the mean colour of its texture
+/// (`SourceAverageColor`) to the `FinalSkinTone` of the body, the first such material.  VIEWER CHOICE: the game's shader
+/// also raises the ratio to a power by `SourceDetail`, which is left out.  `mats` is `slot_materials`' answer for `slots`.
+pub fn match_skin_tone(p4k: &P4k, slots: &[Slot], mats: &mut Value) {
+    let Some(list) = mats["materials"].as_array_mut() else { return };
+    let mut files: HashMap<&str, Vec<p4k_formats::mtl::SubMaterial>> = HashMap::new();
+    let mut tone = None;
+    for (m, slot) in list.iter_mut().zip(slots) {
+        let Some(mtl) = slot.mtl.as_deref() else { continue };
+        let subs = files.entry(mtl).or_insert_with(|| {
+            p4k.find_path(&format!("{mtl}.mtl"), ".mtl").and_then(|e| p4k.read(e).ok()).and_then(|d| p4k_formats::mtl::parse_mtl(&d).ok()).unwrap_or_default()
+        });
+        let Some(sub) = usize::try_from(slot.sub).ok().and_then(|i| subs.get(i)) else { continue };
+        if sub.shader != SKIN_SHADER || !materials::gen_has(&sub.gen_mask, TONE_FLAG) {
+            continue;
+        }
+        let (Some(source), Some(own)) = (materials::vec3(&sub.params, "SourceAverageColor"), materials::vec3(&sub.params, "FinalSkinTone")) else { continue };
+        let scale = tone_scale(*tone.get_or_insert(own), source);
+        let color: [f64; 3] = std::array::from_fn(|i| m["color"][i].as_f64().unwrap_or(1.0) * scale[i]);
+        m["color"] = json!(color);
+    }
+}
+
+/// What a texture of mean colour `source` is multiplied by to get the mean `tone`; a black channel is left alone.
+fn tone_scale(tone: [f64; 3], source: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|i| if source[i] > 0.0 { tone[i] / source[i] } else { 1.0 })
+}
+
+/// Append a part, giving it the slot of its source and material.
+fn add_part(sc: &mut Scene, idx: &mut SlotIndex, pt: &MPart, src: &str) {
+    let slot = *idx.entry((src.to_string(), pt.key.clone())).or_insert_with(|| {
+        sc.slots.push(Slot { src: src.to_string(), cls: None, mtl: pt.key.as_ref().map(|k| k.0.clone()), sub: pt.key.as_ref().map_or(-1, |k| k.1) });
+        sc.slots.len() - 1
+    });
+    sc.parts.push(ScenePart { name: pt.name.clone(), verts: pt.verts.clone(), tris: pt.tris.clone(), uv: pt.uv.clone(), slot, nrm: pt.nrm.clone(), tan: pt.tan.clone(), vc: pt.vc.clone() });
 }
 
 /// 3x4 matrix that carries a backpack model onto the player's back: pack width on x, pack height (its y) up, pack depth (its z, away from the
@@ -222,15 +273,8 @@ pub fn build_scene(p4k: &P4k, items: &ItemMaterials, stats: &ItemStats, weapons:
     }
     let model = load_worn(p4k, items, &path, &mat)?;
     let mut idx: SlotIndex = HashMap::new();
-    let add = |sc: &mut Scene, idx: &mut SlotIndex, pt: &MPart, src: &str| {
-        let slot = *idx.entry((src.to_string(), pt.key.clone())).or_insert_with(|| {
-            sc.slots.push(Slot { src: src.to_string(), cls: None, mtl: pt.key.as_ref().map(|k| k.0.clone()), sub: pt.key.as_ref().map_or(-1, |k| k.1) });
-            sc.slots.len() - 1
-        });
-        sc.parts.push(ScenePart { name: pt.name.clone(), verts: pt.verts.clone(), tris: pt.tris.clone(), uv: pt.uv.clone(), slot, nrm: pt.nrm.clone(), tan: pt.tan.clone(), vc: pt.vc.clone() });
-    };
     for pt in &model.parts {
-        add(&mut sc, &mut idx, pt, "body");
+        add_part(&mut sc, &mut idx, pt, "body");
     }
     let mut notes: Vec<String> = model.notes.clone();
     let low = path.to_lowercase();
@@ -253,7 +297,7 @@ pub fn build_scene(p4k: &P4k, items: &ItemMaterials, stats: &ItemStats, weapons:
                 Ok(m) => {
                     let src = att_src(&apal);
                     for pt in &m.parts {
-                        add(&mut sc, &mut idx, pt, &src);
+                        add_part(&mut sc, &mut idx, pt, &src);
                     }
                     notes.push(format!("default-loadout part {} added", acls));
                 }
@@ -262,8 +306,9 @@ pub fn build_scene(p4k: &P4k, items: &ItemMaterials, stats: &ItemStats, weapons:
         }
     }
     if worn && !sc.parts.is_empty() {
+        // one flat slot for the whole body: the item pages do not draw its materials
         for pt in body_parts(p4k, sex) {
-            add(&mut sc, &mut idx, &pt, "human");
+            add_part(&mut sc, &mut idx, &MPart { key: None, ..pt }, "human");
         }
     }
     let set: std::collections::BTreeSet<String> = notes.into_iter().collect();
@@ -322,6 +367,11 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_skin_texture_is_scaled_from_its_mean_to_the_tone() {
+        assert_eq!(tone_scale([0.4, 0.2, 0.3], [0.1, 0.4, 0.0]), [4.0, 0.5, 1.0]);
+    }
 
     #[test]
     fn loadout_items_in_document_order() {
