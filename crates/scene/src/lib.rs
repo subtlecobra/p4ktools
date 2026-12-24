@@ -3,6 +3,7 @@
 
 pub mod atl;
 pub mod bbcanvas;
+pub mod bbchat;
 pub mod bbflat;
 pub mod bbhud;
 pub mod bbmfd;

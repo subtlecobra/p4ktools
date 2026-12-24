@@ -303,7 +303,7 @@ fn font_named<'a>(fonts: &'a [Font], name: &str) -> Option<&'a Font> {
 }
 
 /// The glyphs the texts of the widgets need, by font name, and each text widget told its font.
-fn fonts_of(widgets: &mut [Json], fonts: &[Font]) -> Map<String, Json> {
+pub(crate) fn fonts_of(widgets: &mut [Json], fonts: &[Font]) -> Map<String, Json> {
     let mut used: HashMap<String, std::collections::BTreeSet<char>> = HashMap::new();
     for w in widgets.iter_mut() {
         let Some(label) = w.get("label") else { continue };
@@ -330,7 +330,7 @@ pub fn hud_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json>
     let look = if readout.lens { &LENS } else { &VISOR };
     let root = d.find_records(look.canvas, true).first().copied()?;
     let pal = palette(d, &format!("{STYLE_PREFIX}{}", look.brand));
-    let ctx = Ctx { d, loc, brand: look.brands.to_string(), palette: pal, vars: variables(&readout, &conditions(d)), deep_styles: true };
+    let ctx = Ctx { d, loc, brand: look.brands.to_string(), palette: pal, vars: variables(&readout, &conditions(d)), deep_styles: true, library_rows: false };
     let mut widgets = flatten(&ctx, root);
     let glyphs = fonts_of(&mut widgets, fonts);
     let colours: Map<String, Json> = PALETTE_ORDER.iter().filter(|n| **n != BACKDROP).filter_map(|n| ctx.palette.get(n).map(|c| (n.to_string(), json!(c)))).collect();

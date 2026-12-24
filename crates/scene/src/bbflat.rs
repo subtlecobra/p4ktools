@@ -106,6 +106,8 @@ pub struct Ctx<'a> {
     /// variable and a layout wraps.  The head-up display needs all of it.  A cockpit display does not ask for it: its pages fade in from nothing by such
     /// animations, which this reading would leave unseen.  It also turns a reversed animation to its start.
     pub deep_styles: bool,
+    /// Whether a list's row keeps the children it has in the canvas's library (the chat window's rows do).
+    pub library_rows: bool,
 }
 
 /// What the bindings of one canvas read: the parameters its canvas widget hands down, and the namespace its own variables are
@@ -351,6 +353,12 @@ impl Ctx<'_> {
                     "Max" => l.max(r),
                     _ => return None,
                 })
+            }
+            // the case a binding puts a text in: the chat window names a channel in capitals
+            "LocalizedModifyCase" if self.library_rows => {
+                let [en, es] = self.words(&self.input(node, "input", sc, depth)?);
+                let [en, es] = if text(node.get("caseModifier")) == "Upper" { [en.to_uppercase(), es.to_uppercase()] } else { [en, es] };
+                Var::Lit(both(&en, &es))
             }
             "NumberFromInteger" => Var::Num(self.input(node, "input", sc, depth)?.num()),
             // `amount` decimals are kept
@@ -727,7 +735,16 @@ fn expand(ctx: &Ctx, rec: usize, place: &Place, depth: usize, out: &mut Vec<Json
     let scene = [list(&canvas, "scene"), list(&canvas, "library")].concat();
     let scene = scene.as_slice();
     let mut skip = templates(scene);
-    skip.extend(pointers("library"));
+    let library: HashSet<(u32, u32)> = pointers("library").collect();
+    let row_child = |w: &Value| ctx.library_rows && pointer(w.get("parent")).is_some_and(|p| library.contains(&p));
+    for (id, w) in ids.iter().zip(scene) {
+        if row_child(w) {
+            // copied with its row, even where an older list copies it on its own
+            skip.remove(id);
+        } else if library.contains(id) {
+            skip.insert(*id);
+        }
+    }
     let mut entries = place.inherited.to_vec();
     entries.extend(ctx.style_entries(&canvas));
     let pos: HashMap<(u32, u32), usize> = ids.iter().enumerate().map(|(n, &id)| (id, n)).collect();
@@ -1079,7 +1096,7 @@ mod tests {
         };
         let loc: TextOf = &|_| None;
         let vars = HashMap::from([("kind".to_string(), Var::Str("test_pen".into()))]);
-        let mut ctx = Ctx { d: &d, loc, brand: String::new(), palette: HashMap::new(), vars, deep_styles: true };
+        let mut ctx = Ctx { d: &d, loc, brand: String::new(), palette: HashMap::new(), vars, deep_styles: true, library_rows: false };
         let sc = Scope { params: &[], ns: "" };
         assert_eq!(ctx.eval(&node("kind"), sc, 0), Some(Var::Str("pen.svg".into())));
         assert_eq!(ctx.eval(&node("other"), sc, 0), Some(Var::Str("none.svg".into())));
@@ -1090,7 +1107,7 @@ mod tests {
     #[test]
     fn a_looping_fade_flashes_and_one_that_ends_does_not() {
         let d = crate::bbcanvas::tests::empty_dcb();
-        let ctx = Ctx { d: &d, loc: &|_| None, brand: String::new(), palette: HashMap::new(), vars: HashMap::new(), deep_styles: true };
+        let ctx = Ctx { d: &d, loc: &|_| None, brand: String::new(), palette: HashMap::new(), vars: HashMap::new(), deep_styles: true, library_rows: false };
         let frame = |at: f64, field: &str, value: Value| {
             let key = if field == "FillColor" { "color" } else { "value" };
             let modifier = obj("M", vec![("field", Value::Str(field.into())), (key, value)]);

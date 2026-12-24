@@ -371,7 +371,7 @@ pub fn mfd_json(d: &Dcb, key: &str, loc: TextOf) -> Option<Json> {
         (VAR_POWER.to_string(), Var::Num(POWERED)),
     ]);
     vars.extend(readout_vars(d, &readout, loc));
-    let ctx = Ctx { d, loc, brand: brand.clone(), palette: pal, vars, deep_styles: false };
+    let ctx = Ctx { d, loc, brand: brand.clone(), palette: pal, vars, deep_styles: false, library_rows: false };
     let mut widgets = flatten(&ctx, content);
     if let Some(class) = &readout.class {
         let base = ctx.palette.get("Base").copied();
