@@ -33,14 +33,19 @@ pub const LUT_SIDE: usize = 128;
 
 /// The splat map of a definition: `(width, height, bytes)` with `[R, G, B, A]` per texel, or `None` when the body has none.
 pub fn splat_rgba(def: &Value) -> Option<(usize, usize, Vec<u8>)> {
-    let d = &def["data"];
-    let xy = d["globalSplatXY"].as_array()?;
-    let (w, h) = (xy.first()?.as_u64()? as usize, xy.get(1)?.as_u64()? as usize);
-    let arr = d["splatMap"].as_array()?;
-    if w == 0 || h == 0 || arr.len() != w * h * 4 {
+    let (w, h) = splat_size(def)?;
+    let arr = def["data"]["splatMap"].as_array()?;
+    if arr.len() != w * h * 4 {
         return None;
     }
     Some((w, h, arr.iter().map(|v| v.as_u64().unwrap_or(0).min(255) as u8).collect()))
+}
+
+/// The width and height of the splat map (`data.globalSplatXY`), neither of them 0.
+pub fn splat_size(def: &Value) -> Option<(usize, usize)> {
+    let xy = def["data"]["globalSplatXY"].as_array()?;
+    let (w, h) = (xy.first()?.as_u64()? as usize, xy.get(1)?.as_u64()? as usize);
+    (w > 0 && h > 0).then_some((w, h))
 }
 
 /// Mip 0 of `nearColorGlossLUT` (`which = "nearColorGlossLUT"`) or `bedrockColorGlossLUT`, as 128 x 128 RGBA.

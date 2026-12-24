@@ -191,6 +191,34 @@ pub fn read_definition(p4k: &P4k, b: &BodyFiles) -> Result<Value, String> {
 /// The keys of a definition's `data` that hold its big per-texel arrays.
 pub const BIG_ARRAYS: [&str; 2] = ["splatMap", "randomOffset"];
 
+/// A definition with [`BIG_ARRAYS`] as bytes: the parameters as [`read_parameters`] gives them, then the splat map and the random offsets
+/// (empty when absent). As a `Value` those two are gigabytes on the biggest body.
+pub fn read_definition_packed(p4k: &P4k, b: &BodyFiles) -> Result<(Value, [Vec<u8>; 2]), String> {
+    read_ale_packed(&ale_bytes(p4k, b)?)
+}
+
+/// [`read_definition_packed`] of a `CrChF` chunk file.
+pub fn read_ale_packed(d: &[u8]) -> Result<(Value, [Vec<u8>; 2]), String> {
+    let parameters = read_ale_without(d, &BIG_ARRAYS)?;
+    let json = |e: serde_json::Error| format!("planet JSON: {}", e);
+    let top: BTreeMap<&str, &RawValue> = serde_json::from_slice(json_chunk(d)?).map_err(json)?;
+    let data: BTreeMap<&str, &RawValue> = match top.get("data") {
+        Some(raw) => serde_json::from_str(raw.get()).map_err(json)?,
+        None => BTreeMap::new(),
+    };
+    Ok((parameters, BIG_ARRAYS.map(|key| data.get(key).map_or_else(Vec::new, |raw| bytes_of(raw.get())))))
+}
+
+/// The bytes of a flat JSON array of whole numbers, read from its text: what is no whole number from 0 is 0, what is over 255 is 255.
+/// Empty when the text is no array.
+fn bytes_of(text: &str) -> Vec<u8> {
+    let Some(inner) = text.trim().strip_prefix('[').and_then(|t| t.strip_suffix(']')) else { return Vec::new() };
+    if inner.trim().is_empty() {
+        return Vec::new();
+    }
+    inner.split(',').map(|v| v.trim().parse::<u64>().unwrap_or(0).min(u64::from(u8::MAX)) as u8).collect()
+}
+
 /// [`read_definition`] without [`BIG_ARRAYS`], for what only needs the parameters, the tables and the map names.
 pub fn read_parameters(p4k: &P4k, b: &BodyFiles) -> Result<Value, String> {
     read_ale_without(&ale_bytes(p4k, b)?, &BIG_ARRAYS)
@@ -315,6 +343,17 @@ mod tests {
     fn skipped_arrays_are_not_read() {
         let file = chunk_file(r#"{"GUID":"g","data":{"splatMap":[1,2],"General":{"a":1}}}"#);
         assert_eq!(read_ale_without(&file, &BIG_ARRAYS).unwrap(), json!({"GUID":"g","data":{"General":{"a":1}}}));
+    }
+
+    #[test]
+    fn the_big_arrays_are_read_as_bytes() {
+        let file = chunk_file(r#"{"GUID":"g","data":{"splatMap":[1, 300,-2,1.5,7],"General":{"a":1}}}"#);
+        let (v, [splat, offsets]) = read_ale_packed(&file).unwrap();
+        assert_eq!(v, json!({"GUID":"g","data":{"General":{"a":1}}}));
+        assert_eq!(splat, [1, 255, 0, 0, 7]);
+        assert!(offsets.is_empty());
+        assert_eq!(bytes_of("[ ]"), Vec::<u8>::new());
+        assert_eq!(bytes_of("{}"), Vec::<u8>::new());
     }
 
     #[test]
