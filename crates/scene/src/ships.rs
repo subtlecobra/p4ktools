@@ -423,7 +423,9 @@ impl<'a> Ships<'a> {
             Dv::Obj(eo) => eo.get("itemPortName").and_then(Dv::as_str).map(str::to_lowercase),
             _ => None,
         });
-        named.chain(helpers.keys().cloned()).filter_map(|port| mount_of(&nodes, &helpers, &port).map(|(_, at)| (port, at))).collect()
+        // a vehicle's definition names ports of its own (a nose gun the default loadout leaves empty)
+        let vehicle = crate::swaps::vehicle_ports(self.p4k, self.items, cls).into_keys().map(|port| port.to_lowercase());
+        named.chain(vehicle).chain(helpers.keys().cloned()).filter_map(|port| mount_of(&nodes, &helpers, &port).map(|(_, at)| (port, at))).collect()
     }
 
     fn own_loadout(&self, cls: &str) -> Arc<Vec<Dv>> {
