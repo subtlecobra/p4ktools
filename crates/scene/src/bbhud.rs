@@ -1,5 +1,5 @@
-//! The picture of the helmet's head-up display as data: the game's own visor canvas (`H_HUD_Visor_A`: the visor's frame and the
-//! player status panel) in the visor's style, with the values of a person given and everything else left out.
+//! The picture of a person's head-up display as data: the game's own visor canvas (`H_HUD_Visor_A`: the visor's frame and the
+//! player status panel) in the visor's style, or without a helmet its contact lens canvas (`H_HUD_Lens_A`), with the values of a person given and everything else left out.
 //!
 //! CONFIRMED on the records: the canvas, its nested canvases, the variables their bindings read (`stateattributes/[n]/...`, one
 //! namespace per status widget), the statistic list `ActorStatType` and the thresholds of `ActorStatusComponent.PlayerStatusPU`.
@@ -8,7 +8,7 @@
 //! thresholds, and the range of the body temperature scale (the temperatures at which cold and heat start to hurt).
 //!
 //! A display is named by a key `hud.<health>.<temp>.<hunger>.<thirst>.<drug>.<wear>.<change>.<throwables>.<consumables>` (see
-//! [`Readout`]), so that it can be asked for and kept like any other screen.  A value that is `x` was not given: its widget is not
+//! [`Readout`], with `.lens` after it for a bare head), so that it can be asked for and kept like any other screen.  A value that is `x` was not given: its widget is not
 //! drawn.
 //!
 //! The grenades and consumables panel is the game's own (`HC_HUD_WeaponsAndHeldItems_A`), which its bindings show only with the
@@ -25,10 +25,19 @@ use std::collections::HashMap;
 
 /// The start of the key of a head-up display.
 pub const KEY_PREFIX: &str = "hud.";
-const ROOT_CANVAS: &str = "BuildingBlocks_Canvas.H_HUD_Visor_A";
-/// The brand styles of the visor, later ones over earlier ones.
-const BRANDS: &str = "SC_VISOR,S_VISR_A";
-const PALETTE_STYLE: &str = "BuildingBlocks_Style.SC_VISOR";
+/// The display of a helmet's visor, and the one the contact lens shows a bare head.
+const VISOR: Look = Look { canvas: "BuildingBlocks_Canvas.H_HUD_Visor_A", brand: "SC_VISOR", brands: "SC_VISOR,S_VISR_A" };
+const LENS: Look = Look { canvas: "BuildingBlocks_Canvas.H_HUD_Lens_A", brand: "SC_LENS", brands: "SC_LENS" };
+const STYLE_PREFIX: &str = "BuildingBlocks_Style.";
+/// The last part of the key of a lens display.
+const LENS_PART: &str = "lens";
+
+/// The canvas of a display, the style its palette is in and the brand styles, later ones over earlier ones.
+struct Look {
+    canvas: &'static str,
+    brand: &'static str,
+    brands: &'static str,
+}
 /// The palette colour a canvas fills its whole picture with: a head-up display has none.
 const BACKDROP: &str = "Background";
 const STATUS_RECORD: &str = "ActorStatusComponent.PlayerStatusPU";
@@ -111,6 +120,8 @@ pub struct Readout {
     pub change: [i8; 4],
     /// The items panel, which the game shows while a weapon is in the hand: `None` when it is not shown or not known.
     pub items: Option<Items>,
+    /// Seen through the contact lens, without a helmet.
+    pub lens: bool,
 }
 
 impl Readout {
@@ -120,11 +131,16 @@ impl Readout {
         let wear = self.wear.map_or(UNKNOWN.to_string(), |w| w.map(|v| v.to_string()).join("-"));
         let change: String = self.change.iter().map(|&c| match c.signum() { 1 => 'u', -1 => 'd', _ => 'n' }).collect();
         let [throwables, consumables] = self.items.as_ref().map_or([UNKNOWN; 2].map(String::from), |c| [list_key(&c.throwables), list_key(&c.consumables)]);
-        format!("{KEY_PREFIX}{}.{temperature}.{}.{}.{}.{wear}.{change}.{throwables}.{consumables}", n(self.health), n(self.hunger), n(self.thirst), n(self.drug))
+        let lens = if self.lens { format!(".{LENS_PART}") } else { String::new() };
+        format!("{KEY_PREFIX}{}.{temperature}.{}.{}.{}.{wear}.{change}.{throwables}.{consumables}{lens}", n(self.health), n(self.hunger), n(self.thirst), n(self.drug))
     }
 
     pub fn parse(key: &str) -> Option<Readout> {
-        let parts: Vec<&str> = key.strip_prefix(KEY_PREFIX)?.split('.').collect();
+        let mut parts: Vec<&str> = key.strip_prefix(KEY_PREFIX)?.split('.').collect();
+        let lens = parts.last() == Some(&LENS_PART);
+        if lens {
+            parts.pop();
+        }
         let [health, temperature, hunger, thirst, drug, wear, change, throwables, consumables] = parts[..] else { return None };
         let items = match (throwables, consumables) {
             (UNKNOWN, UNKNOWN) => None,
@@ -153,6 +169,7 @@ impl Readout {
             wear,
             change: directions.try_into().ok()?,
             items,
+            lens,
         })
     }
 }
@@ -209,8 +226,9 @@ fn variables(r: &Readout, all: &[Condition]) -> HashMap<String, Var> {
         items(&mut vars, CONSUMABLES, &held.consumables);
     }
     let mut set = |name: String, v: f64| vars.insert(name, Var::Num(v));
-    for name in ["lensdisplay/isvisible", "lensdisplay/isvisoractive", "visor.isactive"] {
-        set(name.to_string(), 1.0);
+    set("lensdisplay/isvisible".into(), 1.0);
+    for name in ["lensdisplay/isvisoractive", "visor.isactive"] {
+        set(name.to_string(), f64::from(u8::from(!r.lens)));
     }
     let alarm = |on: bool| if on { MAIN_ALARM } else { MAIN_NORMAL };
     let mut status = |ns: usize, value: f64, main: f64, change: i8| {
@@ -309,18 +327,19 @@ fn fonts_of(widgets: &mut [Json], fonts: &[Font]) -> Map<String, Json> {
 /// key that is none or records without it.
 pub fn hud_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json> {
     let readout = Readout::parse(key)?;
-    let root = d.find_records(ROOT_CANVAS, true).first().copied()?;
-    let pal = palette(d, PALETTE_STYLE);
-    let ctx = Ctx { d, loc, brand: BRANDS.to_string(), palette: pal, vars: variables(&readout, &conditions(d)), deep_styles: true };
+    let look = if readout.lens { &LENS } else { &VISOR };
+    let root = d.find_records(look.canvas, true).first().copied()?;
+    let pal = palette(d, &format!("{STYLE_PREFIX}{}", look.brand));
+    let ctx = Ctx { d, loc, brand: look.brands.to_string(), palette: pal, vars: variables(&readout, &conditions(d)), deep_styles: true };
     let mut widgets = flatten(&ctx, root);
     let glyphs = fonts_of(&mut widgets, fonts);
     let colours: Map<String, Json> = PALETTE_ORDER.iter().filter(|n| **n != BACKDROP).filter_map(|n| ctx.palette.get(n).map(|c| (n.to_string(), json!(c)))).collect();
     Some(json!({
         "class": key,
-        "canvas": ROOT_CANVAS.rsplit('.').next().unwrap_or(""),
+        "canvas": look.canvas.rsplit('.').next().unwrap_or(""),
         "w": CANVAS_SIZE[0],
         "h": CANVAS_SIZE[1],
-        "brand": "SC_VISOR",
+        "brand": look.brand,
         "brandInferred": true,
         "palette": colours,
         "widgets": widgets,
@@ -334,15 +353,18 @@ mod tests {
 
     #[test]
     fn a_key_round_trips_and_keeps_what_was_not_given() {
-        let r = Readout { health: Some(73), temperature: Some(36.5), hunger: None, thirst: Some(5), drug: Some(0), wear: Some([0, 14, 250, 0, 0, 0]), change: [-1, 0, 0, 1], items: None };
+        let r = Readout { health: Some(73), temperature: Some(36.5), hunger: None, thirst: Some(5), drug: Some(0), wear: Some([0, 14, 250, 0, 0, 0]), change: [-1, 0, 0, 1], items: None, lens: false };
         assert_eq!(r.key(), "hud.73.365.x.5.0.0-14-250-0-0-0.dnnu.x.x");
         assert_eq!(Readout::parse(&r.key()), Some(r));
         assert_eq!(Readout::parse(&Readout::default().key()), Some(Readout::default()));
         let held = Items { throwables: vec![("test_frag".into(), 4)], consumables: vec![] };
         let items = Readout { items: Some(held), ..Readout::default() };
         assert_eq!(items.key(), "hud.x.x.x.x.x.x.nnnn.test_frag~4.0");
-        assert_eq!(Readout::parse(&items.key()), Some(items));
-        for bad in ["hud.", "mfd.DRAK.Shields.100", "hud.1.2.3.4.5.6.nnnn", "hud.a.x.x.x.x.x.nnnn.x.x", "hud.x.x.x.x.x.x.nnn.x.x", "hud.x.x.x.x.x.x.nnnn.x.0", "hud.x.x.x.x.x.x.nnnn.a.0", "hud.x.x.x.x.x.x.nnnn.a/~1.0"] {
+        assert_eq!(Readout::parse(&items.key()).as_ref(), Some(&items));
+        let bare = Readout { lens: true, ..items };
+        assert_eq!(bare.key(), "hud.x.x.x.x.x.x.nnnn.test_frag~4.0.lens");
+        assert_eq!(Readout::parse(&bare.key()), Some(bare));
+        for bad in ["hud.lens", "hud.x.x.x.x.x.x.nnnn.x.x.visor", "hud.", "mfd.DRAK.Shields.100", "hud.1.2.3.4.5.6.nnnn", "hud.a.x.x.x.x.x.nnnn.x.x", "hud.x.x.x.x.x.x.nnn.x.x", "hud.x.x.x.x.x.x.nnnn.x.0", "hud.x.x.x.x.x.x.nnnn.a.0", "hud.x.x.x.x.x.x.nnnn.a/~1.0"] {
             assert_eq!(Readout::parse(bad), None, "{bad}");
         }
     }

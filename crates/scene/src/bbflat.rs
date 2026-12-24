@@ -55,6 +55,7 @@ const SCROLL_BAR_KIND: &str = "ComponentScrollBar";
 const PARAM_SLOTS: usize = 16;
 const ANIMATION_MODIFIER: &str = "FieldModifierAnimation";
 const REVERSE_DIRECTION: &str = "Reverse";
+const ALTERNATE_DIRECTION: &str = "Alternate";
 const RECORD_REF_FIELD: &str = "CanvasReferenceRecord";
 
 /// The value a binding variable is given (a text, a key or a record name, a flag, a number).
@@ -176,6 +177,15 @@ fn slot_of(node: &Value) -> Option<usize> {
 
 /// The values handed down for one parameter, each with whether the data behind it was given.
 type Slot = Vec<(Var, bool)>;
+
+/// A looping fade: the seconds of a cycle, whether every other cycle runs backwards, and (moment 0 to 1, share of the widget's
+/// alpha).
+#[derive(Debug, PartialEq)]
+struct Flash {
+    duration: f64,
+    alternate: bool,
+    keys: Vec<(f64, f64)>,
+}
 
 /// What a style condition sees of a widget.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -475,6 +485,22 @@ impl Ctx<'_> {
         })
     }
 
+    /// The keyframes of an animation, from its own timeline or (with `deep_styles`) a timeline kept in a record of its own.
+    fn keyframes(&self, a: &Value) -> Vec<Value> {
+        let Some(mut timeline) = a.get("animationTimeline").map(|t| self.follow(t)) else { return Vec::new() };
+        if let Some(record) = timeline.get("timelineRecord").and_then(|r| self.record(r)).filter(|_| self.deep_styles) {
+            let value = self.record_value(record, DECODE_DEPTH);
+            let Some(inner) = value.get("timeline").map(|t| self.follow(t)) else { return Vec::new() };
+            timeline = inner;
+        }
+        list(&timeline, "keyframes").iter().map(|k| self.follow(k)).collect()
+    }
+
+    /// The field modifiers of one keyframe.
+    fn frame_fields(&self, frame: &Value) -> Vec<Value> {
+        list(frame, "modifiers").iter().filter_map(|d| Some(self.follow(self.follow(d).get("modifier")?))).collect()
+    }
+
     /// The values an animation holds after it ended: those of its last keyframe (the first of one that runs backwards), none for one that
     /// loops or does not hold.
     fn end_values(&self, modifier: &Value) -> Vec<(String, Value)> {
@@ -482,24 +508,40 @@ impl Ctx<'_> {
         if text(a.get("fillMode")) != "Forward" || flag(a.get("loopIndefinitely"), false) {
             return Vec::new();
         }
-        let Some(mut timeline) = a.get("animationTimeline").map(|t| self.follow(t)) else { return Vec::new() };
-        // a timeline kept in a record of its own
-        if let Some(record) = timeline.get("timelineRecord").and_then(|r| self.record(r)).filter(|_| self.deep_styles) {
-            let value = self.record_value(record, DECODE_DEPTH);
-            let Some(inner) = value.get("timeline").map(|t| self.follow(t)) else { return Vec::new() };
-            timeline = inner;
-        }
-        let frames: Vec<Value> = list(&timeline, "keyframes").iter().map(|k| self.follow(k)).collect();
+        let frames = self.keyframes(&a);
         let in_order = |x: &&Value, y: &&Value| num(x.get("percent")).total_cmp(&num(y.get("percent")));
         let end = if self.deep_styles && text(a.get("direction")) == REVERSE_DIRECTION { frames.iter().min_by(in_order) } else { frames.iter().max_by(in_order) };
         let Some(last) = end else { return Vec::new() };
-        list(last, "modifiers")
+        self.frame_fields(last).iter().filter_map(|m| Some((m.get("field")?.as_str()?.to_string(), m.get("value")?.clone()))).collect()
+    }
+
+    /// The looping animation of a style that flashes its widget.  Only fading is read: the alpha, and the alpha of a fill colour the animation
+    /// adds to the widget's own (INFERRED: the colour it adds is white, so only its alpha shows).
+    fn flash(&self, modifier: &Value) -> Option<Flash> {
+        let a = self.follow(modifier.get("value")?);
+        let duration = num(a.get("duration"));
+        if !flag(a.get("loopIndefinitely"), false) || duration <= 0.0 {
+            return None;
+        }
+        let reverse = text(a.get("direction")) == REVERSE_DIRECTION;
+        let mut keys: Vec<(f64, f64)> = self
+            .keyframes(&a)
             .iter()
-            .filter_map(|d| {
-                let m = self.follow(self.follow(d).get("modifier")?);
-                Some((m.get("field")?.as_str()?.to_string(), m.get("value")?.clone()))
+            .flat_map(|frame| {
+                let at = num(frame.get("percent"));
+                let at = if reverse { 1.0 - at } else { at };
+                self.frame_fields(frame).into_iter().filter_map(move |m| {
+                    let share = match text(m.get("field")) {
+                        "Alpha" => num(m.get("value")),
+                        "FillColor" => m.get("color")?.get("color")?.get("a")?.as_f64()? / f64::from(u8::MAX),
+                        _ => return None,
+                    };
+                    Some((at, share))
+                })
             })
-            .collect()
+            .collect();
+        keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+        (!keys.is_empty()).then(|| Flash { duration, alternate: text(a.get("direction")) == ALTERNATE_DIRECTION, keys })
     }
 
     /// The entries of a shared style record.
@@ -748,13 +790,27 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], sc: Sco
     let inline: Vec<Value> = list(w, "inlineStyles").iter().map(|e| ctx.follow(e)).collect();
     let applies = |entry: &&Value| ctx.matches(entry, &sel, around);
     let own = inline.iter().filter(|e| list(e, "conditionsList").is_empty() || applies(e));
-    for entry in tree.entries.iter().filter(applies).chain(own) {
+    // A text field draws its text in a widget of its own inside it (INFERRED: the styles that flash a readout ask for a text whose
+    // parent has the readout's tags): its flashing entries are the field's too.
+    let inner = (ctx.deep_styles && kind == "WidgetTextField").then(|| {
+        let mut inside = around.to_vec();
+        inside.push(sel.clone());
+        (Sel { kind: sel.kind, tags: HashSet::new() }, inside)
+    });
+    let flashes_inside = |entry: &&Value| {
+        inner.as_ref().is_some_and(|(me, inside)| ctx.matches(entry, me, inside)) && !applies(entry) && list(entry, "modifiers").iter().any(|m| ctx.flash(&ctx.follow(m)).is_some())
+    };
+    let mut flash = None;
+    for entry in tree.entries.iter().filter(|e| applies(e) || flashes_inside(e)).chain(own) {
         for m in list(entry, "modifiers") {
             let m = ctx.follow(m);
             if struct_of(&m).ends_with(ANIMATION_MODIFIER) {
                 // the screen is seen as it is once its animations ended: one that holds its end leaves the last keyframe's values
                 for (name, v) in ctx.end_values(&m) {
                     fields.values.insert(name, v);
+                }
+                if ctx.deep_styles {
+                    flash = ctx.flash(&m).or(flash);
                 }
                 continue;
             }
@@ -838,6 +894,11 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], sc: Sco
     let inherited = usize::try_from(parent).ok().filter(|_| flag(w.get("inheritsAlpha"), true)).and_then(|p| out.get(p)).and_then(|p: &Json| p["alpha"].as_f64());
     let alpha = fields.num("Alpha").unwrap_or_else(|| w.get("alpha").and_then(Value::as_f64).unwrap_or(1.0));
     o.insert("alpha".into(), json!(alpha * inherited.unwrap_or(1.0)));
+    if let Some(Flash { duration, alternate, keys }) = flash {
+        let alpha = alpha * inherited.unwrap_or(1.0);
+        let track: Vec<[f64; 2]> = keys.iter().map(|&(at, share)| [at, share * alpha]).collect();
+        o.insert("anim".into(), json!({"duration": duration, "delay": 0.0, "alternate": alternate, "tracks": {"alpha": track}}));
+    }
     o.insert("inLayout".into(), json!(flag(w.get("affectsLayout"), true)));
     o.insert("grow".into(), json!(grow("growProportion")));
     o.insert("shrink".into(), json!(grow("shrinkProportion")));
@@ -1024,6 +1085,33 @@ mod tests {
         assert_eq!(ctx.eval(&node("other"), sc, 0), Some(Var::Str("none.svg".into())));
         ctx.deep_styles = false;
         assert_eq!(ctx.eval(&node("kind"), sc, 0), None);
+    }
+
+    #[test]
+    fn a_looping_fade_flashes_and_one_that_ends_does_not() {
+        let d = crate::bbcanvas::tests::empty_dcb();
+        let ctx = Ctx { d: &d, loc: &|_| None, brand: String::new(), palette: HashMap::new(), vars: HashMap::new(), deep_styles: true };
+        let frame = |at: f64, field: &str, value: Value| {
+            let key = if field == "FillColor" { "color" } else { "value" };
+            let modifier = obj("M", vec![("field", Value::Str(field.into())), (key, value)]);
+            obj("K", vec![("percent", Value::Float(at)), ("modifiers", Value::List(vec![obj("T", vec![("modifier", modifier)])]))])
+        };
+        let animation = |looping: bool, direction: &str, frames: Vec<Value>| {
+            let value = obj("A", vec![
+                ("loopIndefinitely", Value::Bool(looping)),
+                ("duration", Value::Float(0.5)),
+                ("direction", Value::Str(direction.into())),
+                ("animationTimeline", obj("L", vec![("keyframes", Value::List(frames))])),
+            ]);
+            obj("BuildingBlocks_FieldModifierAnimation", vec![("value", value)])
+        };
+        let fade = vec![frame(0.0, "Alpha", Value::Float(0.0)), frame(1.0, "Alpha", Value::Float(1.0))];
+        assert_eq!(ctx.flash(&animation(true, "Alternate", fade.clone())), Some(Flash { duration: 0.5, alternate: true, keys: vec![(0.0, 0.0), (1.0, 1.0)] }));
+        assert_eq!(ctx.flash(&animation(true, "Reverse", fade.clone())), Some(Flash { duration: 0.5, alternate: false, keys: vec![(0.0, 1.0), (1.0, 0.0)] }));
+        assert_eq!(ctx.flash(&animation(false, "Alternate", fade)), None);
+        let colour = obj("C", vec![("color", obj("Rgba", vec![("a", Value::UInt(51))]))]);
+        assert_eq!(ctx.flash(&animation(true, "Forward", vec![frame(0.0, "FillColor", colour)])), Some(Flash { duration: 0.5, alternate: false, keys: vec![(0.0, 0.2)] }));
+        assert_eq!(ctx.flash(&animation(true, "Forward", vec![frame(0.0, "SvgPlayhead", Value::Float(1.0))])), None);
     }
 
     #[test]
