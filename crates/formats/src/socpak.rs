@@ -313,6 +313,22 @@ const LIGHT_STATES: [(&str, &str); 3] = [("auxiliaryState", "Auxiliary"), ("emer
 /// The entity classes that hold baked-in lights. The second is hung on another entity (a loading platform) and moves with it.
 pub const LIGHT_GROUP_CLASS: &str = "LightGroup";
 pub const ATTACHED_LIGHT_GROUP_CLASS: &str = "LightGroupObjectAttach";
+const LOADING_PLATFORM_CLASS: &str = "LoadingPlatform";
+
+/// Where a light group hung on a loading platform stands, in the container's frame. The group hangs on a bone of the platform's
+/// deck and its stored height is wherever the editor last left it (EMPIRICAL: 0 to 19 m above the deck across the hangars, with
+/// the lamps of its lights on the deck), so it takes the platform's height (INFERRED; the bone itself is not read). None for
+/// anything else.
+pub fn on_platform(entities: &[Entity], group: &Entity) -> Option<[f64; 12]> {
+    if group.cls.as_deref() != Some(ATTACHED_LIGHT_GROUP_CLASS) {
+        return None;
+    }
+    let parent = &group.attach.as_ref()?.parent;
+    let platform = entities.iter().find(|e| e.cls.as_deref() == Some(LOADING_PLATFORM_CLASS) && e.guid.as_deref().is_some_and(|g| g.eq_ignore_ascii_case(parent)))?;
+    let mut matrix = group.matrix;
+    matrix[11] = platform.matrix[11];
+    Some(matrix)
+}
 
 /// What a `LoadingPlatformManager` says of its platform's lights: the light group it switches, its platform and the state the
 /// group takes while the platform travels, stands raised and stands lowered. An attribute that is left out has the value of the
@@ -1261,6 +1277,17 @@ mod tests {
         // not a LightGroup: nothing
         let other = plainxml::parse(br#"<Entity EntityClass="Light"/>"#).unwrap();
         assert!(group_lights(&other).is_empty());
+    }
+
+    #[test]
+    fn a_light_group_hung_on_a_platform_stands_at_its_height() {
+        let mut platform = Entity { cls: Some("LoadingPlatform".into()), guid: Some("AB-1".into()), ..Default::default() };
+        platform.matrix[11] = 6.5;
+        let mut group = Entity { cls: Some(ATTACHED_LIGHT_GROUP_CLASS.into()), attach: Some(Attach { parent: "ab-1".into(), target: "pad".into() }), ..Default::default() };
+        (group.matrix[3], group.matrix[11]) = (2.0, 11.85);
+        let at = on_platform(&[platform], &group).unwrap();
+        assert_eq!((at[3], at[11]), (2.0, 6.5));
+        assert_eq!(on_platform(&[], &group), None);
     }
 
     #[test]

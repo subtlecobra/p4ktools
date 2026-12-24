@@ -430,6 +430,7 @@ pub fn collect_instances_cat(
         if let Some(info) = &en.platform_lights {
             stats.platform_lights.push((scope, info.clone()));
         }
+        let group_at = socpak::on_platform(&ents, en).map_or(m, |at| compose(world, &at));
         for (l, name, rel) in &en.group_lights {
             let mut l = l.clone();
             if let Some(g) = guid {
@@ -437,7 +438,7 @@ pub fn collect_instances_cat(
                 // lights hung on another entity are only drawn when something says how they behave (`compile_lights`)
                 l["attached"] = json!(cls == Some(ATTACHED_LIGHT_GROUP_CLASS));
             }
-            stats.lights.push((l, name.clone(), compose(&m, rel)));
+            stats.lights.push((l, name.clone(), compose(&group_at, rel)));
         }
         if let Some(l) = &en.light {
             stats.lights.push((l.clone(), en.name.clone(), m));
