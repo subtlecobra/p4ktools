@@ -113,10 +113,16 @@ pub fn climate_colour_rgba(clim: &[u8], side: usize, lut: &[[u8; 4]]) -> Vec<u8>
 }
 
 /// A linear colour channel (0..1) as an sRGB byte.
-fn srgb_byte(v: f64) -> u8 {
+pub fn srgb_byte(v: f64) -> u8 {
     let v = v.clamp(0.0, 1.0);
     let s = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
     (s * 255.0).round() as u8
+}
+
+/// An sRGB byte as a linear colour channel (0..1).
+pub fn linear_of(byte: u8) -> f64 {
+    let v = f64::from(byte) / 255.0;
+    if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
 }
 
 /// Paints the texels of an equirectangular picture that lie under the ocean with the water's colour.

@@ -305,6 +305,7 @@ impl<'a> Ships<'a> {
                 uid: Some(it.uid as i64),
                 parent: it.parent.map(|p| p as i64),
                 helper: it.helper,
+                mtl: None,
             })
             .collect();
         st.mark("loadout items (palettes)");

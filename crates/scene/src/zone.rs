@@ -118,10 +118,33 @@ pub fn sphere_of(nodes: &[Node]) -> Option<Sphere> {
     Some((c, d.max(0.05)))
 }
 
-/// (centre, radius) from the mesh companion's header box, or None.  EMPIRICAL: many cgf files have no nodes at all (5,973 of 14,428
-/// geometries of asd_layout_facility_001 incl. LODs) while the .cgfm header carries the bounds in object space for single-object
-/// meshes; for multi-node files this ignores the node matrices (approximate).
-pub fn mesh_sphere(src: &GeoSource, name: &str) -> Result<Option<Sphere>, String> {
+/// How the materials of the game's impostor cards are named: what the name holds, or how it starts.
+const BILLBOARD_MARKS: [&str; 4] = ["billboard", "bboard", "imposter", "impostor"];
+const BILLBOARD_PREFIX: &str = "bb_";
+
+fn names_cards(material: &str) -> bool {
+    let name = material.to_ascii_lowercase();
+    name.starts_with(BILLBOARD_PREFIX) || BILLBOARD_MARKS.iter().any(|m| name.contains(m))
+}
+
+/// Whether every surface of `detail`, a detail file of the model `name` (drawn with `ov` in place of its own material), is an impostor card. EMPIRICAL: the
+/// last detail file of a plant is a few quads in a material such as `billboard_*` or `bboard_*` (`names_cards`), which the engine turns towards the camera; drawn as
+/// they are stored they lie about as black and white squares, so such a file is not taken as a level of detail.
+fn billboard_only(src: &GeoSource, name: &str, detail: &str, ov: Option<&str>, items: Option<&dyn crate::items::ItemMaterialSource>) -> bool {
+    let read = |n: &str| src.read(n).and_then(Result::ok);
+    // a detail file names no material of its own: it is drawn with the model's
+    let Some(data) = read(name) else { return false };
+    let own = material_path(&data).ok().flatten();
+    let Some(mtl) = resolve_material_path(src.p4k, name, ov.or(own.as_deref()), items).0 else { return false };
+    let Some(subs) = src.p4k.find_path(&format!("{mtl}.mtl"), ".mtl").and_then(|e| src.p4k.read(e).ok()).and_then(|b| p4k_formats::mtl::parse_mtl(&b).ok()) else { return false };
+    let Some(geometry) = src.companion(detail).and_then(|c| read(&c)) else { return false };
+    let Ok(meshes) = ivo::parse_cgfm(&geometry) else { return false };
+    let mut drawn = meshes.iter().flat_map(|m| m.subsets.iter()).filter(|s| s.num_indices > 0).peekable();
+    drawn.peek().is_some() && drawn.all(|s| subs.get((s.mat_id & 0xFFFF) as usize).is_some_and(|m| names_cards(&m.name)))
+}
+
+/// (min, max) of the mesh companion's header box, or None.
+fn mesh_box(src: &GeoSource, name: &str) -> Result<Option<[[f64; 3]; 2]>, String> {
     let stem = &name[..name.rfind('.').unwrap_or(name.len())];
     for ext in companion_exts(name) {
         // the model's own mesh file first (a .cga and a .cgf of one stem have different meshes)
@@ -133,12 +156,27 @@ pub fn mesh_sphere(src: &GeoSource, name: &str) -> Result<Option<Sphere>, String
         let (lo, hi) = (m.bbox_min, m.bbox_max);
         let all: Vec<f64> = lo.iter().chain(hi.iter()).copied().collect();
         if ok_box(&all) && (0..3).all(|k| lo[k] <= hi[k]) {
-            let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0];
-            let d = (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt() / 2.0;
-            return Ok(Some((c, d.max(0.05))));
+            return Ok(Some([lo, hi]));
         }
     }
     Ok(None)
+}
+
+/// (centre, radius) from the mesh companion's header box, or None.  EMPIRICAL: many cgf files have no nodes at all (5,973 of 14,428
+/// geometries of asd_layout_facility_001 incl. LODs) while the .cgfm header carries the bounds in object space for single-object
+/// meshes; for multi-node files this ignores the node matrices (approximate).
+pub fn mesh_sphere(src: &GeoSource, name: &str) -> Result<Option<Sphere>, String> {
+    Ok(mesh_box(src, name)?.map(|[lo, hi]| {
+        let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0];
+        let d = (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt() / 2.0;
+        (c, d.max(0.05))
+    }))
+}
+
+/// How high the header box of the model at `path` (as a preset or an `Extra` writes it) is, when it has one.
+pub fn model_height(p4k: &P4k, path: &str) -> Option<f64> {
+    let entry = gidx_get(p4k, path)?;
+    mesh_box(&GeoSource::new(p4k), &entry.name).ok().flatten().map(|[lo, hi]| hi[2] - lo[2])
 }
 
 /// Smallest sphere enclosing two (centre, radius) spheres; None entries are ignored.
@@ -241,6 +279,8 @@ pub struct Extra {
     pub helper: Option<String>,
     /// the item's own palette (`paints::class_palette`); the ship's livery palette applies when None
     pub pal: Option<String>,
+    /// a material that replaces the model's own
+    pub mtl: Option<String>,
 }
 
 /// What to compile: one container (`entry`), or a ship (`parts` placed by matrices, `hull` model at the origin, `extras`).
@@ -302,6 +342,7 @@ impl ZoneSpec {
                             parent: x["parent"].as_i64(),
                             helper: st(&x["helper"]),
                             pal: st(&x["pal"]),
+                            mtl: st(&x["mtl"]),
                         })
                         .collect()
                 }),
@@ -1137,7 +1178,7 @@ impl<'a> Zone<'a> {
                 // and gets its logo, without it a grey placeholder).
                 for x in &spec.extras {
                     match gidx_get(p4k, &x.path) {
-                        Some(ge) => out.push(Rec { name: ge.name.to_string(), m: x.matrix, mtl: None, pal: x.pal.clone().filter(|p| !p.is_empty()), tag: None, canvas: None, car: None, ride: None, part: None }),
+                        Some(ge) => out.push(Rec { name: ge.name.to_string(), m: x.matrix, mtl: x.mtl.clone(), pal: x.pal.clone().filter(|p| !p.is_empty()), tag: None, canvas: None, car: None, ride: None, part: None }),
                         None => stats.notes.push(format!("the added model {} is not in the archive", x.path)),
                     }
                 }
@@ -1194,7 +1235,7 @@ impl<'a> Zone<'a> {
                     let ride = x.uid.map(|u| RideRec { uid: Key::U(u), parent: x.parent.map(Key::U), helper: x.helper.clone(), att: false });
                     let tag = desc.map(|d| Tag { cls: cls.unwrap().to_string(), name: x.port.clone(), d, scope: None, guid: None, links: vec![], uid: x.uid, parent: x.parent });
                     let ipal = x.pal.clone().filter(|p| !p.is_empty()).or_else(|| ship_pal.clone()); // an item's own palette first
-                    out.push(Rec { name: ge.name.to_string(), m: x.matrix, mtl: None, pal: ipal, tag, canvas: None, car: None, ride, part: part_of(x) });
+                    out.push(Rec { name: ge.name.to_string(), m: x.matrix, mtl: x.mtl.clone(), pal: ipal, tag, canvas: None, car: None, ride, part: part_of(x) });
                 }
             }
         }
@@ -1478,7 +1519,7 @@ impl<'a> Zone<'a> {
                     let grouped = sub.is_some() && cut.as_ref().is_some_and(|c| c.0 == *name);
                     for k in 1..=if grouped { 0 } else { LOD_MAX } {
                         let lod = format!("{}_lod{}.{}", stem, k, ext);
-                        if !src.contains(&lod) {
+                        if !src.contains(&lod) || billboard_only(&src, name, &lod, ov.as_deref(), isrc) {
                             break;
                         }
                         let lg = register(&lod, 0, g as i64, &mut geoms);
@@ -2314,7 +2355,8 @@ impl<'a> Zone<'a> {
         let dot = name.rfind('.').unwrap_or(name.len());
         for k in 1..=LOD_MAX {
             let lod = format!("{}_lod{}.{}", &name[..dot], k, &name[dot + 1..]);
-            if !self.src().contains(&lod) {
+            let items = self.items.map(|i| i as &dyn crate::items::ItemMaterialSource);
+            if !self.src().contains(&lod) || billboard_only(&self.src(), &name, &lod, None, items) {
                 break;
             }
             let lg = reg(&lod, base as i64, &mut geoms);
@@ -2688,6 +2730,16 @@ impl ZoneJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_card_material_is_told_by_its_name() {
+        for name in ["billboard_a", "Billboards", "bboard_c", "bb_a", "imposter_x"] {
+            assert!(names_cards(name), "{name}");
+        }
+        for name in ["leaves", "bark", "rubber_bb", "board"] {
+            assert!(!names_cards(name), "{name}");
+        }
+    }
 
     #[test]
     fn a_platform_light_takes_the_states_its_manager_names() {
