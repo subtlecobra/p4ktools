@@ -523,6 +523,14 @@ fn palette_color(pal: &Option<Value>, idx: i64) -> Option<Vec<f64>> {
     entries[idx as usize - 1].get("t")?.as_array().map(|a| a.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect())
 }
 
+/// The absorption colour of a pane that takes the palette's glass colour (GlassPBR_PS, %USE_TINT_PALETTE): the material's own diffuse mixed towards the
+/// palette's glass colour (stored as sRGB, squared by the shader) by `strength`.
+fn palette_glass(own: &[f64], pal: &Option<Value>, strength: f64) -> Option<Vec<f64>> {
+    let glass = pal.as_ref()?.get("glass")?.as_array()?;
+    let t = strength.clamp(0.0, 1.0);
+    Some(own.iter().zip(glass).map(|(c, g)| rnd(c * (1.0 - t) + g.as_f64().unwrap_or(0.0).powi(2) * t, 4)).collect())
+}
+
 fn truthy(v: Option<&Value>) -> bool {
     match v {
         None | Some(Value::Null) => false,
@@ -641,6 +649,19 @@ pub fn slot_materials(p4k: &P4k, items: &ItemMaterials, slots: &[Slot], palette:
                 }
             }
         }
+        // GlassPBR: the viewer draws it as a pane (what it lets through, what it reflects) instead of a faint surface
+        if base.get("glass") == Some(&Value::Bool(true)) {
+            m.insert("glass".into(), json!(true));
+            if let Some(gl) = base.get("gl") {
+                m.insert("gl".into(), gl.clone());
+                if truthy(gl.get("up")) {
+                    let own: Vec<f64> = base["color"].as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
+                    if let Some(c) = palette_glass(&own, &pal, gl["gts"].as_f64().unwrap_or(1.0)) {
+                        m.insert("color".into(), json!(c));
+                    }
+                }
+            }
+        }
         let subs = match &mtl {
             Some(p) if !p.is_empty() => lay.load_mtl(p),
             _ => None,
@@ -732,6 +753,15 @@ pub fn slot_materials(p4k: &P4k, items: &ItemMaterials, slots: &[Slot], palette:
 mod tests {
     use super::*;
     use p4k_formats::mtl::SubMaterial;
+
+    #[test]
+    fn a_pane_takes_the_palettes_glass_colour() {
+        let pal = Some(json!({"glass": [1.0, 0.5, 0.0]}));
+        assert_eq!(palette_glass(&[0.5, 0.5, 0.5], &pal, 1.0), Some(vec![1.0, 0.25, 0.0]));
+        assert_eq!(palette_glass(&[0.5, 0.5, 0.5], &pal, 0.0), Some(vec![0.5, 0.5, 0.5]));
+        assert_eq!(palette_glass(&[0.5, 0.5, 0.5], &Some(json!({"glass": null})), 1.0), None);
+        assert_eq!(palette_glass(&[0.5, 0.5, 0.5], &None, 1.0), None);
+    }
 
     #[test]
     fn only_a_head_up_plane_without_a_picture_is_hidden() {
