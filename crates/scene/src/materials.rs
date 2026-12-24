@@ -1635,13 +1635,13 @@ impl<'a> MatRegistry<'a> {
     /// TexSlot7 'detail' / 'udm' / 'tdm' (~370), with the PublicParams DetailTiling / DetailDiffuse / DetailBump / DetailGloss on
     /// the same files.  Gating, INFERRED from the permutation token names: the owner needs %USE_SPECULAR_MAPS for the specular map
     /// and %USE_DETAIL_MAPS for the detail map (on the Ironclad 2.2 M of 12.4 M triangles with a layer spec map lack the first
-    /// token: those stay on the layer's Specular colour).  How they are applied, INFERRED (not yet confirmed): the specular
-    /// colour is the layer Specular times the map (104 of 150 sampled layers with a map have Specular 1.0, so the map is the F0
-    /// colour); the detail texel is decoded like the Illum one (CONFIRMED there: (G, A, R, B) * 2 - 1 = bump x, bump y,
-    /// diffuse, gloss; EMPIRICAL on ship_hf_paintudm_b and metal_scratches-01_detail: G and A average 127.5) at uv * the layer
-    /// tiling * DetailTiling (an assumption: the engine packs DetailTiling only in the LOW half of the packed Tiling_DetailTiling and
-    /// the blend maps in the high half, LayerTiling * UVTiling; which half the detail map samples is not traced), diffuse *= 1 + d *
-    /// DetailDiffuse, gloss *= 1 + d * DetailGloss, normal += bump xy * DetailBump.
+    /// token: those stay on the layer's Specular colour).  The specular colour is the layer Specular times the map (INFERRED: 104 of
+    /// 150 sampled layers with a map have Specular 1.0, so the map is the F0 colour).  The detail map is applied as in the
+    /// HardSurface pixel shader of the USE_DETAIL_MAPS build (CONFIRMED): a texel is (G, A, R, B) = bump x, bump y, diffuse,
+    /// gloss; it is sampled at uv0 * the LOW half of the packed Tiling_DetailTiling (the layer file's DetailTiling; the HIGH
+    /// half, LayerTiling * UVTiling, serves the other maps; which value the CPU packs into the low half is INFERRED); diffuse *=
+    /// 1 + d * DetailDiffuse, gloss *= 1 + d * DetailGloss, the bump xy * DetailBump is reoriented onto the Primary normal (each
+    /// scale is a byte of the packed layer, so 0 to 1).
     fn hs_layer_maps(&mut self, s: &Sub, f: Option<&Sub>) -> Map<String, Value> {
         let mut out = Map::new();
         let Some(f) = f else { return out };
@@ -1889,10 +1889,9 @@ impl<'a> MatRegistry<'a> {
                 ht = mtile;
             } else if let Some((pf, prim)) = pf.as_ref().zip(prim).filter(|(pf, _)| pf.texture("TexSlot3").is_some()) {
                 let t3 = pf.texture("TexSlot3").unwrap().to_string();
-                ht = match (por(&pf.params, "LayerTiling", 1.0), por(&pf.params, "DetailTiling", 1.0)) {
-                    (Ok(a), Ok(b)) => a * prim.tiling * b,
-                    _ => prim.tiling,
-                };
+                // CONFIRMED (HardSurfacePS, PARALLAX_OCCLUSION_MAPPING): sampled at uv0 * the HIGH half of the packed
+                // tiling, as the blend map; DetailTiling is in the other half.
+                ht = por(&pf.params, "LayerTiling", 1.0).map_or(prim.tiling, |a| a * prim.tiling);
                 h = self.texture(&t3, "");
             } else {
                 h = -1;
