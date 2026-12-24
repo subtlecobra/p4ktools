@@ -27,7 +27,7 @@
 //! is an empty frame.  Not drawn: the templates a list makes its rows from (their parent is no widget of the scene), a designer's
 //! helpers (see `is_helper`), the choices of one place only the running game picks between (see `alternatives`), and a screen where nothing is left to draw, which the class then does not have.
 
-use p4k_formats::dcb::{guid_str, Dcb, Value};
+use p4k_formats::dcb::{guid_str, Dcb, Obj, Value};
 use serde_json::{json, Map, Value as Json};
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
@@ -993,13 +993,116 @@ fn draws_something(widgets: &[Json]) -> bool {
     })
 }
 
-/// A canvas record's data and the pointers of its widgets.
+/// A widget that draws a copy of another one.  Copied here: targets kept in the canvas's library (templates such as a screen's
+/// background), which are drawn nowhere else.  A clone of a widget of the scene is left out as before: the freight elevator
+/// kiosk's extra crates are such clones, and drawn in this order they would cover its button (what the game puts on top is not known).
+const WIDGET_CLONE: &str = "BuildingBlocks_WidgetClone";
+/// The struct index of the pointers made up for the copied children of a clone; no record holds it.
+const COPIED: u32 = u32::MAX - 1;
+/// The most widgets a canvas has with its clones copied out: clones inside their own target would never end.
+const MAX_CLONED_WIDGETS: usize = 4096;
+/// What a clone says of its own; the rest is its target's.
+const CLONE_FIELDS: [&str; 14] =
+    ["animation", "name", "parent", "isActive", "position", "positionOffset", "orientation", "orientationOffset", "scale", "anchor", "pivot", "layer", "alpha", "affectsLayout"];
+/// The lists a clone adds to its target's.
+const CLONE_LISTS: [&str; 2] = ["styleTags", "inlineStyles"];
+
+fn pointer_of(v: Option<&Value>) -> Option<(u32, u32)> {
+    match v {
+        Some(Value::Strong(s, i) | Value::Weak(s, i)) if *s != NULL_INDEX => Some((*s, *i)),
+        _ => None,
+    }
+}
+
+fn set_field(o: &mut Obj, name: &str, value: Value) {
+    match o.fields.iter_mut().find(|(k, _)| k == name) {
+        Some(field) => field.1 = value,
+        None => o.fields.push((name.to_string(), value)),
+    }
+}
+
+/// Whether a clone has a size of its own, not the one the editor gives a new widget.
+fn sized_itself(clone: &Value) -> bool {
+    let Some(sizing) = clone.get("sizing") else { return false };
+    ["width", "height"].iter().any(|axis| {
+        sizing.get(axis).is_some_and(|a| num(a.get("value"), NEW_WIDGET_SIZE) != NEW_WIDGET_SIZE || !matches!(text(a.get("behavior")), "" | "Fixed"))
+    })
+}
+
+/// The widget a clone stands for: its target at the clone's place, with the clone's size where it has one.  INFERRED: the records
+/// give a clone its place, and mostly the size of a new widget where the copy is to have its target's.
+fn as_clone(target: &Value, clone: &Value) -> Value {
+    let Some(mut out) = target.as_obj().cloned() else { return clone.clone() };
+    for name in CLONE_FIELDS {
+        if let Some(v) = clone.get(name) {
+            set_field(&mut out, name, v.clone());
+        }
+    }
+    for name in CLONE_LISTS {
+        let both: Vec<Value> = [target, clone].iter().flat_map(|w| w.get(name).and_then(Value::as_list).unwrap_or(&[])).cloned().collect();
+        set_field(&mut out, name, Value::List(both));
+    }
+    if let Some(sizing) = clone.get("sizing").filter(|_| sized_itself(clone)) {
+        set_field(&mut out, "sizing", sizing.clone());
+    }
+    Value::Obj(out)
+}
+
+/// The widgets of a scene with every clone of a library widget made into a copy of it, and that widget's children copied under it
+/// (after the scene's own widgets), with their pointers.  Any other clone stays as it is.
+fn with_clones(scene: &[Value], ids: &[Value], library: &[Value], library_ids: &[Value]) -> (Vec<Value>, Vec<Value>) {
+    let all: Vec<(&Value, Option<(u32, u32)>)> = scene.iter().zip(ids).chain(library.iter().zip(library_ids)).map(|(w, id)| (w, pointer_of(Some(id)))).collect();
+    let mut kids: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+    for (n, (w, _)) in all.iter().enumerate() {
+        if let Some(parent) = pointer_of(w.get("parent")) {
+            kids.entry(parent).or_default().push(n);
+        }
+    }
+    let is_clone = |w: &Value| w.as_obj().is_some_and(|o| o.struct_name == WIDGET_CLONE);
+    let (mut out, mut out_ids) = (scene.to_vec(), ids.to_vec());
+    let (mut n, mut made) = (0, 0);
+    while n < out.len() {
+        let target = is_clone(&out[n]).then(|| pointer_of(out[n].get("target"))).flatten();
+        let Some(&(widget, Some(source))) = target.and_then(|t| all.get(scene.len().min(ids.len())..)?.iter().find(|(_, id)| *id == Some(t))) else {
+            n += 1;
+            continue;
+        };
+        out[n] = as_clone(widget, &out[n]);
+        let mut under = vec![(source, pointer_of(out_ids.get(n)))];
+        while let Some((from, to)) = under.pop() {
+            for &k in kids.get(&from).map_or(&[][..], Vec::as_slice) {
+                if out.len() >= MAX_CLONED_WIDGETS {
+                    break;
+                }
+                let (child, id) = all[k];
+                let (Some(mut copy), Some((s, i))) = (child.as_obj().cloned(), to) else { continue };
+                set_field(&mut copy, "parent", Value::Weak(s, i));
+                if let Some(id) = id {
+                    under.push((id, Some((COPIED, made))));
+                }
+                out.push(Value::Obj(copy));
+                out_ids.push(Value::Strong(COPIED, made));
+                made += 1;
+            }
+        }
+        // a copy that is a clone itself is looked at again, unless there is no room to go on
+        if !is_clone(&out[n]) || out.len() >= MAX_CLONED_WIDGETS {
+            n += 1;
+        }
+    }
+    (out, out_ids)
+}
+
+/// A canvas record's data and the pointers of its widgets, its clones copied out.
 fn read_canvas(d: &Dcb, rec_index: usize) -> Option<(Value, Vec<Value>)> {
     let rec = d.record(rec_index).ok()?;
     let canvas = d.record_data(&rec, 1).ok()?;
     let top = d.record_data(&rec, 0).ok()?;
-    let ids = top.get("scene").and_then(Value::as_list).unwrap_or(&[]).to_vec();
-    Some((canvas, ids))
+    let list = |v: &Value, key: &str| v.get(key).and_then(Value::as_list).unwrap_or(&[]).to_vec();
+    let (scene, ids) = with_clones(&list(&canvas, "scene"), &list(&top, "scene"), &list(&canvas, "library"), &list(&top, "library"));
+    let mut canvas = canvas.as_obj()?.clone();
+    set_field(&mut canvas, "scene", Value::List(scene));
+    Some((Value::Obj(canvas), ids))
 }
 
 /// The sub-canvas of a canvas that shows a screen nobody uses, when it has one.
@@ -1073,6 +1176,39 @@ pub(crate) mod tests {
             w["image"] = json!("a.svg");
         }
         w
+    }
+
+    #[test]
+    fn a_clone_is_a_copy_of_its_target_with_its_children() {
+        let obj = |kind: &str, fields: Vec<(&str, Value)>| Value::Obj(Obj { struct_name: kind.into(), fields: fields.into_iter().map(|(k, v)| (k.into(), v)).collect() });
+        let size = |v: f64| {
+            let axis = || obj("V", vec![("value", Value::Float(v)), ("behavior", Value::Str("Fixed".into()))]);
+            obj("Size", vec![("width", axis()), ("height", axis())])
+        };
+        let name = |n: &str| ("name", Value::Str(n.into()));
+        let scene = [
+            obj("Display", vec![name("Screen")]),
+            obj("BuildingBlocks_WidgetClone", vec![name("Copy"), ("parent", Value::Weak(1, 0)), ("target", Value::Weak(1, 9)), ("sizing", size(NEW_WIDGET_SIZE))]),
+        ];
+        let library = [obj("Panel", vec![name("Panel"), ("sizing", size(1920.0))])];
+        let child = obj("Text", vec![name("Caption"), ("parent", Value::Weak(1, 9))]);
+        let (out, ids) = with_clones(&[scene[0].clone(), scene[1].clone(), child], &[Value::Strong(1, 0), Value::Strong(1, 1), Value::Strong(1, 2)], &library, &[Value::Strong(1, 9)]);
+        assert_eq!(out.len(), 4);
+        assert_eq!(ids.len(), 4);
+        let copy = out[1].as_obj().unwrap();
+        assert_eq!((copy.struct_name.as_str(), text(copy.get("name"))), ("Panel", "Copy"));
+        assert_eq!(num(copy.get("sizing").and_then(|s| s.get("width")).and_then(|w| w.get("value")), 0.0), 1920.0);
+        assert_eq!(pointer_of(out[3].get("parent")), Some((1, 1)));
+        assert_eq!(text(out[3].get("name")), "Caption");
+    }
+
+    #[test]
+    fn a_clone_of_a_widget_of_the_scene_stays_a_clone() {
+        let obj = |kind: &str, fields: Vec<(&str, Value)>| Value::Obj(Obj { struct_name: kind.into(), fields: fields.into_iter().map(|(k, v)| (k.into(), v)).collect() });
+        let scene = [obj("Image", vec![]), obj(WIDGET_CLONE, vec![("target", Value::Weak(1, 0))])];
+        let (out, _) = with_clones(&scene, &[Value::Strong(1, 0), Value::Strong(1, 1)], &[], &[]);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[1].as_obj().unwrap().struct_name, WIDGET_CLONE);
     }
 
     #[test]
