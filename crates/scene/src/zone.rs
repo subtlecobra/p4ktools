@@ -297,6 +297,8 @@ pub struct ZoneSpec {
     /// archive path of the exterior model (drawn at the origin)
     pub hull: Option<String>,
     pub extras: Vec<Extra>,
+    /// the colour (linear light) of the ground a planet's scatter stands on, see `MatRegistry::ground`
+    pub ground: Option<[f64; 3]>,
     /// Groups of hull parts (the CRC-32 of each part's node name, see `split`) that are compiled as geometries of their own,
     /// so that a viewer can take one off the hull or move it; the loadout items on a group go with it.
     pub splits: Vec<Vec<u32>>,
@@ -1256,6 +1258,7 @@ impl<'a> Zone<'a> {
         let src = GeoSource::with_overlay(p4k, &overlay);
         let mut registry = MatRegistry::with_options(p4k, 256, true, true);
         registry.items = isrc;
+        registry.ground = spec.ground;
         progress("bounding spheres");
 
         // A render node may carry its own material (replacing the cgf's) and a tint palette.  A geometry file with an override that
@@ -1481,6 +1484,23 @@ impl<'a> Zone<'a> {
         let mut inter_notes: Vec<String> = vec![];
         let mut panel_geos: HashMap<String, bool> = HashMap::new();
 
+        // The detail files of each key, in order up to the first that is missing or holds only cards.  Telling that reads the model,
+        // its material and the detail mesh, which for a scatter of dozens of plants was most of the compile: one key a task.
+        let lods_of: Vec<Vec<String>> = keys
+            .par_iter()
+            .map(|(name, ov, sub, _)| {
+                let dot = name.rfind('.').unwrap_or(name.len());
+                let (stem, ext) = (&name[..dot], &name[dot + 1..]);
+                // (the groups of a hull in pieces are told by node numbers, which a detail file need not share)
+                let grouped = sub.is_some() && cut.as_ref().is_some_and(|c| c.0 == *name);
+                (1..=if grouped { 0 } else { LOD_MAX })
+                    .map(|k| format!("{stem}_lod{k}.{ext}"))
+                    .take_while(|lod| src.contains(lod) && !billboard_only(&src, name, lod, ov.as_deref(), isrc))
+                    .collect()
+            })
+            .collect();
+        st.mark("detail files");
+
         // The bounding spheres (one per distinct geometry file: its .cgf and its mesh file are decompressed, which is most of what
         // is left of a compile once the rest is prepared ahead) are computed on the pool WHILE this thread builds the geometry
         // table, the instance buffer and the feeds: none of those needs a sphere.  The ids, the order of the instances and every
@@ -1513,16 +1533,8 @@ impl<'a> Zone<'a> {
                         geoms.len() - 1
                     };
                     let g = register(name, n, -1, &mut geoms);
-                    let dot = name.rfind('.').unwrap_or(name.len());
-                    let (stem, ext) = (&name[..dot], &name[dot + 1..]);
-                    // (the groups of a hull in pieces are told by node numbers, which a detail file need not share)
-                    let grouped = sub.is_some() && cut.as_ref().is_some_and(|c| c.0 == *name);
-                    for k in 1..=if grouped { 0 } else { LOD_MAX } {
-                        let lod = format!("{}_lod{}.{}", stem, k, ext);
-                        if !src.contains(&lod) || billboard_only(&src, name, &lod, ov.as_deref(), isrc) {
-                            break;
-                        }
-                        let lg = register(&lod, 0, g as i64, &mut geoms);
+                    for lod in &lods_of[ki] {
+                        let lg = register(lod, 0, g as i64, &mut geoms);
                         geoms[g].lods.push(lg);
                     }
                 }

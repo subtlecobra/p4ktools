@@ -562,6 +562,52 @@ fn texmod_value(t: &TexMod) -> Value {
 /// The mean colours are given in steps of one over this.
 const MEAN_ROUND: f64 = 10000.0;
 
+/// What the file name of a ground cover stone holds (`angular_01_grdc_b_nba`): the small pebbles scattered over the ground.
+const GROUND_CLUTTER: &str = "_grdc_";
+
+/// The planet colour a larger rock is handed is this far from the viewer's neutral grey (linear light, its planet colour
+/// everywhere else) towards the ground's.  TUNED: the game shows them darker and greyer than its pebbles.
+const ROCK_GROUND_SHARE: f64 = 0.35;
+const PLANET_NEUTRAL: f64 = 0.214;
+
+/// The planet colour (linear light) a scattered rock of `mtl_path` takes: the ground's for a ground cover pebble, a greyer
+/// one for a larger rock.
+fn planet_colour(mtl_path: &str, ground: [f64; 3]) -> [f64; 3] {
+    if mtl_path.to_ascii_lowercase().contains(GROUND_CLUTTER) {
+        return ground;
+    }
+    ground.map(|c| PLANET_NEUTRAL + (c - PLANET_NEUTRAL) * ROCK_GROUND_SHARE)
+}
+
+/// The TerrainBlendAmount of an Organic layer whose material names none, as the viewer takes it.
+const DEFAULT_TERRAIN_BLEND: f64 = 1.0;
+
+/// The planet's ground colour for a PLANET_DRIVEN_SHADING material's `fam` block: the game's shader takes each layer's colour
+/// `lerp(own, ground, Layer?_TerrainBlendAmount)` in linear light (OrganicZPassPS GL1212).  The result is written as the
+/// layer's colour (as seen on a screen, as tint and layer diffuse are) and the amounts as 0, so that the page, which has no
+/// planet colour of its own, blends nothing more.
+fn ground_layers(fam: &mut Value, ground: [f64; 3]) {
+    let amounts: Vec<f64> = (1..=fam.get("layers").and_then(Value::as_array).map_or(0, Vec::len))
+        .map(|n| fam.pointer(&format!("/p/Layer{n}_TerrainBlendAmount")).and_then(Value::as_f64).unwrap_or(DEFAULT_TERRAIN_BLEND).clamp(0.0, 1.0))
+        .collect();
+    if let Some(p) = fam.get_mut("p").and_then(Value::as_object_mut) {
+        for n in 1..=amounts.len() {
+            p.insert(format!("Layer{n}_TerrainBlendAmount"), json!(0.0));
+        }
+    }
+    let Some(layers) = fam.get_mut("layers").and_then(Value::as_array_mut) else { return };
+    for (l, amount) in layers.iter_mut().zip(amounts) {
+        let Some(l) = l.as_object_mut() else { continue };
+        let of = |key: &str, k: usize| l.get(key).and_then(|v| v.get(k)).and_then(Value::as_f64).unwrap_or(1.0);
+        let tint: [f64; 3] = [0, 1, 2].map(|k| {
+            let own = (of("tint", k) * of("ldiff", k)).max(0.0).powf(2.2);
+            (own + (ground[k] - own) * amount).max(0.0).powf(1.0 / 2.2)
+        });
+        l.insert("tint".into(), r4s(&tint));
+        l.insert("ldiff".into(), r4s(&[1.0; 3]));
+    }
+}
+
 /// Collects the materials/textures a scene uses; `part.mat` indexes `materials` (-1 = none).
 pub struct MatRegistry<'a> {
     pub p4k: &'a P4k,
@@ -570,6 +616,9 @@ pub struct MatRegistry<'a> {
     /// textures[i] is `{path, chan}` for a diffuse map that exists in the archive; the data is not read (the zone viewer fetches it
     /// separately, see `texserve`)
     pub lazy_textures: bool,
+    /// The colour (linear light) of the ground the scene stands on, for what is scattered on a planet: planet-driven rocks and
+    /// plants take colour from it (`outdoors`).  None anywhere else.
+    pub ground: Option<[f64; 3]>,
     /// the Game2.dcb item records' material pairing (None for the command line tools)
     pub items: Option<&'a dyn ItemMaterialSource>,
     pub materials: Vec<Value>,
@@ -614,6 +663,7 @@ impl<'a> MatRegistry<'a> {
             max_tex,
             with_textures,
             lazy_textures,
+            ground: None,
             items: None,
             materials: vec![],
             textures: vec![],
@@ -839,6 +889,24 @@ impl<'a> MatRegistry<'a> {
         surfacetypes::player_collides(table.get(&name.to_lowercase()))
     }
 
+    /// The colour of a material scattered on a planet (`ground` set).  A PLANET_DRIVEN_SHADING rock takes a planet colour by its
+    /// layers' amounts, the game's formula; which colour the game hands it is not read (`planet_colour`).  A Vegetation
+    /// leaf is multiplied by its TransmittanceColor: a viewer choice TUNED to the game's pictures (the game adds that colour
+    /// as light through the leaf, which the page does not draw).
+    fn outdoors(&self, mtl_path: &str, s: &Sub, mat: &mut Value) {
+        let Some(ground) = self.ground else { return };
+        if s.shader == "Vegetation" {
+            let tc: Vec<f64> = param(&s.params, "TransmittanceColor").map(|v| v.split(',').filter_map(float_text).collect()).unwrap_or_default();
+            if let [r, g, b, ..] = tc[..] {
+                mat["color"] = r4s(&[0, 1, 2].map(|k| s.diffuse[k] * [r, g, b][k]));
+            }
+        } else if s.shader == "Organic" && gen_has(&s.gen_mask, "PLANET_DRIVEN_SHADING") {
+            if let Some(fam) = mat.get_mut("fam") {
+                ground_layers(fam, planet_colour(mtl_path, ground));
+            }
+        }
+    }
+
     /// Global material index for (material file, sub-material), or -1 if unknown.
     pub fn resolve(&mut self, mtl_path: &str, sub_idx: i64) -> i64 {
         let key = (mtl_path.to_string(), sub_idx);
@@ -848,7 +916,8 @@ impl<'a> MatRegistry<'a> {
         let mut gi = -1;
         if let Some(subs) = self.load_mtl(mtl_path) {
             if sub_idx >= 0 && (sub_idx as usize) < subs.len() {
-                let mat = self.describe(&subs[sub_idx as usize]);
+                let mut mat = self.describe(&subs[sub_idx as usize]);
+                self.outdoors(mtl_path, &subs[sub_idx as usize], &mut mat);
                 self.materials.push(mat);
                 gi = self.materials.len() as i64 - 1;
             }
@@ -2134,6 +2203,25 @@ fn layer_specular(mode: i64, entry_tint: [f64; 3], layer: [f64; 3]) -> [f64; 3] 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_planet_driven_layer_takes_the_grounds_colour_by_its_amount() {
+        let mut fam = json!({"p": {"Layer1_TerrainBlendAmount": 0.0}, "layers": [{"tint": [1.0, 0.5, 0.0], "ldiff": [1.0, 1.0, 1.0]}, {"tint": [1.0, 0.5, 0.0]}]});
+        ground_layers(&mut fam, [0.2; 3]);
+        // the first layer takes none of it, the second names no amount and takes it all
+        assert_eq!(fam["layers"][0]["tint"], r4s(&[1.0, 0.5, 0.0]));
+        let to = 0.2_f64.powf(1.0 / 2.2);
+        assert_eq!(fam["layers"][1]["tint"], r4s(&[to, to, to]));
+        assert_eq!((fam["p"]["Layer1_TerrainBlendAmount"].as_f64(), fam["p"]["Layer2_TerrainBlendAmount"].as_f64()), (Some(0.0), Some(0.0)));
+    }
+
+    #[test]
+    fn a_pebble_takes_the_grounds_colour_and_a_larger_rock_a_greyer_one() {
+        let ground = [0.5, 0.1, 0.0];
+        assert_eq!(planet_colour("scree/grdc_b/angular_01_GRDC_b_nba", ground), ground);
+        let rock = planet_colour("scree/bld_c/angular_01_bld_c", ground);
+        assert!((0..3).all(|k| (rock[k] - ground[k]).abs() < (PLANET_NEUTRAL - ground[k]).abs() && (rock[k] - ground[k]) * (PLANET_NEUTRAL - ground[k]) > 0.0), "{rock:?}");
+    }
 
     #[test]
     fn a_tinted_material_asks_for_its_row_of_the_table() {
