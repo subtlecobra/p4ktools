@@ -524,6 +524,9 @@ pub struct Dg {
     pub jof: HashMap<String, usize>,
     pub turret: Option<Vec<ResolvedJoint>>,
     pub ext: Option<f64>,
+    /// Of a cockpit dashboard: where its model wants the pilot's left and right hand once deployed, in the model's frame
+    /// (its `IK_hand_*_pilot` helpers).
+    pub hands: [Option<Mat>; 2],
 }
 
 impl Dg {
@@ -532,6 +535,18 @@ impl Dg {
         json!({"so": round_n(self.seconds, 4), "sc": round_n(self.seconds_close, 4), "joints": self.joints.iter().map(DJoint::to_json).collect::<Vec<_>>(),
                "groups": self.groups.iter().map(Group::to_json).collect::<Vec<_>>()})
     }
+}
+
+/// The names the helpers of a dashboard's hand targets begin with (FROM THE GAME), the left one first.
+const DASH_HANDS: [&str; 2] = ["ik_hand_left", "ik_hand_right"];
+
+/// Where the nodes a model's hand targets begin with are, left and right: as they rest, or once `dg`'s opening clip has
+/// played through (a dashboard deployed).
+fn hand_nodes(nodes: &[Node], dg: Option<&Dg>) -> [Option<Mat>; 2] {
+    DASH_HANDS.map(|prefix| {
+        let at = nodes.iter().position(|n| n.name.to_ascii_lowercase().starts_with(prefix))?;
+        Some(dg.map_or(nodes[at].world, |dg| node_world(nodes, at, &dg.joints, true, dg.seconds)))
+    })
 }
 
 /// [3x4 skinning matrix per joint] at `t` seconds of clip 'o' (open) or 'c' (close): world(t) * inverse(rest world).
@@ -911,6 +926,7 @@ pub fn split_door(nodes: &[Node], open_clip: Option<&Clip>, close_clip: Option<&
         jof,
         turret: if tjoint.is_empty() { None } else { turret.map(|t| t.to_vec()) },
         ext,
+        hands: [None, None],
     })
 }
 
@@ -1377,6 +1393,12 @@ impl<'a> Catalog<'a> {
         res
     }
 
+    /// Where a model that is no dashboard wants the pilot's left and right hand (its `IK_hand_*_pilot` helpers, as they
+    /// rest), in the model's frame.
+    pub fn hand_helpers(&self, src: &GeoSource, geo_name: &str) -> [Option<Mat>; 2] {
+        self.cgf(src, geo_name).map_or([None, None], |cg| hand_nodes(&cg.nodes, None))
+    }
+
     /// How to split a cockpit dashboard into the parts that move when a pilot takes the controls (`dashboard_deploy` of its
     /// .chrparams: flight sticks and throttle come to the hands, monitors to the eyes), the rest pose being the stowed one; None
     /// for any other model.  "Open" is deployed.
@@ -1390,7 +1412,11 @@ impl<'a> Catalog<'a> {
             .cgf(src, geo_name)
             .zip(named(DASH_DEPLOY))
             .filter(|(cg, o)| !cg.nodes.is_empty() && !o.bones.is_empty())
-            .and_then(|(cg, o)| split_door(&cg.nodes, Some(&o), named(DASH_RETRACT).as_deref(), false, None))
+            .and_then(|(cg, o)| {
+                let mut dg = split_door(&cg.nodes, Some(&o), named(DASH_RETRACT).as_deref(), false, None)?;
+                dg.hands = hand_nodes(&cg.nodes, Some(&dg));
+                Some(dg)
+            })
             .map(Arc::new);
         self.c.lock().unwrap().groups.insert(key, res.clone());
         res

@@ -16,7 +16,7 @@ use super::OwnMaterial;
 use crate::bed;
 use crate::builder::{build_scene_named, GeoSource, Options};
 use crate::elevator::{self, Plan};
-use crate::interact::{box_xf, ladder_item, Catalog, Desc, Dg, APPROX_NOTE};
+use crate::interact::{box_xf, ladder_item, mat_to_quat, Catalog, Desc, Dg, APPROX_NOTE};
 use crate::liftpath;
 use crate::materials::{rnd, MatRegistry};
 use crate::mfd;
@@ -24,6 +24,7 @@ use crate::panelstyle::PanelStyle;
 use crate::socpak_scene::{LadderRec, Tag};
 use crate::station;
 use p4k_formats::ivo;
+use p4k_formats::socpak::compose;
 
 type Mat = [f64; 12];
 type V3 = [f64; 3];
@@ -167,6 +168,24 @@ pub(super) fn dash_tag(geo: &str) -> Tag {
 }
 
 /// The `models[]` entry (joints and groups, shared by every instance of a door / seat / turret model) of a split model.
+/// A placement as [x, y, z, qx, qy, qz, qw], its scale left out.
+fn pose_json(m: &Mat) -> Value {
+    let mut rotation = *m;
+    for column in 0..3 {
+        let length = (0..3).map(|row| m[row * 4 + column].powi(2)).sum::<f64>().sqrt();
+        for row in 0..3 {
+            rotation[row * 4 + column] /= length.max(f64::MIN_POSITIVE);
+        }
+    }
+    let q = mat_to_quat(&rotation);
+    json!([r(m[3], 4), r(m[7], 4), r(m[11], 4), r(q[0], 4), r(q[1], 4), r(q[2], 4), r(q[3], 4)])
+}
+
+/// The hand targets of a model placed by `m`: [x, y, z, qx, qy, qz, qw] each, left and right, null for one it has not.
+pub(super) fn hand_poses(m: &Mat, hands: &[Option<Mat>; 2]) -> Vec<Value> {
+    hands.iter().map(|hand| hand.map_or(Value::Null, |h| pose_json(&compose(m, &h)))).collect()
+}
+
 fn model_of_dg(dg: &Dg) -> Value {
     dg.model_json()
 }
@@ -305,7 +324,7 @@ pub(super) struct InterOut {
 
 /// Build the `k=inter` feed from the tagged entities collected by the compile (see `interact.rs` for the data and approximations) and
 /// return the notes for the info panel.
-pub(super) fn compile_interactables(ctx: &mut Ctx, tagged: &[Tagged], ladders_in: &[LadderRec], links: &HashMap<(usize, String), Vec<String>>, static_doors: usize, static_guids: &HashSet<(usize, String)>) -> InterOut {
+pub(super) fn compile_interactables(ctx: &mut Ctx, tagged: &[Tagged], ladders_in: &[LadderRec], links: &HashMap<(usize, String), Vec<String>>, static_doors: usize, static_guids: &HashSet<(usize, String)>, grips: &[Value]) -> InterOut {
     let mut items: Vec<Value> = vec![];
     let mut counts: HashMap<&'static str, usize> = HashMap::new();
     let mut ladders: Vec<Value> = vec![];
@@ -342,8 +361,10 @@ pub(super) fn compile_interactables(ctx: &mut Ctx, tagged: &[Tagged], ladders_in
                 models.len() - 1
             });
             *counts.entry("dash").or_insert(0) += 1;
+            // Where the pilot's hands go with the dashboard deployed.
+            let hands = hand_poses(m, &dg.hands);
             items.push(json!({"id": items.len(), "k": "dash", "cls": tag.cls, "label": nice, "p": rv(&ivo::xform(m, dg.centre), 3), "t": r(dg.seconds, 3),
-                "tc": r(dg.seconds_close, 3), "m": mi, "leaves": ent.leaves.iter().map(Leaf::json).collect::<Vec<_>>()}));
+                "tc": r(dg.seconds_close, 3), "m": mi, "hands": hands, "leaves": ent.leaves.iter().map(Leaf::json).collect::<Vec<_>>()}));
             continue;
         }
         if d.kind == "panel" {
@@ -486,6 +507,7 @@ pub(super) fn compile_interactables(ctx: &mut Ctx, tagged: &[Tagged], ladders_in
     let _ = lift_path;
     link_remote_seats(&mut items, &turrets);
     let json = serde_json::to_vec(&json!({"items": items, "models": models, "ladders": ladders, "turrets": turrets, "opsets": opsets,
+        "grips": grips,
         "approx": if approx_doors > 0 { APPROX_NOTE } else { "" }}))
     .unwrap();
     let c = |k: &str| counts.get(k).copied().unwrap_or(0);
@@ -642,6 +664,13 @@ pub(super) fn compile_elevators(items: &[Value], tagged: &[Tagged], cars: &[Car]
 #[cfg(test)]
 mod tests {
     use super::dash_tag;
+
+    #[test]
+    fn a_hand_target_is_placed_with_its_model_and_without_its_scale() {
+        let placed = [2.0, 0.0, 0.0, 1.0, 0.0, 2.0, 0.0, 2.0, 0.0, 0.0, 2.0, 3.0];
+        let hand = [1.0, 0.0, 0.0, 0.5, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        assert_eq!(super::hand_poses(&placed, &[Some(hand), None]), [serde_json::json!([2.0, 2.0, 3.0, 0.0, 0.0, 0.0, 1.0]), serde_json::Value::Null]);
+    }
 
     #[test]
     fn a_dashboard_is_named_after_its_model() {

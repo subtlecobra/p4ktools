@@ -1239,6 +1239,7 @@ impl<'a> Zone<'a> {
         let mut screen_geos: HashMap<String, bool> = HashMap::new();
         // interactive entities (doors, seats, turrets): see interact.rs and inter.rs
         let mut tagged: Vec<Tagged> = vec![];
+        let mut grips: Vec<Value> = vec![];
         let mut ents_by_uid: HashMap<Key, usize> = HashMap::new(); // loadout item uid / entity key -> its split entity
         let mut rider_root: HashMap<Key, Option<(usize, usize)>> = HashMap::new(); // uid -> (turret entity, joint) of items that ride a turret joint
         let (mut static_doors, mut static_guids) = (0usize, HashSet::<(usize, String)>::new());
@@ -1350,6 +1351,13 @@ impl<'a> Zone<'a> {
                 Some(c) if tag.is_none() && r.name.to_lowercase().ends_with(".cga") && !r.ride.as_ref().is_some_and(|rd| joint_under(rd, &rider_root, &ents_by_uid, &tagged).is_some()) => c.dash_groups(&src, &r.name),
                 _ => None,
             };
+            // a model that stays put for the controls still says where the hands go
+            if let Some(c) = cat.filter(|_| dash.is_none() && r.name.to_lowercase().ends_with(".cga")) {
+                let hands = c.hand_helpers(&src, &r.name);
+                if hands.iter().any(Option::is_some) {
+                    grips.push(json!({ "hands": inter::hand_poses(&r.m, &hands) }));
+                }
+            }
             let tag = tag.or_else(|| dash.as_ref().map(|_| inter::dash_tag(&r.name)));
             let dg = dg.or(dash);
             if let Some(dg) = dg {
@@ -1531,7 +1539,7 @@ impl<'a> Zone<'a> {
                         ship_cmds: &spec.ship_cmds,
                         panel_geos: &mut panel_geos,
                     };
-                    let io = compile_interactables(&mut ctx, &tagged, &stats.ladders, &stats.links, static_doors, &static_guids);
+                    let io = compile_interactables(&mut ctx, &tagged, &stats.ladders, &stats.links, static_doors, &static_guids, &grips);
                     inter_json = io.json;
                     inter_notes = io.notes;
                     st.mark("interactables");
