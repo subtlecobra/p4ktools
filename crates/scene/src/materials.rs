@@ -1794,6 +1794,8 @@ impl<'a> MatRegistry<'a> {
         Some(json!({"tint": g4(&tint), "tiling": rnd(tiling, 4), "pal": l.palette_tint,
                     "pd": if mode == 0 || mode == 1 { 1 } else { 0 }, "ps": if mode == 0 || mode == 2 { 1 } else { 0 },
                     "tex": tex_i, "ng": ng,
+                    // how this layer wears where it is the base one: the falloff and the shading model of its wear mask (a byte each in the game's layer definition)
+                    "fo": cl(num_param(fp, "WearDirtBlendFalloff", 1.0), 0.0, 1.0), "sm": num_param(fp, "ShadingModel", 0.0) as i64,
                     "spec": f.as_ref().map_or(json!([0.04, 0.04, 0.04]), |f| g4(&layer_specular(mode, l.tint, f.specular))),
                     "gloss": rnd(gloss.min(1.0), 3)}))
     }
