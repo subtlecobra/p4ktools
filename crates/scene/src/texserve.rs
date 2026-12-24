@@ -214,8 +214,10 @@ pub fn build_texture(p4k: &P4k, e: &TexRef, accept: &[&str], size: usize) -> Opt
     let ent = p4k.find_path(&format!("{}{}", base, if alpha { ".dds.a" } else { ".dds" }), if alpha { ".a" } else { ".dds" })?;
     let tex = DdsTexture::new(p4k, ent, alpha).ok()?;
     let fmt = tex.format.name;
-    if raw_family(fmt).is_some_and(|f| accept.contains(&f)) {
-        return raw_reply(&tex, size);
+    // A picture whose sides are not whole blocks cannot go as it is: it is decoded like any other.
+    let raw = raw_family(fmt).filter(|f| accept.contains(f)).and_then(|_| raw_reply(&tex, size));
+    if raw.is_some() {
+        return raw;
     }
     if dds::DECODABLE.contains(&fmt) {
         let cap = if matches!(fmt, "bc4" | "bc4s" | "bc5" | "bc5s") { TEX_DATA_PNG_MAX } else { TEX_PNG_MAX };
