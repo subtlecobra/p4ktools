@@ -804,6 +804,20 @@ fn gidx_get<'a>(p4k: &'a P4k, path: &str) -> Option<&'a p4k::Entry> {
 /// once took the server past sixteen gigabytes.
 const BUILD_INPUT_BYTES: u64 = 64 << 20;
 static BUILDS: Budget = Budget::new(BUILD_INPUT_BYTES);
+/// Geometry files up to this size count against a budget of their own: they build in milliseconds, and in line behind the large
+/// ones they waited seconds. It adds its limit to what builds may read at once.
+const SMALL_INPUT_MAX_BYTES: u64 = 2 << 20;
+const SMALL_BUILD_INPUT_BYTES: u64 = 8 << 20;
+static SMALL_BUILDS: Budget = Budget::new(SMALL_BUILD_INPUT_BYTES);
+
+/// The budget a build that reads `bytes` waits in.
+fn builds_for(bytes: u64) -> &'static Budget {
+    if bytes <= SMALL_INPUT_MAX_BYTES {
+        &SMALL_BUILDS
+    } else {
+        &BUILDS
+    }
+}
 
 const SNAP_MAGIC: &[u8; 4] = b"ZSN3";
 
@@ -2811,6 +2825,11 @@ impl<'a> Zone<'a> {
         })
     }
 
+    /// Whether the blobs of a geometry are held, so that asking for them costs nothing.
+    pub fn built(&self, gid: usize) -> bool {
+        lock(&self.geo_cache).contains_key(&gid)
+    }
+
     pub fn geometry(&self, gid: usize) -> Result<Arc<GeoBlobs>, String> {
         self.blobs(gid)
     }
@@ -2838,7 +2857,8 @@ impl<'a> Zone<'a> {
             .map(|i| i as &dyn crate::items::ItemMaterialSource);
         let src = self.src();
         let companion = src.companion(&name).map_or(0, |c| src.size(&c));
-        let _share = BUILDS.take(src.size(&name) + companion);
+        let input = src.size(&name) + companion;
+        let _share = builds_for(input).take(input);
         let built = prepare_scene(&self.src(), &name, &opts, items).and_then(|prep| {
             // ... then the registry for the materials, and a copy of the material records the blob needs, so that encoding is lock free
             let t0 = std::time::Instant::now();
@@ -3824,6 +3844,16 @@ impl ZoneJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_small_build_does_not_wait_behind_a_large_one() {
+        let _all = builds_for(BUILD_INPUT_BYTES).take(BUILD_INPUT_BYTES);
+        let _small = builds_for(SMALL_INPUT_MAX_BYTES).take(SMALL_INPUT_MAX_BYTES);
+        assert!(!std::ptr::eq(
+            builds_for(SMALL_INPUT_MAX_BYTES),
+            builds_for(SMALL_INPUT_MAX_BYTES + 1)
+        ));
+    }
 
     #[test]
     fn a_card_material_is_told_by_its_name() {
