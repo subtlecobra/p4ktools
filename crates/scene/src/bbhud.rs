@@ -330,7 +330,7 @@ pub fn hud_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json>
     let look = if readout.lens { &LENS } else { &VISOR };
     let root = d.find_records(look.canvas, true).first().copied()?;
     let pal = palette(d, &format!("{STYLE_PREFIX}{}", look.brand));
-    let ctx = Ctx { d, loc, brand: look.brands.to_string(), palette: pal, vars: variables(&readout, &conditions(d)), deep_styles: true, library_rows: false };
+    let ctx = Ctx { d, loc, brand: look.brands.to_string(), palette: pal, vars: variables(&readout, &conditions(d)), deep_styles: true, library_rows: false, inventory: false };
     let mut widgets = flatten(&ctx, root);
     let glyphs = fonts_of(&mut widgets, fonts);
     let mut doc = doc_json(&ctx, key, look.canvas, look.brand, CANVAS_SIZE, widgets, BACKDROP);

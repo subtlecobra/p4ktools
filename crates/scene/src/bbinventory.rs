@@ -12,12 +12,13 @@
 //! INFERRED, since game code does it: the panel fills the side the screen gives it, the number of cells across, the order the tiles
 //! pack in, the texts of the header and of the capacity, and that the preview of a tile is its item seen whole.  The character in the
 //! middle is not part of the canvas (the page draws it over this).  Which port of a person each row of the equipment panel
-//! and each list of small slots shows is told by the caller.  The details panel, the weight bar and the control hints are left
-//! out.
+//! and each list of small slots shows is told by the caller.  The weight bar (the screen has it switched off, and the records
+//! give no load limit) and the control hints are left out.  The buttons of the screen are drawn and do nothing.
 //!
 //! A tile is told in the widget it is drawn by (`item`: `[side, index]`), a container tab too (`tab`), a filled slot by `worn`
 //! (the index of the thing among those given), and the widgets whose picture is to show one of them have that in `picture`
-//! and a placeholder `image`: the page draws it.
+//! and a placeholder `image`: the page draws it.  The details panel is there when a thing is chosen ([`Detail`]); what it
+//! writes game code pushes, so the order of its texts is INFERRED, and so is the picture each tab is given.
 
 use crate::bbcanvas::TextOf;
 use crate::bbflat::{doc_json, flatten, palette, Ctx, Var};
@@ -28,7 +29,7 @@ use std::collections::HashMap;
 
 const SCREEN_CANVAS: &str = "BuildingBlocks_Canvas.Inventory_Main";
 /// The brand style of the screen's own canvas.
-const BRAND: &str = "S_Inventory";
+pub const BRAND: &str = "S_Inventory";
 const STYLE_PREFIX: &str = "BuildingBlocks_Style.";
 const SCREEN_SIZE: [f64; 2] = [1920.0, 1080.0];
 /// The namespaces of the two sides.
@@ -45,12 +46,29 @@ const MAX_TILES: usize = 128;
 const MAX_TABS: usize = 16;
 const GRID_DIMENSIONS: &str = "inventoryOccupancyFixedGridDimensionsUIV4";
 /// Widgets of the screen that only game code fills, left out.
-const LEFT_OUT: [&str; 5] = ["canvas_SubTabs", "canvas_Paperdoll", "base_DetailsPanel_Container", "base_ControlHints", "Hover Item Tooltip"];
+/// Also the buttons only other states of the screen have (INFERRED: looting from the ground, the freight elevator's choosing
+/// of all, clearing a filter that is set, stacking a crate's things); with them the row of a panel does not fit and its capacity is lost.
+const LEFT_OUT: [&str; 9] = ["canvas_SubTabs", "canvas_Paperdoll", DETAILS_FRAME, "base_ControlHints", "Hover Item Tooltip", "button_LootGround", "button_SelectAll", "card_ClearFiltersButton", "AutoStackButton"];
+const LOOTING_CARD: &str = "card_OpenLootingView";
+const LOOTING_CARD_WIDTH: f64 = 196.0;
+/// The place of the details panel, its text, and the variables it reads.
+const DETAILS_FRAME: &str = "base_DetailsPanel_Container";
+const DETAILS_TEXT: &str = "text_Description";
+const DETAILS_PARENT: &str = "base_ItemTooltip";
+const DETAILS_NAME: &str = "inventorygrid/tooltip/tooltiplabel";
+const DETAILS_SHOWN: &str = "uv_inventory_showtooltips";
+const DETAILS_CAPACITY: &str = "inventorygrid/tooltip/resourcecapacity";
+const DETAILS_STATS: &str = "inventorygrid/tooltip/tooltipcraftedstats";
+/// The box the description is written in, in canvas units. INFERRED: the least width of the panel's card, and what its 800
+/// leave above the tables.
+const DETAILS_BOX: [f64; 2] = [382.0, 520.0];
+const DETAILS_PX: f64 = 18.0;
+/// The line that says the room of a chosen container, and the key of its words.
+const DETAILS_ROOM: &str = "Resource Capacity";
+const ROOM_KEY: &str = "@FreightElevator_Capacity";
 /// Also left out: white surfaces that a material of the game shades, which is not drawn, and a magenta one the records keep for
 /// reference.
 const SURFACES: [&str; 5] = ["REF___Magenta", "base_PrimitiveBG_ZDepthHack", "base_LeftPanelFrame", "base_RightPanelFrame", "shape_Background_Stroke"];
-/// Also left out: the buttons of the screen itself, which do nothing here.
-const BUTTONS: [&str; 7] = ["base_Navigation", "button_MoveAll", "button_LootGround", "button_SelectAll", "canvas_Search", "canvas_Filters", "button_Collapse"];
 const PANELS: [&str; 2] = ["canvas_LeftPanel", "canvas_RightPanel"];
 /// The capacity line, which takes the row the buttons beside it leave free.
 const CAPACITY_LINE: &str = "canvas_Capacity";
@@ -64,6 +82,15 @@ const HEADER_TEXT: &str = "textfield_HeaderText";
 const CAPACITY_TEXTS: [&str; 4] = ["Occupancy", "Capacity", "Percent", "SCU"];
 /// The two flexible parts of a header, on each side of its text.
 const HEADER_SIDES: [&str; 2] = ["base_GreebleLeft_Container", "base_GreebleRight_Container"];
+/// The picture of the game each slot's container has on its tab (INFERRED: game code picks it).
+const TAB_PICTURES: [(&str, &str); 6] = [
+    ("backpack", "UI/Textures/Vector/PIT/Looting/icon_common_backpack_small.svg"),
+    ("core", "UI/Textures/Vector/PIT/Looting/PIT_Looting_Core_Icon.svg"),
+    ("legs", "UI/Textures/Vector/PIT/Looting/PIT_Looting_Legs_Icon.svg"),
+    ("arms", "UI/Textures/Vector/PIT/Looting/icon_common_arms.svg"),
+    ("undersuit", "UI/Textures/Vector/PIT/Looting/icon_common_under_suit.svg"),
+    ("trousers", "UI/Textures/Vector/PIT/Looting/icon_common_pants.svg"),
+];
 /// Each equipment slot of the screen: its widget, the namespace it reads, and the slot of the person it shows.
 const SLOTS: [(&str, &str, &str); 15] = [
     ("canvas_Slot_Helmet", "armourgroup/helmetarmour", "helmet"),
@@ -140,6 +167,8 @@ pub struct Panel {
     /// The containers that can be chosen on this side, and which is shown.
     pub tabs: usize,
     pub selected: usize,
+    /// The slot each tab's container is worn in, in the order of the tabs; empty or missing where it is in none.
+    pub tab_slots: Vec<String>,
     pub tiles: Vec<Tile>,
     /// The room the listed things take and the room there is, in millionths of an SCU.
     pub used: u64,
@@ -152,6 +181,65 @@ impl Panel {
         let unit = |n: u64| format!("{n} µSCU");
         // the unit is in the texts, so the widget for it stays empty; the bar tells the share, which written out would not fit
         [unit(self.used), self.capacity.map_or_else(String::new, |c| format!("/ {}", unit(c))), String::new(), String::new()]
+    }
+}
+
+/// One line of what crafting changed: the stat, its new value and whether that is good (`None` when not known).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Change {
+    pub name: String,
+    pub value: String,
+    pub better: Option<bool>,
+}
+
+/// The chosen thing, whose details the panel in the middle shows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Detail {
+    pub class: String,
+    /// The room it has for things, in millionths of an SCU, when it is a container.
+    pub capacity: Option<u64>,
+    pub changes: Vec<Change>,
+}
+
+/// The keys of the name and the description of a class.
+fn text_keys(d: &Dcb, class: &str) -> [String; 2] {
+    let components = components_of(d, class).unwrap_or_default();
+    let localization = attach_def(&components).and_then(|a| a.get("Localization"));
+    ["Name", "Description"].map(|k| localization.and_then(|l| l.get(k)).and_then(Value::as_str).unwrap_or_default().to_string())
+}
+
+/// The name and, after an empty line, the description of a class, in English and Spanish.
+fn details_text(d: &Dcb, class: &str, loc: TextOf) -> [String; 2] {
+    let [name, description] = text_keys(d, class).map(|key| loc(&key).unwrap_or_default());
+    [0, 1].map(|i| [name[i].as_str(), description[i].as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n"))
+}
+
+/// What the details panel writes: the description and, for a container, its room.
+struct DetailTexts {
+    description: [String; 2],
+    room: [String; 2],
+}
+
+impl DetailTexts {
+    fn of(d: &Dcb, detail: &Detail, loc: TextOf) -> DetailTexts {
+        // as the capacity line writes it
+        let words = loc(ROOM_KEY).unwrap_or_default();
+        let room = detail.capacity.map_or_else(Default::default, |c| words.map(|w| format!("{w} {c} µSCU")));
+        DetailTexts { description: details_text(d, &detail.class, loc), room }
+    }
+}
+
+/// The variables the details panel reads.
+fn detail_vars(vars: &mut HashMap<String, Var>, detail: &Detail, name: &str) {
+    vars.insert(DETAILS_NAME.into(), Var::Str(name.to_string()));
+    vars.insert(DETAILS_SHOWN.into(), Var::Bool(true));
+    vars.insert(DETAILS_CAPACITY.into(), Var::Num(detail.capacity.unwrap_or(0) as f64));
+    vars.insert(DETAILS_STATS.into(), Var::Num(detail.changes.len() as f64));
+    for (i, change) in detail.changes.iter().enumerate() {
+        let entry = |v: &str| format!("{DETAILS_STATS}/[{i:04}]/{v}");
+        vars.insert(entry("statname"), Var::Lit(change.name.clone()));
+        vars.insert(entry("newvalue"), Var::Lit(change.value.clone()));
+        vars.insert(entry("comparisonstate"), Var::Num(match change.better { Some(true) => 0.0, Some(false) => 1.0, None => 2.0 }));
     }
 }
 
@@ -303,6 +391,11 @@ fn label(en: &str, es: &str, style: Option<&Json>) -> Json {
     o
 }
 
+/// Whether widget `i` is inside a widget named `name`.
+fn under(widgets: &[Json], i: usize, name: &str) -> bool {
+    chain(widgets, i).any(|k| widgets[k]["name"] == name)
+}
+
 /// Which side (0 left, 1 right) a widget is in, if in one.
 fn side_of(widgets: &[Json], i: usize) -> Option<usize> {
     chain(widgets, i).find_map(|k| PANELS.iter().position(|p| widgets[k]["name"] == *p))
@@ -320,13 +413,31 @@ fn tab_root(widgets: &[Json], i: usize) -> Option<usize> {
 }
 
 /// Puts what the records leave to game code onto the flattened widgets.
-fn place(widgets: &mut [Json], sides: &[Option<&Panel>; 2], cells: &[Vec<[u32; 2]>; 2], worn: &[Worn]) {
+fn place(widgets: &mut [Json], sides: &[Option<&Panel>; 2], cells: &[Vec<[u32; 2]>; 2], worn: &[Worn], detail: Option<&DetailTexts>) {
     let places: Vec<Vec<[u32; 2]>> = cells.iter().map(|c| pack(c, CELLS_ACROSS)).collect();
     for i in 0..widgets.len() {
         let name = widgets[i]["name"].as_str().unwrap_or("").to_string();
-        if [&LEFT_OUT[..], &SURFACES, &BUTTONS].iter().any(|l| l.contains(&name.as_str())) {
+        let detail_frame = name == DETAILS_FRAME && detail.is_some();
+        if !detail_frame && [&LEFT_OUT[..], &SURFACES].iter().any(|l| l.contains(&name.as_str())) {
             widgets[i]["active"] = json!(false);
             continue;
+        }
+        if let Some([en, es]) = detail.map(|t| &t.room).filter(|_| name == DETAILS_ROOM) {
+            widgets[i]["label"] = label(en, es, None);
+            continue;
+        }
+        if let Some([en, es]) = detail.map(|t| &t.description).filter(|_| name == DETAILS_TEXT && under(widgets, i, DETAILS_PARENT)) {
+            widgets[i]["label"] = label(en, es, None);
+            widgets[i]["size"] = json!(DETAILS_PX);
+            widgets[i]["textAlign"] = json!("Left");
+            widgets[i]["wrap"] = json!(true);
+            widgets[i]["w"] = json!({"v": DETAILS_BOX[0], "m": "Fixed"});
+            widgets[i]["h"] = json!({"v": DETAILS_BOX[1], "m": "Fixed"});
+            continue;
+        }
+        if name == LOOTING_CARD {
+            // wider than authored: the words run into the settings button, the page's letters being wider than the game's
+            widgets[i]["w"] = json!({"v": LOOTING_CARD_WIDTH, "m": "Fixed"});
         }
         if PANELS.contains(&name.as_str()) {
             widgets[i]["w"] = json!({"v": 1.0, "m": "Percent"});
@@ -385,8 +496,12 @@ fn place(widgets: &mut [Json], sides: &[Option<&Panel>; 2], cells: &[Vec<[u32; 2
             if root == i {
                 widgets[i]["tab"] = json!([side, n]);
             } else if name == TAB_ICON {
-                widgets[i]["image"] = json!(PICTURE);
-                widgets[i]["picture"] = json!({"tab": [side, n]});
+                let slot = panel.tab_slots.get(n).map(String::as_str);
+                let own = TAB_PICTURES.iter().find(|t| Some(t.0) == slot);
+                widgets[i]["image"] = json!(own.map_or(PICTURE, |t| t.1));
+                if own.is_none() {
+                    widgets[i]["picture"] = json!({"tab": [side, n]});
+                }
                 widgets[i]["contain"] = json!(true);
             }
         }
@@ -396,7 +511,7 @@ fn place(widgets: &mut [Json], sides: &[Option<&Panel>; 2], cells: &[Vec<[u32; 2
 /// The inventory screen with the player's container on the left and a container that is not theirs on the right (a side given
 /// none says that nothing is chosen), what is worn and carried in the slots and the equipment panel on its weapon or `utility`
 /// tab, as the JSON of `bbcanvas::canvas_json`; `None` for records without the screen.
-pub fn screen_json(d: &Dcb, left: Option<&Panel>, right: Option<&Panel>, worn: &[Worn], utility: bool, loc: TextOf) -> Option<Json> {
+pub fn screen_json(d: &Dcb, left: Option<&Panel>, right: Option<&Panel>, worn: &[Worn], utility: bool, detail: Option<&Detail>, loc: TextOf) -> Option<Json> {
     let root = d.find_records(SCREEN_CANVAS, true).first().copied()?;
     let pal = palette(d, &format!("{STYLE_PREFIX}{BRAND}"));
     let sides = [left, right];
@@ -409,9 +524,13 @@ pub fn screen_json(d: &Dcb, left: Option<&Panel>, right: Option<&Panel>, worn: &
     }
     slot_vars(&mut vars, worn);
     vars.insert(UTILITY_TAB.into(), Var::Bool(utility));
-    let ctx = Ctx { d, loc, brand: BRAND.to_string(), palette: pal, vars, deep_styles: true, library_rows: true };
+    if let Some(detail) = detail {
+        detail_vars(&mut vars, detail, &text_keys(d, &detail.class)[0]);
+    }
+    let ctx = Ctx { d, loc, brand: BRAND.to_string(), palette: pal, vars, deep_styles: true, library_rows: true, inventory: true };
     let mut widgets = flatten(&ctx, root);
-    place(&mut widgets, &sides, &cells, worn);
+    let texts = detail.map(|detail| DetailTexts::of(d, detail, loc));
+    place(&mut widgets, &sides, &cells, worn, texts.as_ref());
     Some(doc_json(&ctx, "inventory", SCREEN_CANVAS, BRAND, SCREEN_SIZE, widgets, ""))
 }
 
@@ -481,6 +600,16 @@ mod tests {
         slot_vars(&mut vars, &[free.clone(), free]);
         assert_eq!(vars.get("inventorygrid/pitinventorygrid/dragequipment/consumablegroup/groupitemports"), Some(&Var::Num(2.0)));
         assert_eq!(vars.get("looting/playerequipment/lootconsumablegroup/groupitemports/[0001]/isfree"), Some(&Var::Bool(true)));
+    }
+
+    #[test]
+    fn the_details_panel_is_told_the_changes_of_a_crafted_thing() {
+        let mut vars = HashMap::new();
+        let change = Change { name: "Damage".into(), value: "+5%".into(), better: Some(false) };
+        detail_vars(&mut vars, &Detail { class: "a_rifle".into(), capacity: None, changes: vec![change] }, "@name");
+        assert_eq!(vars.get(DETAILS_STATS), Some(&Var::Num(1.0)));
+        assert_eq!(vars.get(&format!("{DETAILS_STATS}/[0000]/comparisonstate")), Some(&Var::Num(1.0)));
+        assert_eq!(vars.get(DETAILS_CAPACITY), Some(&Var::Num(0.0)));
     }
 
     #[test]

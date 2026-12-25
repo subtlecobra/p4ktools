@@ -174,7 +174,7 @@ pub fn chat_json(d: &Dcb, window: &Window, loc: TextOf, fonts: &[Font]) -> Optio
     let root = d.find_records(CANVAS, true).first().copied()?;
     let pal = palette(d, STYLE);
     let colour = pal.get(CHANNEL_COLOUR).or_else(|| pal.get("Base")).copied().unwrap_or([255.0; 4]);
-    let ctx = Ctx { d, loc, brand: BRANDS.to_string(), palette: pal, vars: variables(window, colour), deep_styles: true, library_rows: true };
+    let ctx = Ctx { d, loc, brand: BRANDS.to_string(), palette: pal, vars: variables(window, colour), deep_styles: true, library_rows: true, inventory: false };
     let mut widgets = window_only(flatten(&ctx, root));
     for w in &mut widgets {
         if w["name"] == MESSAGE_WIDGET {

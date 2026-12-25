@@ -31,6 +31,8 @@ const LIT_MARK: char = '\u{1}';
 const LANGUAGE_SEPARATOR: char = '\u{2}';
 /// The brand styles given apply in this order when a context names several (`Ctx::brand`).
 const BRAND_SEPARATOR: char = ',';
+/// The kinds of the style kits' buttons start with this.
+const BUTTON_KIND: &str = "ComponentGeneralButton";
 const PARAM_PREFIX: &str = "ParamInput";
 const PARAMETER_SUFFIX: &str = "ComponentParameter";
 /// The struct of a canvas widget's own parameter that is a number (not a whole one) ends so.
@@ -112,6 +114,9 @@ pub struct Ctx<'a> {
     /// inventory screen do), a binding may change a text's case, and one may place a widget by the fields `PosX` and `PosY`, whose
     /// numbers win over a whole number given under the same name (the equipment slots of the inventory screen).
     pub library_rows: bool,
+    /// The inventory screen's ways: a button of the game's style kits is given the label it is authored with, and what was last
+    /// changed was changed long enough ago for what waits on that to show.
+    pub inventory: bool,
 }
 
 /// What the bindings of one canvas read: the parameters its canvas widget hands down, and the namespace its own variables are
@@ -288,6 +293,8 @@ impl Ctx<'_> {
                 .collect()
         };
         Some(match kind {
+            // the screen waits a moment after a thing is chosen before it shows its details
+            "IntegerTimestamp" if self.inventory => Var::Num(0.0),
             "BooleanVariable" => Var::Bool(variable().is_some_and(|v| v.truthy())),
             "IntegerVariable" | "NumberVariable" => Var::Num(variable().map_or(0.0, |v| v.num())),
             "StringVariable" | "LocalizedVariable" => match variable() {
@@ -999,6 +1006,12 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], sc: Sco
                 }
             }
         }
+        k if ctx.inventory && k.starts_with(BUTTON_KIND) => {
+            let label = label_json(ctx, w, &fields);
+            if !label.is_null() {
+                o.insert("label".into(), label);
+            }
+        }
         _ => {}
     }
     let at = out.len() as i64;
@@ -1124,7 +1137,7 @@ mod tests {
         };
         let loc: TextOf = &|_| None;
         let vars = HashMap::from([("kind".to_string(), Var::Str("test_pen".into()))]);
-        let mut ctx = Ctx { d: &d, loc, brand: String::new(), palette: HashMap::new(), vars, deep_styles: true, library_rows: false };
+        let mut ctx = Ctx { d: &d, loc, brand: String::new(), palette: HashMap::new(), vars, deep_styles: true, library_rows: false, inventory: false };
         let sc = Scope { params: &[], ns: "" };
         assert_eq!(ctx.eval(&node("kind"), sc, 0), Some(Var::Str("pen.svg".into())));
         assert_eq!(ctx.eval(&node("other"), sc, 0), Some(Var::Str("none.svg".into())));
@@ -1135,7 +1148,7 @@ mod tests {
     #[test]
     fn a_looping_fade_flashes_and_one_that_ends_does_not() {
         let d = crate::bbcanvas::tests::empty_dcb();
-        let ctx = Ctx { d: &d, loc: &|_| None, brand: String::new(), palette: HashMap::new(), vars: HashMap::new(), deep_styles: true, library_rows: false };
+        let ctx = Ctx { d: &d, loc: &|_| None, brand: String::new(), palette: HashMap::new(), vars: HashMap::new(), deep_styles: true, library_rows: false, inventory: false };
         let frame = |at: f64, field: &str, value: Value| {
             let key = if field == "FillColor" { "color" } else { "value" };
             let modifier = obj("M", vec![("field", Value::Str(field.into())), (key, value)]);
