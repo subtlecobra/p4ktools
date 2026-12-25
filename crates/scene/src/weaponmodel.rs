@@ -816,21 +816,34 @@ const SKIN_GLOSS_FACTOR: f64 = 0.8;
 const SKIN_SHADER: &str = "HumanSkin_V2";
 const TONE_FLAG: &str = "TONE_ADJUSTMENT";
 const EYE_SHADER: &str = "Eye";
+/// The texture channel of a normal map with its gloss packed into it (see `MatRegistry::texture`).
+const PACKED_NORMAL: &str = "ng";
+/// `MicroDetailTiling` of a skin that writes none (INFERRED: the heads that name a pore map write no tiling, the bodies write 1).
+const DEFAULT_PORE_TILING: f64 = 1.0;
+/// The engine's pore map, which every skin shares (EMPIRICAL: the shader's `MicroDetailMap` is none of the material's slots;
+/// the heads' own `TexSlot6` names a copy, the bodies name none).
+const PORE_MAP: &str = "Engine/EngineAssets/Textures/skin_micro_detail.tif";
 
-/// What a viewer's skin and eye programs read beside the colour and normal maps.  Skin: `skin: {sc, gloss, spec, tone}`,
-/// the specular colour (linear, times the map `spec`), the factor on the normal map's gloss, and with %TONE_ADJUSTMENT the
-/// tone step: the diffuse's ratio to `src` (the texture's mean), raised by `detail` and times `fin`, as far as `mask` says
-/// (red: how far, green: how much detail).  A tinted skin's `color` is its tone, for a viewer that draws no picture.
-/// Eye: `eye: {iris, zoom}`; the iris (the diffuse's alpha) is tinted and scaled, and the eye has no normal map of its own.
+/// What a viewer's skin and eye programs read beside the colour and normal maps.  Skin: `skin: {sc, gloss, spec, tone, micro,
+/// through}`, the specular colour (linear, times the map `spec`), the factor on the normal map's gloss, and with
+/// %TONE_ADJUSTMENT the tone step: the diffuse's ratio to `src` (the texture's mean), raised by `detail` and times `fin`, as
+/// far as `mask` says (red: how far, green: how much detail, blue: how strong the pores).  `micro: {map, tiling}` is the pore
+/// normal map, `through: {map, amount}` the thickness map (red) and how much of it lets light through from behind.  A tinted
+/// skin's `color` is its tone, for a viewer that draws no picture.  Eye: `eye: {iris, zoom}`; the iris (the diffuse's alpha) is
+/// tinted and scaled, and `nrm` is the normal map of the cornea, which bends the sight of the iris behind it.
 /// Slots are EMPIRICAL (file-name suffixes of the body, head and eye materials).
 fn body_shading(
-    reg: &mut MatRegistry,
     sm: &p4k_formats::mtl::SubMaterial,
     m: &mut Map<String, Value>,
+    mut texture: impl FnMut(&str, &str) -> i64,
 ) {
+    let mut slot = |name: &str, chan: &str| sm.texture(name).map_or(-1, |t| texture(t, chan));
     if sm.shader == EYE_SHADER {
         let iris = materials::vec3(&sm.params, "IrisColor").unwrap_or([1.0; 3]);
-        m.remove("nrm");
+        match slot("TexSlot3", PACKED_NORMAL) {
+            -1 => m.remove("nrm"),
+            cornea => m.insert("nrm".into(), json!(cornea)),
+        };
         m.insert(
             "eye".into(),
             json!({"iris": iris, "zoom": materials::num_param(&sm.params, "EyeTextureScale", 1.0)}),
@@ -840,15 +853,28 @@ fn body_shading(
     if sm.shader != SKIN_SHADER {
         return;
     }
-    let mut slot = |name: &str| sm.texture(name).map_or(-1, |t| reg.texture(t, ""));
-    let mut skin = json!({"sc": sm.specular, "gloss": rnd(sm.shininess / SHININESS_MAX * SKIN_GLOSS_FACTOR, 4), "spec": slot("TexSlot4")});
+    let mut skin = json!({"sc": sm.specular, "gloss": rnd(sm.shininess / SHININESS_MAX * SKIN_GLOSS_FACTOR, 4), "spec": slot("TexSlot4", "")});
     let (src, fin) = (
         materials::vec3(&sm.params, "SourceAverageColor"),
         materials::vec3(&sm.params, "FinalSkinTone"),
     );
     if let (true, Some(src), Some(fin)) = (materials::gen_has(&sm.gen_mask, TONE_FLAG), src, fin) {
-        skin["tone"] = json!({"src": src, "fin": fin, "detail": materials::num_param(&sm.params, "SourceDetail", 1.0), "mask": slot("TexSlot7")});
+        skin["tone"] = json!({"src": src, "fin": fin, "detail": materials::num_param(&sm.params, "SourceDetail", 1.0), "mask": slot("TexSlot7", "")});
         m.insert("color".into(), json!(fin));
+    }
+    let amount = materials::num_param(&sm.params, "TranslucencyMultiplier", 0.0);
+    if amount > 0.0 {
+        let map = slot("TexSlot12", "");
+        if map >= 0 {
+            skin["through"] = json!({"map": map, "amount": amount});
+        }
+    }
+    let tiling = materials::num_param(&sm.params, "MicroDetailTiling", DEFAULT_PORE_TILING);
+    if tiling > 0.0 {
+        let map = texture(PORE_MAP, "");
+        if map >= 0 {
+            skin["micro"] = json!({"map": map, "tiling": tiling});
+        }
     }
     m.insert("skin".into(), skin);
 }
@@ -1034,7 +1060,7 @@ pub fn slot_materials_worn(
                 }
             }
             if lazy {
-                body_shading(&mut reg, sm, &mut m);
+                body_shading(sm, &mut m, |path, chan| reg.texture(path, chan));
             }
             let bsh = base.get("shader").and_then(Value::as_str).unwrap_or("");
             if DECAL_SHADERS.contains(&bsh) || sm.gen_mask.split('%').any(|t| t == "DECAL") {
@@ -1156,5 +1182,67 @@ mod tests {
         assert_eq!(fallback_palette(Some(&[SubMaterial::default()])), None);
         assert_eq!(fallback_palette(Some(&[])), None);
         assert_eq!(fallback_palette(None), None);
+    }
+
+    #[test]
+    fn skin_and_eyes_name_the_maps_their_programs_read() {
+        let files = |slots: &[&str]| {
+            slots
+                .iter()
+                .map(|s| (s.to_string(), format!("{s}.tif")))
+                .collect::<Vec<_>>()
+        };
+        let number = |path: &str, _: &str| {
+            if path == PORE_MAP {
+                6
+            } else {
+                path.trim_start_matches("TexSlot")
+                    .trim_end_matches(".tif")
+                    .parse()
+                    .unwrap_or(-1)
+            }
+        };
+        let param = |k: &str, v: &str| (k.to_string(), v.to_string());
+
+        let skin = SubMaterial {
+            shader: SKIN_SHADER.into(),
+            textures: files(&["TexSlot4", "TexSlot12"]),
+            params: vec![
+                param("MicroDetailTiling", "1"),
+                param("TranslucencyMultiplier", "0.5"),
+            ],
+            ..Default::default()
+        };
+        let mut m = Map::new();
+        body_shading(&skin, &mut m, number);
+        assert_eq!(m["skin"]["micro"], json!({"map": 6, "tiling": 1.0}));
+        assert_eq!(m["skin"]["through"], json!({"map": 12, "amount": 0.5}));
+
+        // no thickness map or no share of it, nothing comes through; a skin that writes no tiling has pores all the same, one that writes 0 has none
+        let bare = SubMaterial {
+            shader: SKIN_SHADER.into(),
+            ..Default::default()
+        };
+        let mut m = Map::new();
+        body_shading(&bare, &mut m, number);
+        assert!(m["skin"].get("through").is_none());
+        assert_eq!(m["skin"]["micro"], json!({"map": 6, "tiling": 1.0}));
+        let smooth = SubMaterial {
+            shader: SKIN_SHADER.into(),
+            params: vec![param("MicroDetailTiling", "0")],
+            ..Default::default()
+        };
+        let mut m = Map::new();
+        body_shading(&smooth, &mut m, number);
+        assert!(m["skin"].get("micro").is_none());
+
+        let eye = SubMaterial {
+            shader: EYE_SHADER.into(),
+            textures: files(&["TexSlot3"]),
+            ..Default::default()
+        };
+        let mut m = Map::new();
+        body_shading(&eye, &mut m, number);
+        assert_eq!(m["nrm"], json!(3));
     }
 }
