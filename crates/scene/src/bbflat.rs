@@ -33,6 +33,8 @@ const LANGUAGE_SEPARATOR: char = '\u{2}';
 const BRAND_SEPARATOR: char = ',';
 const PARAM_PREFIX: &str = "ParamInput";
 const PARAMETER_SUFFIX: &str = "ComponentParameter";
+/// The struct of a canvas widget's own parameter that is a number (not a whole one) ends so.
+const NUMBER_INPUT: &str = "InputNumber";
 /// A variable whose name starts with this sizes the layout.
 const LAYOUT_MARK: char = '_';
 const BINDING_PREFIX: &str = "BuildingBlocks_Bindings";
@@ -107,7 +109,8 @@ pub struct Ctx<'a> {
     /// animations, which this reading would leave unseen.  It also turns a reversed animation to its start.
     pub deep_styles: bool,
     /// Whether a list's row keeps the children it has in the canvas's library (the rows of the chat window and the tiles of the
-    /// inventory screen do).
+    /// inventory screen do), a binding may change a text's case, and one may place a widget by the fields `PosX` and `PosY`, whose
+    /// numbers win over a whole number given under the same name (the equipment slots of the inventory screen).
     pub library_rows: bool,
 }
 
@@ -906,7 +909,11 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], sc: Sco
     o.insert("pad".into(), json!(padding));
     o.insert("anchor".into(), json!(xy("anchor", "AnchorX", "AnchorY")));
     o.insert("pivot".into(), json!(xy("pivot", "PivotX", "PivotY")));
-    o.insert("pos".into(), json!(xy("position", "PositionX", "PositionY")));
+    let mut pos = xy("position", "PositionX", "PositionY");
+    if ctx.library_rows {
+        pos = [fields.num("PosX").unwrap_or(pos[0]), fields.num("PosY").unwrap_or(pos[1])];
+    }
+    o.insert("pos".into(), json!(pos));
     // the list is already in painting order
     o.insert("layer".into(), json!(0));
     let turn = fields.num("OrientationZ").unwrap_or_else(|| num(w.get("orientation").and_then(|o| o.get("z"))));
@@ -1037,8 +1044,13 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], sc: Sco
                 }
             };
             // the values the widget itself gives, and over them what its bindings write
-            for given in list(w, "paramInputValues") {
-                let given = ctx.follow(given);
+            let mut own: Vec<Value> = list(w, "paramInputValues").iter().map(|g| ctx.follow(g)).collect();
+            // a slot keeps one number: where the canvas gives a whole number and a number under one name, the number is read (the
+            // equipment slots give their place so, beside which side their tooltip opens on)
+            if ctx.library_rows {
+                own.sort_by_key(|g| struct_of(g).ends_with(NUMBER_INPUT));
+            }
+            for given in &own {
                 let value = match given.get("value") {
                     Some(Value::Bool(b)) => Var::Bool(*b),
                     Some(Value::Str(s)) => Var::Str(s.clone()),

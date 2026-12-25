@@ -5,15 +5,18 @@
 //! `inventoryGrid/playerSection` and `inventoryGrid/externalSection`; the panel lists its items by the variable
 //! `containers/[0000]/listOfItems`, each with the variables of its tile, and its containers by `inventoryTabsMenu/tabs`; the list is
 //! a grid pack; an item's class gives the cells its tile covers (`inventoryOccupancyFixedGridDimensionsUIV4`); a cell is
-//! `sv_itemsDimension` wide with `sv_itemsPadding` between two.
+//! `sv_itemsDimension` wide with `sv_itemsPadding` between two.  The equipment slots are `canvas_Slot_*` widgets, each with its
+//! place around the character, the picture it shows when empty and the namespace it reads (`looting/playerEquipment/...`, its `id`
+//! 65535 when nothing is worn there).
 //!
 //! INFERRED, since game code does it: the panel fills the side the screen gives it, the number of cells across, the order the tiles
-//! pack in, the texts of the header and of the capacity, and that the preview of a tile is its item seen whole.  What the records
-//! leave to game code and nothing was recorded for (the character in the middle, the equipment slots, the details panel, the weight,
-//! the control hints) is left out.
+//! pack in, the texts of the header and of the capacity, and that the preview of a tile is its item seen whole.  The character in the
+//! middle is not part of the canvas (the page draws it over this).  The weapon and utility slots, the details panel, the weight bar
+//! and the control hints are left out.
 //!
-//! A tile is told in the widget it is drawn by (`item`: `[side, index]`), a container tab too (`tab`), and the widgets whose picture
-//! is to show one of them have that in `picture` and a placeholder `image`: the page draws it.
+//! A tile is told in the widget it is drawn by (`item`: `[side, index]`), a container tab too (`tab`), a filled equipment slot by
+//! `worn` (the index of the thing among those given), and the widgets whose picture is to show one of them have that in `picture`
+//! and a placeholder `image`: the page draws it.
 
 use crate::bbcanvas::TextOf;
 use crate::bbflat::{doc_json, flatten, palette, Ctx, Var};
@@ -41,7 +44,7 @@ const MAX_TILES: usize = 128;
 const MAX_TABS: usize = 16;
 const GRID_DIMENSIONS: &str = "inventoryOccupancyFixedGridDimensionsUIV4";
 /// Widgets of the screen that only game code fills, left out.
-const LEFT_OUT: [&str; 7] = ["canvas_SubTabs", "canvas_Paperdoll", "canvas_Paperdoll_Slots", "canvas_Equipment", "base_DetailsPanel_Container", "base_ControlHints", "Hover Item Tooltip"];
+const LEFT_OUT: [&str; 6] = ["canvas_SubTabs", "canvas_Paperdoll", "canvas_Equipment", "base_DetailsPanel_Container", "base_ControlHints", "Hover Item Tooltip"];
 /// Also left out: white surfaces that a material of the game shades, which is not drawn.
 const SURFACES: [&str; 4] = ["base_PrimitiveBG_ZDepthHack", "base_LeftPanelFrame", "base_RightPanelFrame", "shape_Background_Stroke"];
 /// Also left out: the buttons of the screen itself, which do nothing here.
@@ -59,6 +62,29 @@ const HEADER_TEXT: &str = "textfield_HeaderText";
 const CAPACITY_TEXTS: [&str; 4] = ["Occupancy", "Capacity", "Percent", "SCU"];
 /// The two flexible parts of a header, on each side of its text.
 const HEADER_SIDES: [&str; 2] = ["base_GreebleLeft_Container", "base_GreebleRight_Container"];
+/// Each equipment slot of the screen: its widget, the namespace it reads, and the slot of the person it shows.
+const SLOTS: [(&str, &str, &str); 15] = [
+    ("canvas_Slot_Helmet", "armourgroup/helmetarmour", "helmet"),
+    ("canvas_Slot_ClothingHead", "clothinggroup/clothinghead", "hat"),
+    ("canvas_Slot_Glasses-Armor", "clothinggroup/clothingeyes", "eyewear"),
+    ("canvas_Slot_Glasses-Clothing", "clothinggroup/clothingeyes", "eyewear"),
+    ("canvas_Slot_Coat", "clothinggroup/clothingtorsosecondary", "jacket"),
+    ("canvas_Slot_CoreArmor", "armourgroup/corearmour", "core"),
+    ("canvas_Slot_ClothingTorsoPrimary", "clothinggroup/clothingtorsoprimary", "shirt"),
+    ("canvas_Slot_Undersuit-Armor", "undersuit", "undersuit"),
+    ("canvas_Slot_Undersuit-Clothing", "undersuit", "undersuit"),
+    ("canvas_Slot_ArmsArmor", "armourgroup/armsarmour", "arms"),
+    ("canvas_Slot_ClothingHands", "clothinggroup/clothinghands", "gloves"),
+    ("canvas_Slot_LegArmor", "armourgroup/legsarmour", "legs"),
+    ("canvas_Slot_ClothingLegs", "clothinggroup/clothinglegs", "trousers"),
+    ("canvas_Slot_ClothingFeet", "clothinggroup/clothingfeet", "shoes"),
+    ("canvas_Slot_Backpack", "storagegroup/storagebackpack", "backpack"),
+];
+const EQUIPMENT: &str = "looting/playerequipment";
+/// The widget of a slot that shows what is in it.
+const SLOT_WINDOW: &str = "canvas_Slot";
+/// The `id` of a slot with nothing in it, as the screen's bindings test it.
+const NOTHING: f64 = 65535.0;
 /// The placeholder of a picture the page draws.
 pub const PICTURE: &str = "inventory:picture";
 
@@ -154,6 +180,39 @@ fn side_vars(vars: &mut HashMap<String, Var>, side: &str, panel: &Panel, cells: 
     }
 }
 
+/// Something worn: the slot it is in (`helmet`, `core`, `shirt`...) and its class.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Worn {
+    pub slot: String,
+    pub class: String,
+}
+
+/// The variables of the equipment slots.
+fn slot_vars(vars: &mut HashMap<String, Var>, worn: &[Worn]) {
+    for (_, path, slot) in SLOTS {
+        let item = worn.iter().find(|w| w.slot == slot);
+        let name = |v: &str| format!("{EQUIPMENT}/{path}/{v}");
+        vars.insert(name("id"), Var::Num(if item.is_some() { 1.0 } else { NOTHING }));
+        vars.insert(name("isfree"), Var::Bool(item.is_none()));
+        if let Some(w) = item {
+            vars.insert(name("hologram/itementityclass"), Var::Str(w.class.clone()));
+        }
+    }
+}
+
+/// Marks a widget of an equipment slot that shows something: the slot itself, and the picture of what is in it.
+fn place_worn(widgets: &mut [Json], i: usize, worn: &[Worn]) {
+    let Some(slot) = chain(widgets, i).find_map(|k| SLOTS.iter().find(|s| widgets[k]["name"] == s.0)) else { return };
+    let Some(n) = worn.iter().position(|w| w.slot == slot.2) else { return };
+    if widgets[i]["name"] == SLOT_WINDOW {
+        widgets[i]["worn"] = json!(n);
+    } else if widgets[i]["name"] == PREVIEW {
+        widgets[i]["image"] = json!(PICTURE);
+        widgets[i]["picture"] = json!({"worn": n});
+        widgets[i]["contain"] = json!(true);
+    }
+}
+
 /// The index of the widget and of each widget around it.
 fn chain(widgets: &[Json], i: usize) -> impl Iterator<Item = usize> + '_ {
     // a parent is before its children, so this ends
@@ -185,7 +244,7 @@ fn tab_root(widgets: &[Json], i: usize) -> Option<usize> {
 }
 
 /// Puts what the records leave to game code onto the flattened widgets.
-fn place(widgets: &mut [Json], sides: &[Option<&Panel>; 2], cells: &[Vec<[u32; 2]>; 2]) {
+fn place(widgets: &mut [Json], sides: &[Option<&Panel>; 2], cells: &[Vec<[u32; 2]>; 2], worn: &[Worn]) {
     let places: Vec<Vec<[u32; 2]>> = cells.iter().map(|c| pack(c, CELLS_ACROSS)).collect();
     for i in 0..widgets.len() {
         let name = widgets[i]["name"].as_str().unwrap_or("").to_string();
@@ -208,7 +267,10 @@ fn place(widgets: &mut [Json], sides: &[Option<&Panel>; 2], cells: &[Vec<[u32; 2
             widgets[i]["w"] = json!({"v": 1.0, "m": "Percent"});
             continue;
         }
-        let Some(side) = side_of(widgets, i) else { continue };
+        let Some(side) = side_of(widgets, i) else {
+            place_worn(widgets, i, worn);
+            continue;
+        };
         let Some(panel) = sides[side] else { continue };
         if name == ITEM_LIST {
             // the list is a grid pack, not a flow: its tiles are put where the pack puts them
@@ -249,8 +311,8 @@ fn place(widgets: &mut [Json], sides: &[Option<&Panel>; 2], cells: &[Vec<[u32; 2
 }
 
 /// The inventory screen with the player's container on the left and a container that is not theirs on the right (a side given
-/// none says that nothing is chosen), as the JSON of `bbcanvas::canvas_json`; `None` for records without the screen.
-pub fn screen_json(d: &Dcb, left: Option<&Panel>, right: Option<&Panel>, loc: TextOf) -> Option<Json> {
+/// none says that nothing is chosen) and what is worn in the equipment slots, as the JSON of `bbcanvas::canvas_json`; `None` for records without the screen.
+pub fn screen_json(d: &Dcb, left: Option<&Panel>, right: Option<&Panel>, worn: &[Worn], loc: TextOf) -> Option<Json> {
     let root = d.find_records(SCREEN_CANVAS, true).first().copied()?;
     let pal = palette(d, &format!("{STYLE_PREFIX}{BRAND}"));
     let sides = [left, right];
@@ -261,9 +323,10 @@ pub fn screen_json(d: &Dcb, left: Option<&Panel>, right: Option<&Panel>, loc: Te
             side_vars(&mut vars, SIDES[i], panel, &cells[i]);
         }
     }
+    slot_vars(&mut vars, worn);
     let ctx = Ctx { d, loc, brand: BRAND.to_string(), palette: pal, vars, deep_styles: true, library_rows: true };
     let mut widgets = flatten(&ctx, root);
-    place(&mut widgets, &sides, &cells);
+    place(&mut widgets, &sides, &cells, worn);
     Some(doc_json(&ctx, "inventory", SCREEN_CANVAS, BRAND, SCREEN_SIZE, widgets, ""))
 }
 
@@ -277,6 +340,30 @@ mod tests {
         assert_eq!(places, vec![[0, 0], [2, 0], [0, 1], [0, 2], [3, 0]]);
         assert_eq!(pack(&[[9, 1], [1, 1]], 4), vec![[0, 0], [0, 1]]);
         assert!(pack(&[], 4).is_empty());
+    }
+
+    #[test]
+    fn a_slot_says_whether_something_is_worn_in_it() {
+        let mut vars = HashMap::new();
+        slot_vars(&mut vars, &[Worn { slot: "core".into(), class: "a_core".into() }]);
+        let var = |v: &str| vars.get(&format!("looting/playerequipment/{v}"));
+        assert_eq!(var("armourgroup/corearmour/id"), Some(&Var::Num(1.0)));
+        assert_eq!(var("armourgroup/corearmour/hologram/itementityclass"), Some(&Var::Str("a_core".into())));
+        assert_eq!(var("armourgroup/helmetarmour/id"), Some(&Var::Num(NOTHING)));
+        assert_eq!(var("undersuit/isfree"), Some(&Var::Bool(true)));
+    }
+
+    #[test]
+    fn a_worn_thing_is_told_on_its_slot_and_picture() {
+        let w = |name: &str, parent: i64| json!({"name": name, "parent": parent});
+        let mut widgets = vec![w("canvas_Slot_CoreArmor", -1), w("canvas_Slot", 0), w("ItemModel", 1), w("canvas_Slot_Helmet", -1), w("canvas_Slot", 3)];
+        let worn = [Worn { slot: "core".into(), class: "a_core".into() }];
+        for i in 0..widgets.len() {
+            place_worn(&mut widgets, i, &worn);
+        }
+        assert_eq!(widgets[1]["worn"], json!(0));
+        assert_eq!(widgets[2]["picture"], json!({"worn": 0}));
+        assert!(widgets[4]["worn"].is_null());
     }
 
     #[test]
