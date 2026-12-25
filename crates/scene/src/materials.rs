@@ -466,6 +466,9 @@ pub fn emission_fallback_rgb(s: &SubMaterial, em: Option<&Emission>) -> [f64; 3]
 }
 
 pub const HAIR_ALPHA_TEST: f64 = 0.25; // HairPS: discard when OpacityMap.r < 0.25 (CONFIRMED)
+/// Smoothness and AmbientOcclusion of a hair material that names none (INFERRED).
+const HAIR_SMOOTHNESS: f64 = 0.5;
+const HAIR_OCCLUSION: f64 = 1.0;
 const HAIR_SIGMA_BROWN: [f64; 3] = [0.5028, 0.8364, 1.644]; // eumelanin absorption, per colour channel (HairPS constants, CONFIRMED)
 const HAIR_SIGMA_RED: [f64; 3] = [0.339056, 0.946381, 3.482497]; // the red (pheomelanin) mix
 
@@ -478,6 +481,10 @@ pub struct Hair {
     pub dye: [f64; 4],
     pub dcol: [f64; 3],
     pub cards: bool,
+    /// Smoothness, SpecularRootOcclusion, SpecularVariation, AmbientOcclusion: the lobes' width and strength and the baked occlusion.
+    pub lit: [f64; 4],
+    /// OpacityMipScale: how much the opacity is raised on the far mips.
+    pub mip: f64,
 }
 
 /// Hair-colour inputs of a HairPBR hair-card sub-material, or None when it is not one (then the plain path applies).
@@ -517,6 +524,13 @@ pub fn hairpbr_params(s: &SubMaterial) -> Option<Hair> {
         ],
         dcol: v3("DyeColor", [1.0; 3]),
         cards: gen_has(&s.gen_mask, "CARD_ID_MAP"),
+        lit: [
+            num_param(pr, "Smoothness", HAIR_SMOOTHNESS),
+            num_param(pr, "SpecularRootOcclusion", 0.0),
+            num_param(pr, "SpecularVariation", 0.0),
+            num_param(pr, "AmbientOcclusion", HAIR_OCCLUSION),
+        ],
+        mip: num_param(pr, "OpacityMipScale", 0.0),
     })
 }
 
@@ -1372,7 +1386,7 @@ impl<'a> MatRegistry<'a> {
                 let id = hair_id.map_or(-1, |i| self.texture(i, ""));
                 mat.insert(
                     "hair".into(),
-                    json!({"mel": h.mel, "tint": h.tint, "mul": h.mul, "dye": h.dye, "dcol": h.dcol, "cards": h.cards, "op": op, "id": id}),
+                    json!({"mel": h.mel, "tint": h.tint, "mul": h.mul, "dye": h.dye, "dcol": h.dcol, "cards": h.cards, "lit": h.lit, "mip": h.mip, "op": op, "id": id}),
                 );
             } else if self.with_textures {
                 if let Some(o) = hair_op {
@@ -3161,6 +3175,8 @@ mod tests {
             dye: [0.0; 4],
             dcol: read("dcol"),
             cards: true,
+            lit: [0.5, 0.0, 0.0, 1.0],
+            mip: 0.0,
         };
         let got = hairpbr_albedo(&shaded, 0.5, 1.0);
         for i in 0..3 {
@@ -3179,6 +3195,8 @@ mod tests {
             dye: [0.0; 4],
             dcol: [1.0; 3],
             cards: false,
+            lit: [0.5, 0.0, 0.0, 1.0],
+            mip: 0.0,
         };
         let c = hairpbr_albedo(&h, 0.5, 1.0);
         assert!(c[0] > c[1] && c[1] > c[2] && c[0] < 0.99);
@@ -3368,6 +3386,23 @@ mod tests {
         h.diffuse_tex = Some("plain_diff.dds".into());
         assert_eq!(colour_texture(&h, false), Some("plain_diff.dds"));
         assert_eq!(colour_texture(&h, true), None);
+    }
+
+    #[test]
+    fn a_hair_material_hands_on_its_lobe_and_opacity_numbers() {
+        let mut s = mtl_stub();
+        s.shader = "HairPBR".into();
+        s.params = [
+            ("BaseMelanin", "0.5"),
+            ("Smoothness", "0.6"),
+            ("SpecularVariation", "0.25"),
+            ("AmbientOcclusion", "2"),
+            ("OpacityMipScale", "3"),
+        ]
+        .map(|(k, v)| (k.into(), v.into()))
+        .to_vec();
+        let h = hairpbr_params(&s).unwrap();
+        assert_eq!((h.lit, h.mip), ([0.6, 0.0, 0.25, 2.0], 3.0));
     }
 
     fn mtl_stub() -> SubMaterial {

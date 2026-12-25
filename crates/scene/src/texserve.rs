@@ -39,6 +39,8 @@ pub const TEX_PNG_MAX: usize = 512;
 pub const TEX_SIZES: [usize; 7] = [64, 128, 256, 512, 1024, 2048, 4096];
 /// normal / gloss maps are decoded too (BC5S ...) and use the same cap
 pub const TEX_DATA_PNG_MAX: usize = 512;
+/// hair opacity maps: their strands are a texel or so wide, and a smaller mip averages them away under the alpha test
+pub const TEX_HAIR_PNG_MAX: usize = 2048;
 pub const HUE_LUT: &str = "Engine/EngineAssets/Textures/layerblendHueLUT.dds";
 
 /// The family of compressed formats the GPU can take undecoded ("s3tc" / "bptc"), if the format has one.
@@ -240,7 +242,7 @@ pub fn build_texture(p4k: &P4k, e: &TexRef, accept: &[&str], size: usize) -> Opt
                 .map(|g| ("image/png", Arc::new(g.2)))
         }
         "or" => {
-            return opacity_png(p4k, &base, size.min(TEX_PNG_MAX))
+            return opacity_png(p4k, &base, size.min(TEX_HAIR_PNG_MAX))
                 .map(|g| ("image/png", Arc::new(g.2)))
         }
         "hw" => return build_hw(p4k, &e.path, &e.wear, size),
