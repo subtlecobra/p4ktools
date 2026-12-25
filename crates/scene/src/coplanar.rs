@@ -2,7 +2,7 @@
 //! viewer draws them at one depth and they flicker.  The smaller material's faces are moved off the larger one's by a millimetre along their
 //! own normal, so that the same one is in front from every side it is seen.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use p4k_formats::ivo::V3;
 
@@ -24,8 +24,60 @@ pub struct Surface<'a> {
     pub parts: Vec<(&'a mut Vec<V3>, &'a [[u32; 3]])>,
 }
 
-/// A face of one of the surfaces (the surface, the face in it), by the cell it is filed in: the axis, the distance, the cell in the plane.
-type Grid = HashMap<(usize, i64, i64, i64), Vec<(usize, usize)>>;
+/// The most cells a filed face spans in each direction of its plane: a larger one is filed in cells twice as large, as often as
+/// needed. Without this a mesh of large faces (an asteroid kilometres across) took gigabytes for the cells alone.
+const MAX_SPAN: i64 = 2;
+
+/// A filed face: the axis and the distance of its plane, the size of its cells (`CELL_M` doubled so often), one of the cells,
+/// then the surface and the face in it. One sorted set of them all: a mesh has a plane of its own for nearly every face, and a
+/// table for each took a gigabyte.
+type Filed = (usize, i64, u32, i64, i64, u32, u32);
+
+#[derive(Default)]
+struct Grid {
+    filed: BTreeSet<Filed>,
+    /// one bit for each cell size in use
+    sizes: u64,
+}
+
+/// How many doublings of the cell size make the box span at most `MAX_SPAN` cells.
+fn coarseness(us: [i64; 2], vs: [i64; 2]) -> u32 {
+    let wide = |b: [i64; 2], by: u32| (b[1] >> by).saturating_sub(b[0] >> by) >= MAX_SPAN;
+    (0..i64::BITS - 1)
+        .find(|&by| !wide(us, by) && !wide(vs, by))
+        .unwrap_or(i64::BITS - 1)
+}
+
+impl Grid {
+    fn file(&mut self, (s, i): (usize, usize), f: &Face) {
+        let (a, d, us, vs) = cells(f);
+        let by = coarseness(us, vs);
+        self.sizes |= 1 << by;
+        for u in us[0] >> by..=us[1] >> by {
+            for v in vs[0] >> by..=vs[1] >> by {
+                self.filed.insert((a, d, by, u, v, s as u32, i as u32));
+            }
+        }
+    }
+
+    /// Calls `with` for every filed face whose plane is filed next to this one's and whose cells meet its box (some more than
+    /// once). Only cells that hold something are gone through, however large the face is.
+    fn near(&self, f: &Face, mut with: impl FnMut((usize, usize))) {
+        let (a, d, us, vs) = cells(f);
+        for d in d.saturating_sub(1)..=d.saturating_add(1) {
+            for by in (0..i64::BITS).filter(|by| self.sizes & (1 << by) != 0) {
+                let (qu, qv) = ([us[0] >> by, us[1] >> by], [vs[0] >> by, vs[1] >> by]);
+                let from = (a, d, by, qu[0], qv[0], 0, 0);
+                let to = (a, d, by, qu[1], qv[1], u32::MAX, u32::MAX);
+                for &(.., v, s, i) in self.filed.range(from..=to) {
+                    if (qv[0]..=qv[1]).contains(&v) {
+                        with((s as usize, i as usize));
+                    }
+                }
+            }
+        }
+    }
+}
 
 struct Face {
     p: [V3; 3],
@@ -120,37 +172,26 @@ pub fn separate(surfaces: &mut [Surface]) {
         .collect();
     let mut order: Vec<usize> = (0..surfaces.len()).collect();
     order.sort_by(|&a, &b| area[b].total_cmp(&area[a]).then(a.cmp(&b)));
-    // the faces of the materials before this one, by cell
-    let mut grid = Grid::new();
+    // the faces of the materials before this one
+    let mut grid = Grid::default();
     for &s in &order {
         for i in 0..faces[s].len() {
             let Some(f) = &faces[s][i] else { continue };
-            let (a, d, us, vs) = cells(f);
             let mut level = 0;
-            for d in d - 1..=d + 1 {
-                for u in us[0]..=us[1] {
-                    for v in vs[0]..=vs[1] {
-                        for &(t, j) in grid.get(&(a, d, u, v)).map_or(&[][..], Vec::as_slice) {
-                            if let Some(under) = &faces[t][j] {
-                                if under.level >= level && overlap(f, under) {
-                                    level = under.level + 1;
-                                }
-                            }
-                        }
+            grid.near(f, |(t, j)| {
+                if let Some(under) = &faces[t][j] {
+                    if under.level >= level && overlap(f, under) {
+                        level = under.level + 1;
                     }
                 }
-            }
+            });
             if let Some(f) = &mut faces[s][i] {
                 f.level = level;
             }
         }
         for (i, f) in faces[s].iter().enumerate() {
-            let Some(f) = f else { continue };
-            let (a, d, us, vs) = cells(f);
-            for u in us[0]..=us[1] {
-                for v in vs[0]..=vs[1] {
-                    grid.entry((a, d, u, v)).or_default().push((s, i));
-                }
+            if let Some(f) = f {
+                grid.file((s, i), f);
             }
         }
     }
@@ -239,5 +280,32 @@ mod tests {
             square(10.0, 1.0, 0.0, false),
         ]);
         assert_eq!(z, vec![0.0, 0.01, 0.0]);
+    }
+
+    #[test]
+    fn faces_of_kilometres_are_filed_in_few_cells() {
+        let meshes = [
+            square(0.0, 9000.0, 0.0, false),
+            square(1.0, 1.0, 0.0, false),
+        ];
+        let mut grid = Grid::default();
+        for (s, (v, t)) in meshes.iter().enumerate() {
+            for (i, t) in t.iter().enumerate() {
+                grid.file((s, i), &face(t.map(|i| v[i as usize])).unwrap());
+            }
+        }
+        let filed = grid.filed.len();
+        assert!(filed <= 4 * (MAX_SPAN * MAX_SPAN) as usize, "{filed}");
+        // and a small face still finds the large one under it, and the large one the small one
+        let z = heights(vec![
+            square(0.0, 9000.0, 0.0, false),
+            square(4000.0, 1.0, 0.0, false),
+        ]);
+        assert_eq!(z, vec![0.0, LIFT_M]);
+        let small_first = heights(vec![
+            square(4000.0, 1.0, 0.0, false),
+            square(0.0, 9000.0, 0.0, false),
+        ]);
+        assert_eq!(small_first, vec![LIFT_M, 0.0]);
     }
 }

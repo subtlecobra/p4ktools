@@ -37,6 +37,7 @@ use rayon::prelude::*;
 use serde_json::{json, Map, Value};
 
 use crate::bbmfd;
+use crate::budget::Budget;
 use crate::builder::{
     self, companion_exts, lod_base, material_path, normalise_material_name, prepare_scene,
     resolve_material_path, GeoSource, Options,
@@ -797,6 +798,12 @@ fn gidx_get<'a>(p4k: &'a P4k, path: &str) -> Option<&'a p4k::Entry> {
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // the zone
+
+/// A build holds up to about twenty times the bytes of its geometry files while it runs (an asteroid of 75 MB: 1.9 GB), so the
+/// builds running at once, in every zone together, may read no more than this. Without it a browser asking for many pieces at
+/// once took the server past sixteen gigabytes.
+const BUILD_INPUT_BYTES: u64 = 64 << 20;
+static BUILDS: Budget = Budget::new(BUILD_INPUT_BYTES);
 
 const SNAP_MAGIC: &[u8; 4] = b"ZSN3";
 
@@ -2829,6 +2836,9 @@ impl<'a> Zone<'a> {
         let items: Option<&dyn crate::items::ItemMaterialSource> = self
             .items
             .map(|i| i as &dyn crate::items::ItemMaterialSource);
+        let src = self.src();
+        let companion = src.companion(&name).map_or(0, |c| src.size(&c));
+        let _share = BUILDS.take(src.size(&name) + companion);
         let built = prepare_scene(&self.src(), &name, &opts, items).and_then(|prep| {
             // ... then the registry for the materials, and a copy of the material records the blob needs, so that encoding is lock free
             let t0 = std::time::Instant::now();

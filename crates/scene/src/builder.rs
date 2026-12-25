@@ -502,6 +502,14 @@ impl<'a> GeoSource<'a> {
             .map(|e| self.p4k.read(e).map_err(|e| e.to_string()))
     }
 
+    /// How many bytes an overlay file or archive entry holds (unpacked), 0 when neither exists. Nothing is read.
+    pub fn size(&self, name: &str) -> u64 {
+        match self.overlay.and_then(|o| o.get(name)) {
+            Some(v) => v.data.len() as u64,
+            None => self.p4k.get(name).map_or(0, |e| e.size),
+        }
+    }
+
     /// Mesh companion name of geometry `name` (see `companion_exts`), if one exists in the overlay or the archive.
     pub fn companion(&self, name: &str) -> Option<String> {
         let stem = &name[..name.rfind('.').unwrap_or(name.len())];
