@@ -162,6 +162,9 @@ pub struct Mesh<'a> {
     /// 2 = P3F_C4B_T2H, 4 = P3S_C4B_T2H (checked by the loader)
     pub vertex_format: u8,
     pub subsets: Vec<Subset>,
+    /// The hashes of the names of the mesh's zones, ascending; the high half of a subset's `mat_id` indexes them.  EMPIRICAL (the
+    /// player bodies and clothes): only skinned meshes of the characters have them, and which hash the engine uses is not known.
+    pub zone_ids: Vec<u32>,
     pub streams: HashMap<u32, Stream>,
 }
 
@@ -195,7 +198,11 @@ pub fn parse_mesh(buf: &[u8], base: usize) -> Result<Mesh<'_>> {
             texel_density: f32_at(buf, o + 40)?,
         });
     }
-    p += 0x30 * n_subsets + 0x30 * n_arr2 + 4 * n_arr3;
+    p += 0x30 * n_subsets + 0x30 * n_arr2;
+    let zone_ids = (0..n_arr3.min(1 << 16))
+        .map(|i| u32_at(buf, p + 4 * i))
+        .collect::<Result<Vec<_>>>()?;
+    p += 4 * n_arr3;
     p += p.wrapping_neg() & 7;
     let mut streams = HashMap::new();
     for si in 0..n_streams {
@@ -227,6 +234,7 @@ pub fn parse_mesh(buf: &[u8], base: usize) -> Result<Mesh<'_>> {
         vbox_max,
         vertex_format,
         subsets,
+        zone_ids,
         streams,
     })
 }

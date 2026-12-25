@@ -228,6 +228,7 @@ mod tests {
             vbox_max: [0.0; 3],
             vertex_format: 2,
             subsets: vec![],
+            zone_ids: vec![],
             streams: [(
                 id,
                 ivo::Stream {

@@ -1029,6 +1029,7 @@ mod tests {
                 center: [0.0; 3],
                 texel_density: 0.0,
             }],
+            zone_ids: vec![],
             streams: HashMap::from([(
                 ivo::STREAM_INDEX,
                 ivo::Stream {

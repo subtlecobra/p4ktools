@@ -10,6 +10,7 @@ pub mod bbinventory;
 pub mod bbmfd;
 pub mod bed;
 pub mod bodydamage;
+pub mod bodyzones;
 pub mod builder;
 pub mod carry;
 pub mod carryplace;

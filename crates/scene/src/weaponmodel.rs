@@ -219,6 +219,18 @@ pub fn skin_own_material(p4k: &P4k, items: &ItemMaterials, skin_path: &str) -> S
     .unwrap_or_default()
 }
 
+/// The subsets of a mesh by sub-material, ascending: one part of `skin_parts` each, its triangles in the order of the subsets.
+pub(crate) fn material_groups<'m>(
+    m: &'m ivo::Mesh<'_>,
+) -> std::collections::BTreeMap<u32, Vec<&'m ivo::Subset>> {
+    let mut groups: std::collections::BTreeMap<u32, Vec<&ivo::Subset>> =
+        std::collections::BTreeMap::new();
+    for s in &m.subsets {
+        groups.entry(s.mat_id & 0xFFFF).or_default().push(s);
+    }
+    groups
+}
+
 /// Render parts of a .skin / .skinm pair in the bind pose, grouped by sub-material.
 pub fn skin_parts(p4k: &P4k, skin_path: &str, mtl_path: &str) -> Vec<MPart> {
     let stem = &skin_path[..skin_path.rfind('.').unwrap_or(skin_path.len())];
@@ -239,11 +251,7 @@ pub fn skin_parts(p4k: &P4k, skin_path: &str, mtl_path: &str) -> Vec<MPart> {
     };
     let cols = m.colors().unwrap_or_default();
     let frames = ivo::FrameReader::new(m);
-    let mut groups: std::collections::BTreeMap<u32, Vec<&ivo::Subset>> =
-        std::collections::BTreeMap::new();
-    for s in &m.subsets {
-        groups.entry(s.mat_id & 0xFFFF).or_default().push(s);
-    }
+    let groups = material_groups(m);
     let name = stem.rsplit('/').next().unwrap_or(stem).to_string();
     let mut parts = vec![];
     for (sub, subs) in groups {
