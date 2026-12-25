@@ -4,10 +4,8 @@
 //! Layouts follow the public/Wine reflection layout; EMPIRICAL on the game's shader cache (SM5 files carry the `RD11` block, so
 //! resource bindings are 32 bytes, variables 40, types 36, type members 12, constant buffer descriptions 24).
 
-fn u32_at(d: &[u8], o: usize) -> Option<u32> {
-    d.get(o..o.checked_add(4)?)
-        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-}
+use super::u32_at;
+
 fn u16_at(d: &[u8], o: usize) -> Option<u16> {
     d.get(o..o.checked_add(2)?)
         .map(|b| u16::from_le_bytes([b[0], b[1]]))
