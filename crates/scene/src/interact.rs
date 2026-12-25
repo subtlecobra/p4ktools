@@ -532,7 +532,7 @@ pub struct Dg {
     pub turret: Option<Vec<ResolvedJoint>>,
     pub ext: Option<f64>,
     /// Of a cockpit dashboard or a seat: where its model wants the pilot's left and right hand once deployed, in the
-    /// model's frame (its `IK_hand_*_pilot` helpers).
+    /// model's frame (its `IK_hand_*` helpers).
     pub hands: [Option<Mat>; 2],
 }
 
@@ -544,14 +544,50 @@ impl Dg {
     }
 }
 
-/// The names the helpers of a dashboard's hand targets begin with (FROM THE GAME), the left one first.
-const DASH_HANDS: [&str; 2] = ["ik_hand_left", "ik_hand_right"];
+/// The words of a dashboard clip's file name that say which way it goes.
+const FILE_DEPLOY: &str = "deploy";
+const FILE_RETRACT: &str = "retract";
 
-/// Where the nodes a model's hand targets begin with are, left and right: as they rest, or once `dg`'s opening clip has
-/// played through (a dashboard deployed).
+/// Whether the files of the clips a .chrparams gives as a dashboard's opening and closing are named the other way round.
+fn file_names_swapped(opening: &str, closing: &str) -> bool {
+    let file = |path: &str| path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    file(opening).contains(FILE_RETRACT) && file(closing).contains(FILE_DEPLOY)
+}
+
+/// Whether the opening clip brings the joints to the model's rest pose, the stowed one, instead of taking them from it. With
+/// the file names swapped too, the .chrparams has the two the wrong way round: the Intrepid's `dashboard_deploy` takes the yoke
+/// away from the pilot, while the Reclaimer's drone dashboards have only the file names swapped.
+fn opens_to_rest(dg: &Dg) -> bool {
+    let away = |t: f64| -> f64 {
+        dg.joints
+            .iter()
+            .map(|j| {
+                let (q, p) = sample_keys(j.o.as_ref(), t);
+                // a quaternion and its negative are the same turn
+                let turn = q.map_or(0.0, |q| 1.0 - q.iter().zip(j.lq).map(|(a, b)| a * b).sum::<f64>().abs());
+                turn + p.map_or(0.0, |p| dist(p, j.lp))
+            })
+            .sum()
+    };
+    away(dg.seconds) < away(0.0)
+}
+
+/// What the name of a helper of a hand target begins with (FROM THE GAME), and the sides it may name, the left one first.
+const HAND_PREFIX: &str = "ik_hand";
+const HAND_SIDES: [&str; 2] = ["left", "right"];
+
+/// Whether a node is the target of the hand on `side`: most models name the side first (`IK_hand_left_pilot`), the Carrack's
+/// command station last (`IK_hand_pilot_left`).
+fn is_hand(name: &str, side: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.strip_prefix(HAND_PREFIX).is_some_and(|rest| rest.split('_').any(|word| word.starts_with(side)))
+}
+
+/// Where the nodes of a model's hand targets are, left and right: as they rest, or once `dg`'s opening clip has played
+/// through (a dashboard deployed).
 fn hand_nodes(nodes: &[Node], dg: Option<&Dg>) -> [Option<Mat>; 2] {
-    DASH_HANDS.map(|prefix| {
-        let at = nodes.iter().position(|n| n.name.to_ascii_lowercase().starts_with(prefix))?;
+    HAND_SIDES.map(|side| {
+        let at = nodes.iter().position(|n| is_hand(&n.name, side))?;
         Some(dg.map_or(nodes[at].world, |dg| node_world(nodes, at, &dg.joints, true, dg.seconds)))
     })
 }
@@ -1397,7 +1433,7 @@ impl<'a> Catalog<'a> {
         res
     }
 
-    /// Where a model that does not move for the controls wants the pilot's left and right hand (its `IK_hand_*_pilot` helpers, as they
+    /// Where a model that does not move for the controls wants the pilot's left and right hand (its `IK_hand_*` helpers, as they
     /// rest), in the model's frame.
     pub fn hand_helpers(&self, src: &GeoSource, geo_name: &str) -> [Option<Mat>; 2] {
         self.cgf(src, geo_name).map_or([None, None], |cg| hand_nodes(&cg.nodes, None))
@@ -1419,7 +1455,12 @@ impl<'a> Catalog<'a> {
         let res = self.cgf(src, geo_name).filter(|cg| !cg.nodes.is_empty()).and_then(|cg| {
             pairs.into_iter().find_map(|(deploy, retract)| {
                 let opening = named(deploy).filter(|o| !o.bones.is_empty())?;
-                let mut dg = split_door(&cg.nodes, Some(&opening), named(retract).as_deref(), false, None)?;
+                let closing = named(retract);
+                let split = |open: &Clip, close: Option<&Clip>| split_door(&cg.nodes, Some(open), close, false, None);
+                let mut dg = split(&opening, closing.as_deref())?;
+                if let Some(c) = closing.as_deref().filter(|c| file_names_swapped(&opening.name, &c.name) && opens_to_rest(&dg)) {
+                    dg = split(c, Some(&opening))?;
+                }
                 dg.hands = hand_nodes(&cg.nodes, Some(&dg));
                 Some(Arc::new(dg))
             })
@@ -1803,6 +1844,22 @@ fn _r3(v: V3) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clip_files_named_the_other_way_round_are_seen() {
+        assert!(file_names_swapped("a/invented_dashboard_retract.caf", "a/invented_dashboard_deploy.caf"));
+        assert!(!file_names_swapped("a/invented_dashboard_deploy.caf", "a/invented_dashboard_retract.caf"));
+        assert!(!file_names_swapped("retract/invented_enter.caf", "deploy/invented_exit.caf"));
+    }
+
+    #[test]
+    fn a_hand_target_names_its_side_first_or_last() {
+        for name in ["IK_hand_left_pilot", "IK_hand_left_pilot001", "IK_hand_pilot_left", "ik_hand_left_turret"] {
+            assert!(is_hand(name, HAND_SIDES[0]) && !is_hand(name, HAND_SIDES[1]), "{name}");
+        }
+        assert!(is_hand("IK_hand_pilot_right", HAND_SIDES[1]));
+        assert!(!is_hand("IK_foot_left_pilot", HAND_SIDES[0]));
+    }
 
     /// Two turrets with the same model and joint names but different limit tables must not share a cached answer.
     #[test]
