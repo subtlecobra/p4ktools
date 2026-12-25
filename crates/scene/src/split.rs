@@ -7,22 +7,10 @@
 use std::collections::{HashMap, HashSet};
 
 use p4k_formats::ivo::Node;
+use p4k_formats::xmlq::crc32;
 
-const CRC_POLYNOMIAL: u32 = 0xEDB8_8320;
 /// The longest chain of nodes above a node.
 const MAX_DEPTH: usize = 64;
-
-fn crc32(bytes: &[u8]) -> u32 {
-    !bytes.iter().fold(u32::MAX, |crc, b| {
-        (0..8).fold(crc ^ u32::from(*b), |c, _| {
-            if c & 1 != 0 {
-                (c >> 1) ^ CRC_POLYNOMIAL
-            } else {
-                c >> 1
-            }
-        })
-    })
-}
 
 /// The nodes of a hull by the group of parts they belong to. A group is named by its first hash.
 pub struct Split {

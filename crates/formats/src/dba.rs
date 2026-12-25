@@ -10,6 +10,7 @@
 //!
 //! Malformed input is an `Err`.
 
+pub use crate::xmlq::crc32;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
@@ -166,30 +167,6 @@ pub fn concat_clips(clips: &[Arc<Clip>], name: &str) -> Clip {
         tracks.put(*b, Track { rot: r, pos: p });
     }
     Clip::built(name.to_string(), off.round() as u32, order, tracks)
-}
-
-pub fn crc32(data: &[u8]) -> u32 {
-    static TABLE: OnceLock<[u32; 256]> = OnceLock::new();
-    let t = TABLE.get_or_init(|| {
-        let mut t = [0u32; 256];
-        for (i, e) in t.iter_mut().enumerate() {
-            let mut c = i as u32;
-            for _ in 0..8 {
-                c = if c & 1 != 0 {
-                    0xEDB8_8320 ^ (c >> 1)
-                } else {
-                    c >> 1
-                };
-            }
-            *e = c;
-        }
-        t
-    });
-    let mut c = 0xFFFF_FFFFu32;
-    for &b in data {
-        c = t[((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8);
-    }
-    c ^ 0xFFFF_FFFF
 }
 
 /// The id under which a node `name` appears in the clip's bone set: CRC32 of the name as written (case sensitive) or of its lower-case
