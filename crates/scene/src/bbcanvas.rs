@@ -23,12 +23,17 @@
 //! `state.<type>.<name>`); a tag switch of a state the class does not give takes its default value.  Text that game code pushes at run
 //! time (the location) stays empty, but the widget says under which key (`bind`, the name of the binding), so that a viewer can give it.
 //!
+//! A key may end in the states a viewer knows the entity to be in (`~` and hashes in hex, oldest first), each the CRC-32 of a
+//! state's name in lower case, as the game sends it over the network.  A hash that names a state of one state type of the class's
+//! machine makes that the state the screen is drawn in; one that names none, or states of several types, is left out.
+//!
 //! A digital sign shows the canvas its component names (`DigitalSignageComponentParams.defaultCanvas`), since the canvas of its view
 //! is an empty frame.  A list whose data the canvas holds itself (static
 //! variables) is given its rows; one the game fills stays empty.  Not drawn: the templates a list makes its rows from (their parent is no widget of the scene), a designer's
 //! helpers (see `is_helper`), the choices of one place only the running game picks between (see `alternatives`), and a screen where nothing is left to draw, which the class then does not have.
 
 use p4k_formats::dcb::{guid_str, Dcb, Obj, Value};
+use p4k_formats::xmlq::crc32_str;
 use regex::Regex;
 use serde_json::{json, Map, Value as Json};
 use std::collections::{HashMap, HashSet};
@@ -192,6 +197,7 @@ struct Screen {
 fn class_screen(
     d: &Dcb,
     class: &str,
+    recorded: &[u32],
     placed: Option<usize>,
     resolve: &dyn Fn(Option<&Value>) -> Option<usize>,
 ) -> Option<Screen> {
@@ -227,7 +233,7 @@ fn class_screen(
         .or(sign)
         .or_else(|| resolve(view.get("component")?.get("canvas")))?;
     let states = component(STATE_COMPONENT)
-        .map(|m| States::of(&m))
+        .map(|m| States::of(&m, recorded))
         .unwrap_or_default();
     Some(Screen {
         canvas,
@@ -245,15 +251,34 @@ struct States {
     names: HashMap<String, String>,
 }
 
+/// The states of a state type, by the hash a recorded state is told by (see the module doc).
+fn state_of(kind: &Value, hash: u32) -> Option<&Value> {
+    kind.get("States")
+        .and_then(Value::as_list)
+        .unwrap_or(&[])
+        .iter()
+        .find(|s| crc32_str(&text(s.get("StateName")).to_ascii_lowercase()) == hash)
+}
+
 impl States {
-    fn of(machine: &Value) -> States {
+    fn of(machine: &Value, recorded: &[u32]) -> States {
         let mut out = States::default();
-        for t in machine
+        let types = machine
             .get("StateTypes")
             .and_then(Value::as_list)
-            .unwrap_or(&[])
-        {
-            let (kind, Some(start)) = (text(t.get("StateTypeName")), t.get("DefaultState")) else {
+            .unwrap_or(&[]);
+        let mut now: Vec<Option<&Value>> = types.iter().map(|t| t.get("DefaultState")).collect();
+        for &hash in recorded {
+            let mut named = types
+                .iter()
+                .enumerate()
+                .filter_map(|(i, t)| state_of(t, hash).map(|s| (i, s)));
+            if let (Some((i, state)), None) = (named.next(), named.next()) {
+                now[i] = Some(state);
+            }
+        }
+        for (t, start) in types.iter().zip(now) {
+            let (kind, Some(start)) = (text(t.get("StateTypeName")), start) else {
                 continue;
             };
             if let Some(tag) = start
@@ -391,7 +416,7 @@ impl States {
 
 /// The canvas record an entity class shows by default, `None` when the class has no such canvas.
 pub fn class_canvas(d: &Dcb, class: &str) -> Option<usize> {
-    class_screen(d, class, None, &|v| ref_index(d, v)).map(|s| s.canvas)
+    class_screen(d, class, &[], None, &|v| ref_index(d, v)).map(|s| s.canvas)
 }
 
 /// The GUID a reference value holds, `None` for a null one.
@@ -1947,6 +1972,23 @@ const STYLE_MARK: char = '@';
 /// Parts the class from a canvas the placed entity gives its screen, before any style.
 const CANVAS_MARK: char = '+';
 
+/// Parts a canvas key from the recorded states of the entity (see the module doc).
+const RECORDED_MARK: char = '~';
+/// The most recorded states a key is read with.
+const MAX_RECORDED: usize = 32;
+
+/// A key without its recorded states, and those.
+fn recorded_of(key: &str) -> (&str, Vec<u32>) {
+    let Some((key, states)) = key.split_once(RECORDED_MARK) else {
+        return (key, vec![]);
+    };
+    let hashes = states
+        .split(',')
+        .filter_map(|h| u32::from_str_radix(h, 16).ok())
+        .take(MAX_RECORDED);
+    (key, hashes.collect())
+}
+
 /// The key of the screen of an entity of `class` with a style of its own (`style`, a record GUID), else the class.
 pub fn screen_key(class: String, canvas: Option<&str>, style: Option<&str>) -> String {
     let marked = |key: String, mark: char, own: Option<&str>| match own {
@@ -1958,6 +2000,7 @@ pub fn screen_key(class: String, canvas: Option<&str>, style: Option<&str>) -> S
 
 /// The default picture of the class's canvas as JSON (see the module doc), `None` when the class has no canvas.
 pub fn canvas_json(d: &Dcb, key: &str, loc: TextOf) -> Option<Json> {
+    let (key, recorded) = recorded_of(key);
     let (class, own) = key
         .split_once(STYLE_MARK)
         .map_or((key, None), |(c, g)| (c, Some(g)));
@@ -1969,6 +2012,7 @@ pub fn canvas_json(d: &Dcb, key: &str, loc: TextOf) -> Option<Json> {
     let screen = class_screen(
         d,
         class,
+        &recorded,
         placed.and_then(|g| guids.get(g).copied()),
         &resolve,
     )?;
@@ -2535,6 +2579,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_recorded_state_replaces_the_state_the_machine_starts_in() {
+        let str_ = |s: &str| Value::Str(s.into());
+        let state = |name: &str| obj("S", &[("StateName", str_(name))]);
+        let kind = |name: &str, states: &[&str]| {
+            let list = states.iter().map(|s| state(s)).collect();
+            obj(
+                "T",
+                &[
+                    ("StateTypeName", str_(name)),
+                    ("bindingsMethod", str_(METHOD_STATES)),
+                    ("States", Value::List(list)),
+                ],
+            )
+        };
+        let types = vec![
+            kind("Open", &["Shut", "Ajar", "Both"]),
+            kind("Lock", &["Locked", "Both"]),
+        ];
+        let machine = obj("M", &[("StateTypes", Value::List(types))]);
+        let hash = |name: &str| crc32_str(name);
+        let states = States::of(
+            &machine,
+            &[hash("shut"), hash("locked"), hash("ajar"), hash("both"), 7],
+        );
+        // the last one of a type wins; a name of two types and a hash of no state say nothing
+        assert_eq!(states.names["open"], "Ajar");
+        assert_eq!(states.names["lock"], "Locked");
+        assert!(States::of(&machine, &[]).names.is_empty());
+        let (key, recorded) = recorded_of("Panel@guid~0000000a,zz,b");
+        assert_eq!((key, recorded), ("Panel@guid", vec![10, 11]));
+    }
+
+    #[test]
     fn bindings_read_the_states_the_machine_starts_in() {
         let str_ = |s: &str| Value::Str(s.into());
         let state = |name: &str, tag: &str| {
@@ -2560,7 +2637,7 @@ pub(crate) mod tests {
             kind("Power", "UiTag", state("Off", "a1")),
             kind("Login", METHOD_STATES, state("Out", "00")),
         ];
-        let states = States::of(&obj("M", &[("StateTypes", Value::List(types))]));
+        let states = States::of(&obj("M", &[("StateTypes", Value::List(types))]), &[]);
         let read = |key: &str| {
             obj(
                 "BuildingBlocks_BindingsStringVariable",
