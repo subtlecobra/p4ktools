@@ -526,7 +526,7 @@ pub fn look(
     sex: &str,
     convention: bool,
 ) -> Option<Value> {
-    let data = stats.record(cls, 9)?;
+    let data = stats.record_of(cls, &["SGeometryResourceParams"], 9)?;
     let mut geo = None;
     for c in arr(g(&data, "Components")) {
         if truthy(c) && struct_of(c) == "SGeometryResourceParams" {

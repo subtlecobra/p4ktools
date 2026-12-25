@@ -221,6 +221,17 @@ impl<'a> ItemStats<'a> {
         d.record_data(&rec, depth).ok().map(|v| v.to_json())
     }
 
+    /// As `record`, with only the components whose struct is one of `names` under `Components`: many times cheaper, for a caller
+    /// that asks many records about one or two of them.
+    pub fn record_of(&self, cls: &str, names: &[&str], depth: usize) -> Option<Value> {
+        let d = self.items.datacore()?;
+        let ids = d.record_index().get(&format!("{}{}", RECORD, cls))?;
+        let rec = d.record(*ids.first()?).ok()?;
+        let components = d.record_components(&rec, names, depth).ok()?;
+        let components: Vec<Value> = components.iter().map(|c| c.to_json()).collect();
+        Some(json!({ "Components": components }))
+    }
+
     fn table(&self) -> &HashMap<String, String> {
         self.loc.get_or_init(|| {
             let mut m = HashMap::new();

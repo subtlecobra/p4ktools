@@ -27,6 +27,8 @@ use crate::weaponmodel::material_groups;
 use crate::weapons::Weapons;
 
 const BODY_LAYER: i64 = 0;
+/// The component of a record that lists its chunks.
+const CLOTHING: &str = "SCItemClothingParams";
 /// Deep enough to decode a chunk's lists.
 const CHUNK_DEPTH: usize = 4;
 const RECORD_PREFIX: &str = "EntityClassDefinition.";
@@ -139,10 +141,15 @@ fn body_skin_zones(p4k: &P4k) -> Vec<Zone> {
 }
 
 fn chunks(record: &Value) -> impl Iterator<Item = &Value> {
-    comp(record, "SCItemClothingParams")["Chunks"]
+    comp(record, CLOTHING)["Chunks"]
         .as_array()
         .into_iter()
         .flatten()
+}
+
+/// The record of `cls` with its clothing parameters alone.
+fn clothing(stats: &ItemStats, cls: &str) -> Option<Value> {
+    stats.record_of(cls, &[CLOTHING], CHUNK_DEPTH)
 }
 
 fn chunk_names(record: &Value) -> Vec<String> {
@@ -182,7 +189,7 @@ fn sample_garments(
         if garments.len() >= SAMPLED_MESHES {
             break;
         }
-        let Some(record) = stats.record(cls, CHUNK_DEPTH) else {
+        let Some(record) = clothing(stats, cls) else {
             continue;
         };
         let names: HashSet<String> = chunk_names(&record).into_iter().collect();
@@ -281,7 +288,7 @@ impl BodyZones {
         let body = body_skin_zones(p4k);
         let hashes: Vec<u32> = body.iter().map(|z| z.hash).collect();
         let names = stats
-            .record(BODY_RECORD, CHUNK_DEPTH)
+            .record_of(BODY_RECORD, &[CLOTHING], CHUNK_DEPTH)
             .map(|r| chunk_names(&r))
             .unwrap_or_default();
         let garments = sample_garments(p4k, items, stats, weapons);
@@ -299,7 +306,7 @@ impl BodyZones {
         skin_path: &str,
         cls: &str,
     ) -> BTreeSet<String> {
-        let Some(record) = stats.record(cls, CHUNK_DEPTH) else {
+        let Some(record) = clothing(stats, cls) else {
             return BTreeSet::new();
         };
         let hidden = hidden_names(chunks(&record));
