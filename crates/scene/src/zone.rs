@@ -5,7 +5,7 @@
 //! then serves, on demand and byte-compatibly with the viewer's `/zonedata/<file>?k=...` feed:
 //!
 //! * `info()`          JSON: geometries (name, sphere, LOD ids), bbox, notes, decal table, palettes ...;
-//! * `instances()`     binary: u32 N, u32 gid[N], f32 mat[N][12] (row-major 3x4), u8 palette slot[N]; sorted by gid;
+//! * `instances()`     binary: u32 N, u32 gid[N], f32 mat[N][12] (row-major 3x4), u8 palette slot[N], u8 depth rank[N]; sorted by gid;
 //! * `geometry(gid)`   binary mesh of one geometry (render parts only, merged by material), with the stored tangent frame;
 //! * `collision(gid)`  binary collision / proxy meshes of a geometry (built together with its render mesh);
 //! * `texture(...)`    raw BC mips or a PNG (`texserve`);
@@ -37,6 +37,7 @@ use rayon::prelude::*;
 use serde_json::{json, Map, Value};
 
 use crate::codec::{Reader, Writer};
+use crate::coplanar;
 use crate::builder::{self, prepare_scene, companion_exts, lod_base, material_path, normalise_material_name, resolve_material_path, GeoSource, Options};
 use crate::elevator;
 use crate::interact::{Catalog, Desc, Dg};
@@ -53,6 +54,7 @@ use crate::socpak_scene::{collect_instances, collect_instances_cat, missing_geom
 mod inter;
 use inter::{compile_elevators, compile_interactables, door_key, Car, Ctx, Leaf, Tagged};
 use crate::texserve::{self, TexRef, TextureHost};
+use crate::tierank::{self, Box3};
 
 /// Livery pictures by model and paint.
 type Liveries = HashMap<(usize, Option<String>), Arc<Vec<u8>>>;
@@ -92,6 +94,11 @@ fn ok_box(b: &[f64]) -> bool {
 
 /// (centre, radius) of the cgf's nodes in object space, or None when no node carries a usable box.
 pub fn sphere_of(nodes: &[Node]) -> Option<Sphere> {
+    nodes_box(nodes).map(box_sphere)
+}
+
+/// The box of the cgf's nodes in object space, or None when no node carries a usable box.
+fn nodes_box(nodes: &[Node]) -> Option<Box3> {
     let (mut lo, mut hi) = ([1e30f64; 3], [-1e30f64; 3]);
     for n in nodes {
         let b = n.bbox;
@@ -114,9 +121,14 @@ pub fn sphere_of(nodes: &[Node]) -> Option<Sphere> {
     if lo[0] > hi[0] {
         return None;
     }
+    Some([lo, hi])
+}
+
+/// (centre, radius) of the sphere about a box.
+fn box_sphere([lo, hi]: Box3) -> Sphere {
     let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0];
     let d: f64 = (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt() / 2.0;
-    Some((c, d.max(0.05)))
+    (c, d.max(0.05))
 }
 
 /// How the materials of the game's impostor cards are named: what the name holds, or how it starts.
@@ -167,11 +179,7 @@ fn mesh_box(src: &GeoSource, name: &str) -> Result<Option<[[f64; 3]; 2]>, String
 /// geometries of asd_layout_facility_001 incl. LODs) while the .cgfm header carries the bounds in object space for single-object
 /// meshes; for multi-node files this ignores the node matrices (approximate).
 pub fn mesh_sphere(src: &GeoSource, name: &str) -> Result<Option<Sphere>, String> {
-    Ok(mesh_box(src, name)?.map(|[lo, hi]| {
-        let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0];
-        let d = (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt() / 2.0;
-        (c, d.max(0.05))
-    }))
+    Ok(mesh_box(src, name)?.map(box_sphere))
 }
 
 /// How high the header box of the model at `path` (as a preset or an `Extra` writes it) is, when it has one.
@@ -199,9 +207,23 @@ pub fn union_sphere(a: Option<Sphere>, b: Option<Sphere>) -> Option<Sphere> {
 /// degenerate or off (radius 0.1 for a 23 m window frame, centre 5 m away), which culled the piece whenever that point left the
 /// screen; so the node box and the mesh header box are united.  Err = the file could not be read or parsed.
 pub fn compile_sphere(src: &GeoSource, name: &str) -> Result<Option<Sphere>, String> {
+    Ok(compile_bounds(src, name)?.0)
+}
+
+/// The sphere and the box of a geometry file, where it has them.
+type Bounds = (Option<Sphere>, Option<Box3>);
+
+/// `compile_sphere` and the box it is about: the node boxes and the mesh header box together.
+fn compile_bounds(src: &GeoSource, name: &str) -> Result<Bounds, String> {
     let data = src.read(name).ok_or_else(|| format!("KeyError: {}", name))??;
     let cgf = ivo::parse_cgf(&data, false).map_err(|e| e.to_string())?;
-    Ok(union_sphere(sphere_of(&cgf.nodes), mesh_sphere(src, name)?))
+    let (nodes, mesh) = (nodes_box(&cgf.nodes), mesh_box(src, name)?);
+    let sphere = union_sphere(nodes.map(box_sphere), mesh.map(box_sphere));
+    let both = match (nodes, mesh) {
+        (Some(a), Some(b)) => Some([std::array::from_fn(|k| a[0][k].min(b[0][k])), std::array::from_fn(|k| a[1][k].max(b[1][k]))]),
+        (a, b) => a.or(b),
+    };
+    Ok((sphere, both))
 }
 
 /// 8 bytes of the zone geo tangent frame for normal `n` and tangent `t` (x, y, z, handedness): int8 snorm normal x y z, handedness
@@ -596,7 +618,7 @@ fn gidx_get<'a>(p4k: &'a P4k, path: &str) -> Option<&'a p4k::Entry> {
 // ---------------------------------------------------------------------------------------------------------------------------
 // the zone
 
-const SNAP_MAGIC: &[u8; 4] = b"ZSN2";
+const SNAP_MAGIC: &[u8; 4] = b"ZSN3";
 
 pub struct Zone<'a> {
     p4k: &'a P4k,
@@ -1097,6 +1119,25 @@ pub fn warm(p4k: &P4k, items: Option<&ItemMaterials>) {
     p4k::timing::note("zone tables built ahead", t0.elapsed().as_secs_f64());
 }
 
+/// Moves apart the faces of different materials of one mesh that lie in one plane (see `coplanar`): the solid ones only, a decal or a
+/// pane is drawn over what it lies on.
+fn separate_coplanar(parts: &mut [builder::Part], used: &HashMap<i64, Value>) {
+    let solid = |m: i64| {
+        used.get(&m).is_none_or(|m| m.get("md").is_none() && !m.get("trans").is_some_and(truthy) && !m.get("hide").is_some_and(truthy) && m.get("gl").is_none())
+    };
+    let mut by_mat: BTreeMap<i64, coplanar::Surface> = BTreeMap::new();
+    for pt in parts.iter_mut() {
+        let m = pt.mat.unwrap_or(-1);
+        if pt.kind == "render" && solid(m) {
+            by_mat.entry(m).or_insert_with(|| coplanar::Surface { parts: vec![] }).parts.push((&mut pt.verts, &pt.tris));
+        }
+    }
+    let mut surfaces: Vec<coplanar::Surface> = by_mat.into_values().collect();
+    if surfaces.len() > 1 {
+        coplanar::separate(&mut surfaces);
+    }
+}
+
 impl<'a> Zone<'a> {
     /// Compiles a zone.  `progress` is told the phase ("collecting instances", "bounding spheres", "done").
     pub fn compile(p4k: &'a P4k, items: Option<&'a ItemMaterials>, spec: ZoneSpec, progress: &dyn Fn(&str)) -> Result<Zone<'a>, String> {
@@ -1493,6 +1534,8 @@ impl<'a> Zone<'a> {
         let total = out.len();
         let (mut ids, mut mats, mut pals) = (Vec::with_capacity(4 + total * 4), Vec::with_capacity(total * 48), Vec::with_capacity(total));
         let mut n_inst = 0usize;
+        // the geometry and matrix of every instance, for its depth rank
+        let mut placed: Vec<(usize, [f64; 12])> = Vec::with_capacity(total);
         let (mut decals, mut decal_table, mut decal_skipped) = (vec![], vec![], 0usize);
         let mut vol: Option<VolOut> = None;
         let (mut lights, mut light_counts) = (vec![], Counts::default());
@@ -1524,7 +1567,7 @@ impl<'a> Zone<'a> {
         // table, the instance buffer and the feeds: none of those needs a sphere.  The ids, the order of the instances and every
         // feed depend on the keys alone; the spheres are written into the table afterwards, with the bounding box.
         let (sphere_res, ()) = rayon::join(
-            || -> HashMap<&str, Result<Option<Sphere>, String>> { names.par_iter().map(|n| (*n, compile_sphere(&src, n))).collect() },
+            || -> HashMap<&str, Result<Bounds, String>> { names.par_iter().map(|n| (*n, compile_bounds(&src, n))).collect() },
             || {
                 for (ki, key) in keys.iter().enumerate() {
                     let (name, ov, sub, ui) = (&key.0, &key.1, &key.2, &key.3);
@@ -1591,6 +1634,7 @@ impl<'a> Zone<'a> {
                             mats.extend((*v as f32).to_le_bytes());
                         }
                         pals.push(r.pal.as_deref().and_then(|p| slots.get(p)).copied().unwrap_or(0) as u8);
+                        placed.push((gid, r.m));
                         n_inst += 1;
                     }
                 }
@@ -1638,7 +1682,7 @@ impl<'a> Zone<'a> {
         let sphere_of_key: Vec<Option<Sphere>> = keys
             .iter()
             .map(|key| match &sphere_res[key.0.as_str()] {
-                Ok(s) => *s,
+                Ok((s, _)) => *s,
                 Err(_) => {
                     // an unreadable cgf still gets instances (drawn once its mesh loads, or never)
                     if counted.insert(key.0.as_str()) {
@@ -1680,6 +1724,13 @@ impl<'a> Zone<'a> {
         inst.extend(ids);
         inst.extend(mats);
         inst.extend(pals); // + one palette slot byte per instance
+        // + one depth rank byte per instance: pieces whose boxes touch differ (see `tierank`); a LOD file has the box of its base file
+        let boxes: Vec<Option<Box3>> = placed
+            .iter()
+            .map(|(gid, m)| sphere_res[keys[geom_key[*gid]].0.as_str()].as_ref().ok().and_then(|(_, b)| b.map(|b| tierank::placed_box(m, b))))
+            .collect();
+        inst.extend(tierank::ranks(&boxes));
+        st.mark("depth ranks");
         st.mark("spheres into the table, bounding box");
         let mut palettes: Vec<(&str, usize)> = stats.palette_order.iter().map(|p| (p.as_str(), stats.palettes[p])).collect();
         palettes.sort_by_key(|x| std::cmp::Reverse(x.1));
@@ -1815,7 +1866,7 @@ impl<'a> Zone<'a> {
         &self.info
     }
 
-    /// Binary: u32 N, u32 gid[N], f32 mat[N][12] (row-major 3x4), u8 palette slot[N]; sorted by gid.
+    /// Binary: u32 N, u32 gid[N], f32 mat[N][12] (row-major 3x4), u8 palette slot[N], u8 depth rank[N] (`tierank`); sorted by gid.
     pub fn instances(&self) -> &[u8] {
         &self.inst
     }
@@ -2032,6 +2083,7 @@ impl<'a> Zone<'a> {
             let keep: HashSet<i64> = sub.nodes.iter().map(|n| *n as i64).collect();
             parts.retain(|pt| keep.contains(&pt.node) == sub.inside);
         }
+        separate_coplanar(&mut parts, &used);
         let mut by_mat: BTreeMap<i64, Vec<&builder::Part>> = BTreeMap::new();
         for pt in &parts {
             let m = pt.mat.unwrap_or(-1);
