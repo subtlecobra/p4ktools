@@ -163,7 +163,7 @@ pub struct Mesh<'a> {
     pub vertex_format: u8,
     pub subsets: Vec<Subset>,
     /// The hashes of the names of the mesh's zones, ascending; the high half of a subset's `mat_id` indexes them.  EMPIRICAL (the
-    /// player bodies and clothes): only skinned meshes of the characters have them, and which hash the engine uses is not known.
+    /// player bodies and clothes): only skinned meshes of the characters have them.  The hash is in `p4k_scene::bodyzones::zone_id`.
     pub zone_ids: Vec<u32>,
     pub streams: HashMap<u32, Stream>,
 }
