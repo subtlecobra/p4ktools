@@ -842,6 +842,34 @@ fn colour_texture(s: &Sub, hair: bool) -> Option<&str> {
 
 type Sub = SubMaterial;
 
+/// The season a plant is drawn in when its material names none.  The game takes it from the planet at run time, which nothing
+/// here records; the tables hardly change along the season for the materials that leave it out.
+const PLANT_SEASON: f64 = 0.5;
+/// The shader doubles the leaf's colour (times TransmittanceColorMultiplier) for the light it lets through.
+const PLANT_TRANSMITTANCE: f64 = 2.0;
+/// Between the registry's plant channel and the colour table's path.
+const PLANT_TABLE_AT: char = '|';
+
+/// A plant coloured by a table: a Vegetation material without %DISABLE_SEASON keeps its colour table in TexSlot1 and an index
+/// map (row, brightness, cut-out) in TexSlot3 (VegetationZPassPS: AlbedoLUT and ColourIndex; the slot numbers are EMPIRICAL
+/// from the file-name suffixes).  `(index, table, season, health)`; None for any other material.
+fn plant(s: &Sub) -> Option<(&str, &str, f64, f64)> {
+    if s.shader != "Vegetation" || gen_has(&s.gen_mask, "DISABLE_SEASON") {
+        return None;
+    }
+    let (index, table) = (s.texture("TexSlot3")?, s.texture("TexSlot1")?);
+    if suffix(index) != "index" {
+        return None;
+    }
+    let season = num_param(&s.params, "DebugSeason", PLANT_SEASON);
+    let health = if gen_has(&s.gen_mask, "DEBUG_SEASON") {
+        num_param(&s.params, "DebugHealth", 1.0)
+    } else {
+        1.0
+    };
+    Some((index, table, season, health))
+}
+
 impl<'a> MatRegistry<'a> {
     /// The defaults: `max_tex` 256, textures embedded (`with_textures`), not lazy, no item records.
     pub fn new(p4k: &'a P4k) -> Self {
@@ -1052,7 +1080,10 @@ impl<'a> MatRegistry<'a> {
                 )
                 .is_some()
             {
-                self.textures.push(json!({"path": path, "chan": chan}));
+                self.textures.push(match chan.split_once(PLANT_TABLE_AT) {
+                    Some((chan, table)) => json!({"path": path, "chan": chan, "wear": table}),
+                    None => json!({"path": path, "chan": chan}),
+                });
                 idx = self.textures.len() as i64 - 1;
             }
         } else if self.with_textures {
@@ -1155,19 +1186,33 @@ impl<'a> MatRegistry<'a> {
     }
 
     /// The colour of a material scattered on a planet (`ground` set).  A PLANET_DRIVEN_SHADING rock takes the planet's colours
-    /// by its layers, as the game does (`ground_layers`).  A Vegetation
-    /// leaf is multiplied by its TransmittanceColor: a viewer choice TUNED to the game's pictures.  It also lets light
-    /// through from behind (`sss`): the viewer adds albedo * sss by its transmittance term, so with the colour already
-    /// multiplied a white `sss` adds the picture times the diffuse colour times TransmittanceColor.  INFERRED: the term is
-    /// the one the game uses for Illum transmittance; the Vegetation shader's own formula was not read.
+    /// by its layers, as the game does (`ground_layers`).  A Vegetation leaf lets light through from behind (`sss`): the viewer
+    /// adds albedo * sss by its transmittance term.  For a plant coloured by a table this is the shader's (CONFIRMED,
+    /// VegetationZPassPS): 2 * albedo * TransmittanceColorMultiplier * mask, the mask taken as its mean.  A leaf with its own
+    /// picture is multiplied by its TransmittanceColor, a viewer choice TUNED to the game's pictures, so a white `sss` adds
+    /// the picture times the diffuse colour times TransmittanceColor.
     fn outdoors(&self, s: &Sub, mat: &mut Value) {
         let Some(ground) = self.ground else { return };
         if s.shader == "Vegetation" {
-            let tc: Vec<f64> = param(&s.params, "TransmittanceColor")
-                .map(|v| v.split(',').filter_map(float_text).collect())
-                .unwrap_or_default();
-            if let [r, g, b, ..] = tc[..] {
-                mat["color"] = r4s(&[0, 1, 2].map(|k| s.diffuse[k] * [r, g, b][k]));
+            let colour = |name: &str| -> Option<[f64; 3]> {
+                let c: Vec<f64> = param(&s.params, name)?
+                    .split(',')
+                    .filter_map(float_text)
+                    .collect();
+                match c[..] {
+                    [r, g, b, ..] => Some([r, g, b]),
+                    _ => None,
+                }
+            };
+            if plant(s).is_some() && self.lazy_textures {
+                let through = colour("TransmittanceColorMultiplier").unwrap_or([1.0; 3]);
+                let mask = s
+                    .texture("TexSlot6")
+                    .and_then(|m| textures::mean_red(self.p4k, m))
+                    .unwrap_or(1.0);
+                mat["sss"] = r4s(&through.map(|c| PLANT_TRANSMITTANCE * mask * c));
+            } else if let Some(tc) = colour("TransmittanceColor") {
+                mat["color"] = r4s(&[0, 1, 2].map(|k| s.diffuse[k] * tc[k]));
                 mat["sss"] = r4s(&[1.0, 1.0, 1.0]);
             }
         } else if s.shader == "Organic" && gen_has(&s.gen_mask, "PLANET_DRIVEN_SHADING") {
@@ -1214,7 +1259,14 @@ impl<'a> MatRegistry<'a> {
         } else {
             tint_channel(s)
         };
-        let tex = colour_texture(s, hair.is_some()).map_or(-1, |d| self.texture(d, &chan));
+        let plant = plant(s).filter(|_| self.lazy_textures);
+        let tex = match plant {
+            Some((index, table, season, health)) => {
+                let chan = textures::plant_channel(season, health);
+                self.texture(index, &format!("{chan}{PLANT_TABLE_AT}{table}"))
+            }
+            None => colour_texture(s, hair.is_some()).map_or(-1, |d| self.texture(d, &chan)),
+        };
         let sh = s.shader.as_str();
         let mut mat = Map::new();
         mat.insert("name".into(), json!(s.name));
@@ -1274,9 +1326,11 @@ impl<'a> MatRegistry<'a> {
         }
         if s.alpha_test > 0.0 && tex >= 0 && s.opacity >= 0.99 && !CUTOUT_SKIP_SHADERS.contains(&sh)
         {
-            if let Some(cov) =
-                self.cutout_coverage(s.diffuse_tex.as_deref().unwrap_or(""), s.alpha_test)
-            {
+            let cut_out = match plant {
+                Some((index, ..)) => Some(index),
+                None => s.diffuse_tex.as_deref(),
+            };
+            if let Some(cov) = self.cutout_coverage(cut_out.unwrap_or(""), s.alpha_test) {
                 mat.insert("acov".into(), json!(rnd(cov, 3)));
             }
         }
@@ -2768,6 +2822,31 @@ fn slot_is_missing(subs: usize, sub_idx: i64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plant_is_coloured_by_its_table_unless_it_has_its_own_picture() {
+        let mut s = SubMaterial {
+            shader: "Vegetation".into(),
+            gen_mask: "%DEBUG_SEASON".into(),
+            textures: vec![
+                ("TexSlot1".into(), "a/leaf_gradient.tif".into()),
+                ("TexSlot3".into(), "a/leaf_index.tif".into()),
+            ],
+            params: vec![
+                ("DebugSeason".into(), "0.25".into()),
+                ("DebugHealth".into(), "0.5".into()),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            plant(&s),
+            Some(("a/leaf_index.tif", "a/leaf_gradient.tif", 0.25, 0.5))
+        );
+        s.gen_mask = String::new();
+        assert_eq!(plant(&s).map(|p| p.3), Some(1.0));
+        s.gen_mask = "%DISABLE_SEASON".into();
+        assert_eq!(plant(&s), None);
+    }
 
     #[test]
     fn a_pane_gives_its_own_gloss_when_the_file_says_one() {

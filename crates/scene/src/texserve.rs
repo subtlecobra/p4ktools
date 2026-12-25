@@ -9,7 +9,7 @@
 //! * otherwise a PNG of the largest available mip whose sides are <= min(size, 512) (the cap was a decoding-speed limit, kept for
 //!   compatibility with the cache keys; decoding is fast here, but the viewer's own quality slider and the PNG fallback cap of 512 are
 //!   part of the contract);
-//! * `chan` "ng" (ddna normal + gloss packed), "hw" (hue/AO/luminance + wear map in the alpha), "ao" (macro AO map as hue/AO/luminance),
+//! * `chan` "plant:season:health" (a plant's index map coloured by its table, `wear`), "ng" (ddna normal + gloss packed), "hw" (hue/AO/luminance + wear map in the alpha), "ao" (macro AO map as hue/AO/luminance),
 //!   "or" (HairPBR opacity as alpha), "a" (the alpha / gloss companion file `.dds.a`), "lut:<row>" (a `%LUT_TINTING` diffuse map
 //!   coloured by that row of the tint table).
 //!
@@ -25,7 +25,8 @@ use p4k_formats::dds;
 use p4k_formats::png::png_rgba;
 
 use crate::textures::{
-    level_rgba, ng_png, opacity_png, texture_base, tinted_png, DdsTexture, TINT_CHANNEL,
+    level_rgba, ng_png, opacity_png, plant_png, texture_base, tinted_png, DdsTexture,
+    PLANT_CHANNEL, TINT_CHANNEL,
 };
 
 /// A served texture is kept by its source, the other names it was asked under and its size.
@@ -250,6 +251,10 @@ pub fn build_texture(p4k: &P4k, e: &TexRef, accept: &[&str], size: usize) -> Opt
         return tinted_png(p4k, &base, row.parse().ok()?, size.min(TEX_PNG_MAX))
             .map(|g| ("image/png", Arc::new(g.2)));
     }
+    if e.chan.starts_with(PLANT_CHANNEL) {
+        return plant_png(p4k, &base, &e.wear, &e.chan, size.min(TEX_PNG_MAX))
+            .map(|g| ("image/png", Arc::new(g.2)));
+    }
     let alpha = e.chan == "a";
     let ent = p4k.find_path(
         &format!("{}{}", base, if alpha { ".dds.a" } else { ".dds" }),
@@ -382,8 +387,8 @@ impl<'a> TextureHost<'a> {
         acc.sort();
         acc.dedup();
         let mut entry = e.clone();
-        if entry.chan != "hw" {
-            entry.wear.clear(); // only the hw channel has a wear map
+        if entry.chan != "hw" && !entry.chan.starts_with(PLANT_CHANNEL) {
+            entry.wear.clear(); // only the hw channel has a wear map, and a plant its colour table there
         }
         let key = (self.p4k.path.clone(), (entry.clone(), acc.clone(), size));
         if let Some(h) = kept().get(&key) {

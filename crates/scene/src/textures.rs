@@ -7,6 +7,8 @@
 use p4k::{Entry, P4k};
 use p4k_formats::dds::{self, Format};
 
+use crate::planetsurface::{linear_of, srgb_byte};
+
 /// A texture path as written in a .mtl, without its extension.  EMPIRICAL: materials name '.tif' (almost always) but also '.dds'
 /// (1,524 decals of asd_layout_facility_001, whose lookup used to become '....dds.dds'), and use either slash.
 pub fn texture_base(path: &str) -> String {
@@ -291,6 +293,104 @@ pub fn tinted_png(
     Some((w, h, png_rgba(w as u32, h as u32, &px)))
 }
 
+/// The `chan` of a plant's composed picture is this, then the season and the health (`plant_channel`); its `wear` is the colour table.
+pub const PLANT_CHANNEL: &str = "plant:";
+/// The colour table's rows come in two halves: the healthy leaf in the first, the other in the second (VegetationZPassPS).
+const PLANT_HALF: f64 = 0.5;
+
+pub fn plant_channel(season: f64, health: f64) -> String {
+    format!("{}{:.3}:{:.3}", PLANT_CHANNEL, season, health)
+}
+
+fn plant_of(chan: &str) -> Option<(f64, f64)> {
+    let (season, health) = chan.strip_prefix(PLANT_CHANNEL)?.split_once(':')?;
+    Some((season.parse().ok()?, health.parse().ok()?))
+}
+
+/// A colour table read as the shader's linear sampler reads it (wrapped), in linear light.
+struct Table<'a> {
+    px: &'a [u8],
+    w: usize,
+    h: usize,
+}
+
+impl Table<'_> {
+    fn texel(&self, x: i64, y: i64) -> [f64; 3] {
+        let x = x.rem_euclid(self.w as i64) as usize;
+        let y = y.rem_euclid(self.h as i64) as usize;
+        let at = (y * self.w + x) * 4;
+        std::array::from_fn(|c| linear_of(self.px[at + c]))
+    }
+
+    fn at(&self, u: f64, v: f64) -> [f64; 3] {
+        let (x, y) = (u * self.w as f64 - 0.5, v * self.h as f64 - 0.5);
+        let (fx, fy) = (x - x.floor(), y - y.floor());
+        let (x, y) = (x.floor() as i64, y.floor() as i64);
+        let row = |y| {
+            let (a, b) = (self.texel(x, y), self.texel(x + 1, y));
+            std::array::from_fn::<f64, 3, _>(|c| a[c] + (b[c] - a[c]) * fx)
+        };
+        let (a, b) = (row(y), row(y + 1));
+        std::array::from_fn(|c| a[c] + (b[c] - a[c]) * fy)
+    }
+}
+
+/// Turns a plant's index map into its colour picture, as the Vegetation pixel shader reads it (CONFIRMED, VegetationZPassPS
+/// without %DISABLE_SEASON): green picks the row of the colour table, the season its column, blue is the brightness and
+/// alpha the cut-out.  `health` blends from the second half of the table (0) to the first (1).
+fn colour_plant(px: &mut [u8], table: &Table, season: f64, health: f64) {
+    if table.w == 0 || table.h == 0 || table.px.len() < table.w * table.h * 4 {
+        return;
+    }
+    let edge = 1.0 / table.h as f64;
+    // one colour a green value
+    let rows: Vec<[f64; 3]> = (0..=u8::MAX)
+        .map(|g| {
+            let row = (f64::from(g) / BYTE_MAX * PLANT_HALF).clamp(edge, PLANT_HALF - edge);
+            let (a, b) = (table.at(season, row + PLANT_HALF), table.at(season, row));
+            std::array::from_fn(|c| a[c] + (b[c] - a[c]) * health)
+        })
+        .collect();
+    for p in px.as_chunks_mut::<4>().0 {
+        let bright = f64::from(p[2]) / BYTE_MAX;
+        let colour = rows[usize::from(p[1])];
+        for c in 0..3 {
+            p[c] = srgb_byte(colour[c] * bright);
+        }
+    }
+}
+
+/// The picture of a plant (`colour_plant`) from its index map and colour table, largest mip with both sides <= `cap`, as PNG.
+pub fn plant_png(
+    p4k: &P4k,
+    index: &str,
+    table: &str,
+    chan: &str,
+    cap: usize,
+) -> Option<(usize, usize, Vec<u8>)> {
+    let (season, health) = plant_of(chan)?;
+    let lut = open_dds(p4k, &texture_base(table))?;
+    let (_, lw, lh, lpx) = level_rgba(&lut, usize::MAX)?;
+    let tex = open_dds(p4k, &texture_base(index))?;
+    let (_, w, h, mut px) = level_rgba(&tex, cap)?;
+    let table = Table {
+        px: &lpx,
+        w: lw,
+        h: lh,
+    };
+    colour_plant(&mut px, &table, season, health);
+    Some((w, h, png_rgba(w as u32, h as u32, &px)))
+}
+
+/// The mean of the red channel of a mask map as stored (0..1), from a coarse mip; None when it cannot be read.
+pub fn mean_red(p4k: &P4k, path: &str) -> Option<f64> {
+    let tex = open_dds(p4k, &texture_base(path))?;
+    let (_, _, _, px) = level_rgba(&tex, MEAN_COLOUR_MIP_CAP)?;
+    let n = px.len() / 4;
+    let sum: u64 = px.as_chunks::<4>().0.iter().map(|p| u64::from(p[0])).sum();
+    (n > 0).then(|| sum as f64 / n as f64 / BYTE_MAX)
+}
+
 /// (level, w, h, RGBA) of the largest mip of `tex` with both sides <= `cap` that is available; None for a format that is not decoded.
 pub fn level_rgba(tex: &DdsTexture, cap: usize) -> Option<(usize, usize, usize, Vec<u8>)> {
     if !dds::DECODABLE.contains(&tex.format.name) {
@@ -412,6 +512,35 @@ mod tests {
         let mut px = vec![10, 10, 10, 7, 200, 200, 200, 255];
         tint_by_row(&mut px, &row);
         assert_eq!(px, [200, 10, 0, 7, 0, 20, 250, 255]);
+    }
+
+    #[test]
+    fn a_plant_takes_its_colour_from_the_table_and_keeps_its_cut_out() {
+        // one column, four rows: the healthy half red over green, the other half blue
+        let rows = [
+            [255, 0, 0, 255],
+            [0, 255, 0, 255],
+            [0, 0, 255, 255],
+            [0, 0, 255, 255],
+        ]
+        .concat();
+        let table = Table {
+            px: &rows,
+            w: 1,
+            h: 4,
+        };
+        // green picks the row (clamped a quarter into the half), blue is the brightness, alpha stays
+        let mut px = vec![9, 0, 255, 7, 9, 255, 255, 8, 9, 0, 0, 255];
+        colour_plant(&mut px, &table, 0.5, 1.0);
+        assert_eq!(px[3], 7);
+        assert_eq!(px[7], 8);
+        assert_eq!(px[..3], [188, 188, 0]); // between the healthy rows, mixed in linear light
+        assert_eq!(px[8..11], [0, 0, 0]);
+        let mut sick = vec![0, 0, 255, 255];
+        colour_plant(&mut sick, &table, 0.5, 0.0);
+        assert_eq!(sick[..3], [0, 0, 255]);
+        assert_eq!(plant_of(&plant_channel(0.25, 1.0)), Some((0.25, 1.0)));
+        assert_eq!(plant_of("ng"), None);
     }
 
     #[test]
