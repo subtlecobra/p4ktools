@@ -165,6 +165,22 @@ fn insert_gloss(maps: &mut Map<String, Value>, s: &Sub) {
     }
 }
 
+/// What a GlassPBR sub-material with %REFRACTION needs to show the scene behind it offset and blurred: {dist: RefractionDist,
+/// gloss: RefractionGloss, min: RefractionMinPixels, th: Thickness, curv: Curvature, glare: GlareStrength, width: GlareWidth,
+/// shine: Shininess as 0..1 (the pane's gloss, times the normal map's smoothness)}, or None.
+/// EMPIRICAL: the PublicParams carry the names of the shader's material constants.
+fn glass_refraction(s: &Sub) -> Option<Value> {
+    if !gen_has(&s.gen_mask, "REFRACTION") {
+        return None;
+    }
+    let p = &s.params;
+    Some(
+        json!({"dist": num_param(p, "RefractionDist", REFRACTION_DIST), "gloss": num_param(p, "RefractionGloss", 1.0),
+                "min": num_param(p, "RefractionMinPixels", 0.0), "th": num_param(p, "Thickness", 0.0), "curv": num_param(p, "Curvature", 0.0),
+                "glare": num_param(p, "GlareStrength", 0.0), "width": num_param(p, "GlareWidth", 0.0), "shine": rnd(cl(s.shininess / SHININESS_MAX, 0.0, 1.0), 4)}),
+    )
+}
+
 /// (crack mask path, crack ddna path) of a GlassPBR sub-material, found by file name (a slot whose path has `crack` in it and ends in
 /// `_mask` / `_ddna`); None without a mask.
 fn crack_maps(s: &Sub) -> Option<(String, Option<String>)> {
@@ -188,6 +204,8 @@ fn is_ddna(n: &str) -> bool {
 /// The `Shininess` of a mirror in a .mtl file.
 const SHININESS_MAX: f64 = 255.0;
 
+/// The `RefractionDist` of a material that names none (the value most refracting panes give).
+const REFRACTION_DIST: f64 = 20.0;
 pub const GLASS_ALPHA: f64 = 0.3; // guessed alpha of GlassPBR surfaces (see resolve)
 pub const ALWAYS_BLENDED: [&str; 2] = ["GlassPBR", "VFX_Transparent"];
 
@@ -558,10 +576,7 @@ pub fn undrawn_features(
     }
     if sh == "GlassPBR" {
         // THIN_FILM is drawn (system texture thinfilm.dds, sc-45); CRACKS is drawn when the sub-material has a crack mask map
-        // (`glass_cracks`); REFRACTION needs a copy of the scene colour in the renderer and is not drawn
-        if gen_has(&s.gen_mask, "REFRACTION") {
-            out.push("glass-refraction".to_string());
-        }
+        // (`glass_cracks`); REFRACTION is drawn by the zone viewer (`glass_refraction`)
         if gen_has(&s.gen_mask, "CRACKS") && crack_maps(s).is_none() {
             out.push("glass-cracks".to_string());
         }
@@ -1456,8 +1471,8 @@ impl<'a> MatRegistry<'a> {
     /// %PER_VERTEX_TINT), F0 = Specular.r (grey), normal map TexSlot2 (INFERRED slot) sampled at uv * GlassTiling with v stretched
     /// by GlassVStretch; transmittance Tr = (1 - fresnel) * exp(-0.1 (1/tint - 1) L).  The blend is dual-source (INFERRED); the
     /// viewer draws a multiplicative pass for Tr and an additive pass for the reflection.  Dirt: see `glass_dirt`.  Thin film (system
-    /// texture, sc-45) and the tint palette (GL2000001 diff) are drawn.  Not drawn: refraction of the back buffer, emissive map / drop shadow, cracks, condensation, frost, decal, the tint palette and
-    /// tint map.
+    /// texture, sc-45) and the tint palette (GL2000001 diff) are drawn.  Refraction: see `glass_refraction`.  Not drawn: emissive map / drop shadow, cracks, condensation,
+    /// frost, decal and the tint map.
     fn glass(&mut self, s: &Sub) -> Option<Value> {
         let p = &s.params;
         let n = s.texture("TexSlot2");
@@ -1478,6 +1493,9 @@ impl<'a> MatRegistry<'a> {
             if t >= 0 {
                 out["film"] = json!({"t": t, "str": num_param(p, "ThinFilmStrength", 1.0), "th": num_param(p, "ThinFilmThickness", 1.0)});
             }
+        }
+        if let Some(r) = glass_refraction(s) {
+            out["rf"] = r;
         }
         let dirt = if self.lazy_textures {
             self.glass_dirt(s)
@@ -2737,6 +2755,27 @@ mod tests {
     fn only_a_file_of_several_materials_lacks_a_slot() {
         assert!(slot_is_missing(7, 7) && slot_is_missing(7, 13));
         assert!(!slot_is_missing(7, 6) && !slot_is_missing(1, 3) && !slot_is_missing(0, 0));
+    }
+
+    #[test]
+    fn only_a_refracting_pane_gives_its_refraction() {
+        let mut s = Sub {
+            gen_mask: "%NORMAL_MAP".into(),
+            shininess: 127.5,
+            ..Sub::default()
+        };
+        assert_eq!(glass_refraction(&s), None);
+        s.gen_mask = "%REFRACTION".into();
+        s.params = vec![
+            ("RefractionDist".into(), "0.5".into()),
+            ("Thickness".into(), "0.02".into()),
+        ];
+        assert_eq!(
+            glass_refraction(&s),
+            Some(
+                json!({"dist": 0.5, "gloss": 1.0, "min": 0.0, "th": 0.02, "curv": 0.0, "glare": 0.0, "width": 0.0, "shine": 0.5})
+            )
+        );
     }
 
     #[test]
