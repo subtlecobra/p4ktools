@@ -233,8 +233,14 @@ pub fn no_model_reason(path: &str, notes: &[String], entry: Option<&Value>) -> S
 /// Item class names of an XML default loadout (`<Loadout><Items><Item portName= itemName=><Items>..`), nested items after their parent, in
 /// document order.  EMPIRICAL (cds_combat_superheavy_suit_default_01_01_01.xml): the attribute is `itemName`.
 pub fn loadout_item_names(data: &[u8]) -> Vec<String> {
+    loadout_items_by_port(data).into_iter().map(|(_, name)| name).collect()
+}
+
+/// The `(port, item class)` pairs of an XML default loadout, as `loadout_item_names` orders them.
+pub fn loadout_items_by_port(data: &[u8]) -> Vec<(String, String)> {
     let Ok(root) = p4k_formats::xmlq::parse_any(data) else { return vec![] };
-    p4k_formats::xmlq::iter(&root, "Item").into_iter().map(|e| p4k_formats::xmlq::attr(e, "itemName").to_string()).filter(|n| !n.is_empty()).collect()
+    let of = |e, name| p4k_formats::xmlq::attr(e, name).to_string();
+    p4k_formats::xmlq::iter(&root, "Item").into_iter().map(|e| (of(e, "portName"), of(e, "itemName"))).filter(|(_, name)| !name.is_empty()).collect()
 }
 
 /// Maximum number of default-loadout parts added to one item (a safety bound; the H4 has 2).

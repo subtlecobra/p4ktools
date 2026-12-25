@@ -23,6 +23,7 @@ use p4k::P4k;
 use serde_json::{json, Value};
 
 use crate::bed::round_n;
+use crate::gearmodel::loadout_items_by_port;
 use crate::itemmaterials::ItemMaterials;
 use crate::paints;
 use crate::weaponmodel::row_major;
@@ -348,6 +349,24 @@ impl<'a> Ships<'a> {
             entries = list(comp.get("loadout").and_then(|l| l.get("entries"))).to_vec(); // the last one wins
         }
         Some(entries)
+    }
+
+    /// The items a class's default loadout names in an XML file of its own that `wanted` picks, each on the node of its port; those
+    /// whose port has no node are left out.  Airlocks give their terminal and status screens so.
+    pub fn xml_loadout_items(&self, cls: &str, wanted: impl Fn(&str) -> bool) -> Vec<PlacedItem> {
+        let Some(path) = self.components(cls, "SEntityComponentDefaultLoadoutParams", 12).and_then(|c| c.iter().find_map(|c| c.get("loadout")?.get("loadoutPath")?.as_str().map(|p| p.replace('\\', "/")))) else {
+            return vec![];
+        };
+        let Some(bytes) = self.p4k.find_path(&path, ".xml").and_then(|e| self.p4k.read(e).ok()) else { return vec![] };
+        let Some(hull) = self.items.class_geometry(cls) else { return vec![] };
+        let (nodes, helpers) = (self.nodes_of(&hull), self.port_helpers(cls));
+        let mut out = vec![];
+        for (port, item) in loadout_items_by_port(&bytes).into_iter().filter(|(_, item)| wanted(item)) {
+            let Some(geo) = self.items.class_geometry(&item) else { continue };
+            let Some((helper, at)) = mount_of(&nodes, &helpers, &port.to_lowercase()) else { continue };
+            out.push(PlacedItem { geo, matrix: at.map(|v| round_n(v, 4)), cls: item, port, uid: out.len(), parent: None, helper: Some(helper) });
+        }
+        out
     }
 
     /// {item port name (lower case): (helper node name, 3x4 offset or None)} from the port definitions of an entity class

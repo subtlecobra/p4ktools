@@ -155,7 +155,7 @@ struct Screen {
 
 /// The screen an entity class shows, `None` without a canvas.  The view is `_default`, else the layer's default view, else its
 /// first one (a commodity kiosk names none: `Attract`, `Open`); a sign's own canvas comes before its view's.
-fn class_screen(d: &Dcb, class: &str, resolve: &dyn Fn(Option<&Value>) -> Option<usize>) -> Option<Screen> {
+fn class_screen(d: &Dcb, class: &str, placed: Option<usize>, resolve: &dyn Fn(Option<&Value>) -> Option<usize>) -> Option<Screen> {
     let rec = d.record(*d.find_records(&format!("EntityClassDefinition.{class}"), true).first()?).ok()?;
     let component = |name| d.record_components(&rec, &[name], 5).ok().and_then(|c| c.into_iter().next());
     let comp = component(COMPONENT_NAME)?;
@@ -168,7 +168,7 @@ fn class_screen(d: &Dcb, class: &str, resolve: &dyn Fn(Option<&Value>) -> Option
         .or_else(|| layer.get("defaultView").filter(|v| v.get("component").is_some()))
         .or_else(|| views.first())?;
     let sign = component(SIGNAGE_COMPONENT).and_then(|c| resolve(c.get("defaultCanvas")));
-    let canvas = sign.or_else(|| resolve(view.get("component")?.get("canvas")))?;
+    let canvas = placed.or(sign).or_else(|| resolve(view.get("component")?.get("canvas")))?;
     let states = component(STATE_COMPONENT).map(|m| States::of(&m)).unwrap_or_default();
     Some(Screen { canvas, style: resolve(comp.get("defaultStyle")), states })
 }
@@ -233,7 +233,7 @@ impl States {
 
 /// The canvas record an entity class shows by default, `None` when the class has no such canvas.
 pub fn class_canvas(d: &Dcb, class: &str) -> Option<usize> {
-    class_screen(d, class, &|v| ref_index(d, v)).map(|s| s.canvas)
+    class_screen(d, class, None, &|v| ref_index(d, v)).map(|s| s.canvas)
 }
 
 /// The GUID a reference value holds, `None` for a null one.
@@ -1131,21 +1131,25 @@ fn attract_of(d: &Dcb, canvas: &Value, resolve: &dyn Fn(Option<&Value>) -> Optio
 
 /// Parts a canvas key's class from the style the placed entity gives itself.
 const STYLE_MARK: char = '@';
+/// Parts the class from a canvas the placed entity gives its screen, before any style.
+const CANVAS_MARK: char = '+';
 
 /// The key of the screen of an entity of `class` with a style of its own (`style`, a record GUID), else the class.
-pub fn styled_key(class: String, style: Option<&str>) -> String {
-    match style {
-        Some(g) => format!("{class}{STYLE_MARK}{g}"),
-        None => class,
-    }
+pub fn screen_key(class: String, canvas: Option<&str>, style: Option<&str>) -> String {
+    let marked = |key: String, mark: char, own: Option<&str>| match own {
+        Some(g) => format!("{key}{mark}{g}"),
+        None => key,
+    };
+    marked(marked(class, CANVAS_MARK, canvas), STYLE_MARK, style)
 }
 
 /// The default picture of the class's canvas as JSON (see the module doc), `None` when the class has no canvas.
 pub fn canvas_json(d: &Dcb, key: &str, loc: TextOf) -> Option<Json> {
     let (class, own) = key.split_once(STYLE_MARK).map_or((key, None), |(c, g)| (c, Some(g)));
+    let (class, placed) = class.split_once(CANVAS_MARK).map_or((class, None), |(c, g)| (c, Some(g)));
     let guids = guid_index(d);
     let resolve = |v: Option<&Value>| v.and_then(ref_guid).and_then(|g| guids.get(g).copied());
-    let screen = class_screen(d, class, &resolve)?;
+    let screen = class_screen(d, class, placed.and_then(|g| guids.get(g).copied()), &resolve)?;
     let mut rec_index = screen.canvas;
     let style = own.and_then(|g| guids.get(g).copied()).or(screen.style);
     let (mut canvas, mut ids) = read_canvas(d, rec_index)?;
@@ -1282,9 +1286,10 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_screen_of_an_entity_with_a_style_of_its_own_has_a_key_of_its_own() {
-        assert_eq!(styled_key("Kiosk".into(), Some("a-b")), "Kiosk@a-b");
-        assert_eq!(styled_key("Kiosk".into(), None), "Kiosk");
+    fn a_screen_of_an_entity_with_a_canvas_or_style_of_its_own_has_a_key_of_its_own() {
+        assert_eq!(screen_key("Kiosk".into(), None, Some("a-b")), "Kiosk@a-b");
+        assert_eq!(screen_key("Kiosk".into(), Some("c-d"), Some("a-b")), "Kiosk+c-d@a-b");
+        assert_eq!(screen_key("Kiosk".into(), None, None), "Kiosk");
     }
 
     #[test]

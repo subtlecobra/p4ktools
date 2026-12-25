@@ -657,15 +657,31 @@ pub struct Entity {
     pub palettes: Vec<String>,
     /// the GUID of the screen style the placed entity gives itself in place of its class's (the brand of a shop's kiosk)
     pub ui_style: Option<String>,
+    /// the GUID of the canvas the placed entity shows on its screen in place of its class's
+    pub ui_canvas: Option<String>,
 }
 
 /// The component of the entity data that says how the entity's screen looks, and its field with the style record's GUID.
 const UI_COMPONENT: &str = "EntityComponentUIBuildingBlocks";
 const UI_STYLE_ATTR: &str = "defaultStyle";
 
+const UI_CANVAS_ATTR: &str = "canvas";
+
+/// Whether an attribute holds the GUID of a record, not the null one.
+fn is_record(g: &&str) -> bool {
+    g.chars().any(|c| c != '0' && c != '-')
+}
+
 /// The screen style an entity element sets for itself (CONFIRMED on the shop containers of a station: the brand style of the shop).
 fn entity_ui_style(root: &Element) -> Option<String> {
-    iter_all(root).into_iter().filter(|e| e.tag == UI_COMPONENT).find_map(|e| e.get(UI_STYLE_ATTR)).filter(|g| g.chars().any(|c| c != '0' && c != '-')).map(str::to_owned)
+    iter_all(root).into_iter().filter(|e| e.tag == UI_COMPONENT).find_map(|e| e.get(UI_STYLE_ATTR)).filter(is_record).map(str::to_owned)
+}
+
+/// The canvas an entity element gives a view of its screen (CONFIRMED on placed fluff screens and consoles).  INFERRED: the
+/// first view that names one is the one shown.
+fn entity_ui_canvas(root: &Element) -> Option<String> {
+    let components = iter_all(root).into_iter().filter(|e| e.tag == UI_COMPONENT);
+    components.flat_map(iter_all).find_map(|e| e.get(UI_CANVAS_ATTR).filter(is_record)).map(str::to_owned)
 }
 
 fn entity_from_root(root: &Element, fallback_name: &str) -> Entity {
@@ -706,6 +722,7 @@ fn entity_from_root(root: &Element, fallback_name: &str) -> Entity {
         transit: crate::transit::manager_info(root).or_else(|| crate::transit::destination_info(root)),
         audio: entity_audio(root),
         ui_style: entity_ui_style(root),
+        ui_canvas: entity_ui_canvas(root),
         ..Default::default()
     }
 }
@@ -1242,6 +1259,15 @@ mod tests {
         assert_eq!(v["fog"], json!([0.5, 1.5, 0.25]));
         let flat = br#"<Entity EntityClass="WaterVolume"><EntityComponentWaterVolume><areaVertices><Vertex pos="0,0,0"/></areaVertices></EntityComponentWaterVolume></Entity>"#;
         assert!(volume_info(&plainxml::parse(flat).unwrap()).is_none());
+    }
+
+    #[test]
+    fn a_placed_entity_gives_its_screen_a_canvas_and_a_style_of_its_own() {
+        let ui = |style: &str, canvas: &str| format!(r#"<Entity EntityClass="Console"><EntityComponentUIBuildingBlocks defaultStyle="{style}"><view><component canvas="00000000-0000-0000-0000-000000000000"/></view><view><component canvas="{canvas}"/></view></EntityComponentUIBuildingBlocks></Entity>"#);
+        let own = plainxml::parse(ui("ab-1", "cd-2").as_bytes()).unwrap();
+        assert_eq!((entity_ui_style(&own).as_deref(), entity_ui_canvas(&own).as_deref()), (Some("ab-1"), Some("cd-2")));
+        let none = plainxml::parse(ui("00000000-0000-0000-0000-000000000000", "00000000-0000-0000-0000-000000000000").as_bytes()).unwrap();
+        assert_eq!((entity_ui_style(&none), entity_ui_canvas(&none)), (None, None));
     }
 
     /// A synthetic chunk 0x10 with one decal node: the sortPriority (u32 at +0x84) and the depth byte (+0x83) are read next to the pose and the material.

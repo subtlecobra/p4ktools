@@ -515,7 +515,9 @@ pub fn collect_instances_cat(
             (Some(att), Some(g)) => Some(Ride { uid: (scope, g.to_lowercase()), parent: (scope, att.parent.clone()), helper: att.target.clone() }),
             _ => None,
         };
-        let canvas = cat.zip(cls).and_then(|(c, cl)| c.canvas_class(cl)).map(|key| crate::bbcanvas::styled_key(key, en.ui_style.as_deref()));
+        // a placed entity can give the screen a canvas its class does not have
+        let own = en.ui_canvas.as_deref();
+        let canvas = cat.zip(cls).and_then(|(c, cl)| c.canvas_class(cl).or_else(|| own.map(|_| cl.to_string()))).map(|key| crate::bbcanvas::screen_key(key, own, en.ui_style.as_deref()));
         out.push(Instance { geometry: gname, matrix: m, mtl: en.mtl.clone(), pal: en.pal.clone(), ride, tag, canvas });
         if let (Some(c), Some(it)) = (cls, items.and_then(|i| i.item_records())) {
             place_loadout(p4k, it, cat, c, &m, out, stats);
@@ -523,13 +525,19 @@ pub fn collect_instances_cat(
     }
 }
 
+/// The kind of interaction (`interact::Desc`) of a door.
+const DOOR_KIND: &str = "door";
+
 /// The default-loadout items of an entity class, drawn where the game hangs them: the console of a hospital bed, the stools of a bar
 /// table, the extinguisher of a cabinet.  The items are not entities of the container (the game spawns them when the entity streams
 /// in), so they are placed on the helper nodes of the entity's model, in the entity's frame.  Items whose port has no node are left out.
 fn place_loadout(p4k: &P4k, it: &crate::itemmaterials::ItemMaterials, cat: Option<&Catalog>, cls: &str, m: &[f64; 12], out: &mut Vec<Instance>, stats: &mut Stats) {
     if !stats.loadouts.contains_key(cls) {
         let mut unplaced = 0;
-        let items = Ships::new(it, p4k).loadout_items(cls, &mut unplaced, None, None);
+        let ships = Ships::new(it, p4k);
+        let mut items = ships.loadout_items(cls, &mut unplaced, None, None);
+        // a loadout named in a file of its own gives only its screens: its doors move, which is not followed here
+        items.extend(ships.xml_loadout_items(cls, |item| cat.is_some_and(|c| c.canvas_class(item).is_some() && c.describe(item).is_none_or(|d| d.kind != DOOR_KIND))));
         stats.loadouts.insert(cls.to_string(), Arc::new(items));
     }
     let items = stats.loadouts[cls].clone();
