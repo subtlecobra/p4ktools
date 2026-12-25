@@ -252,6 +252,7 @@ mod tests {
             glow_amount: None,
             diffuse_tex: None,
             default_palette: String::new(),
+            lone: false,
         };
         assert_eq!(sm.texture(OCEAN_NORMAL_SLOT), Some("a/b_ddn.tif"));
         let w = ocean_waves(&sm, Some("x.dds".into()));
@@ -287,6 +288,7 @@ mod tests {
             glow_amount: None,
             diffuse_tex: None,
             default_palette: String::new(),
+            lone: false,
         };
         assert_eq!(sm.texture(OCEAN_FOAM_SLOT), Some("a/foam.tif"));
         let f = ocean_foam(&sm, Some("x.dds".into()));
@@ -321,6 +323,7 @@ mod tests {
             glow_amount: None,
             diffuse_tex: None,
             default_palette: String::new(),
+            lone: false,
         };
         let ice = ocean_ice(&sm, Some("c.dds".into()), None);
         assert_eq!(ice["tiling"], 6.0);

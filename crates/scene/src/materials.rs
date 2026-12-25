@@ -199,7 +199,9 @@ pub const ALWAYS_BLENDED: [&str; 2] = ["GlassPBR", "VFX_Transparent"];
 ///   "add"     holograms, UI meshes and light beams: no normal / specular slots, a Glow value, Opacity 0.3 .. 1, gradient / noise
 ///             textures in TexSlot1: drawn additively, self-lit, no depth write, in the translucent pass.
 ///   "illum"   Cloth / Vegetation: TexSlot1 'diff', TexSlot2 'ddna' (the Illum slots, EMPIRICAL on the files): drawn with the Illum maps.
-pub const SHADER_FX: [(&str, &str); 10] = [
+///             Layer (one layer of the layered shaders put on a mesh by itself, as on debris and cables) likewise, its specular map
+///             in slot 6 (EMPIRICAL on the files).
+pub const SHADER_FX: [(&str, &str); 11] = [
     ("Monitor", "screen"),
     ("UIMesh", "add"),
     ("Hologram", "add"),
@@ -210,7 +212,19 @@ pub const SHADER_FX: [(&str, &str); 10] = [
     ("Lightning", "add"),
     ("Cloth", "illum"),
     ("Vegetation", "illum"),
+    ("Layer", "illum"),
 ];
+/// Where the specular map is: in an Illum material, and in a Layer one.
+const SPEC_SLOT: &str = "TexSlot4";
+const LAYER_SPEC_SLOT: &str = "TexSlot6";
+
+fn spec_slot(shader: &str) -> &'static str {
+    if shader == "Layer" {
+        LAYER_SPEC_SLOT
+    } else {
+        SPEC_SLOT
+    }
+}
 
 /// Shader families the zone viewer's WebGPU renderer draws with a module of their own (`zonegpu_sh_*.js`, `ZG.family`): their materials carry
 /// the generic `fam` block (`MatRegistry::family`).  The list is the families the area census found without a program
@@ -1102,12 +1116,9 @@ impl<'a> MatRegistry<'a> {
         if mtl_path.is_empty() {
             return String::new();
         }
-        match self.load_mtl(mtl_path) {
-            Some(subs) if sub_idx >= 0 && (sub_idx as usize) < subs.len() => {
-                subs[sub_idx as usize].surface.clone()
-            }
-            _ => String::new(),
-        }
+        self.load_mtl(mtl_path)
+            .and_then(|subs| mtl::sub_material(&subs, sub_idx).map(|s| s.surface.clone()))
+            .unwrap_or_default()
     }
 
     /// False when the faces of this sub-material do not stop the player, by their surface type (formats/surfacetypes).
@@ -1149,9 +1160,9 @@ impl<'a> MatRegistry<'a> {
         }
         let mut gi = -1;
         if let Some(subs) = self.load_mtl(mtl_path) {
-            if sub_idx >= 0 && (sub_idx as usize) < subs.len() {
-                let mut mat = self.describe(&subs[sub_idx as usize]);
-                self.outdoors(&subs[sub_idx as usize], &mut mat);
+            if let Some(sub) = mtl::sub_material(&subs, sub_idx) {
+                let mut mat = self.describe(sub);
+                self.outdoors(sub, &mut mat);
                 self.materials.push(mat);
                 gi = self.materials.len() as i64 - 1;
             }
@@ -1763,7 +1774,7 @@ impl<'a> MatRegistry<'a> {
             return None;
         }
         let mut out = Map::new();
-        let (n, sp) = (s.texture("TexSlot2"), s.texture("TexSlot4"));
+        let (n, sp) = (s.texture("TexSlot2"), s.texture(spec_slot(&s.shader)));
         if let Some(n) = n.filter(|n| is_ddna(n)) {
             let v = self.texture(n, "ng"); // normal + gloss in one image
             out.insert("norm".into(), json!(v));
@@ -2913,6 +2924,14 @@ mod tests {
     }
 
     #[test]
+    fn a_layer_material_keeps_its_specular_map_in_slot_6() {
+        assert_eq!(
+            (spec_slot("Layer"), spec_slot("Illum"), shader_fx("Layer")),
+            ("TexSlot6", "TexSlot4", Some("illum"))
+        );
+    }
+
+    #[test]
     fn family_shaders_are_not_the_programs() {
         for sh in FAMILY_SHADERS {
             assert!(
@@ -3075,6 +3094,7 @@ mod tests {
             glow_amount: None,
             diffuse_tex: None,
             default_palette: String::new(),
+            lone: false,
         }
     }
 }

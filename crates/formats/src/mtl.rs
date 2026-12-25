@@ -158,6 +158,8 @@ pub struct SubMaterial {
     pub diffuse_tex: Option<String>,
     /// The root material's `DefaultPalette`: the tint palette the engine applies to an object that names none (empty when absent)
     pub default_palette: String,
+    /// The file is this one material, with no `<SubMaterials>`.
+    pub lone: bool,
 }
 
 impl SubMaterial {
@@ -166,6 +168,15 @@ impl SubMaterial {
             .iter()
             .find(|(k, _)| k == slot)
             .map(|(_, v)| v.as_str())
+    }
+}
+
+/// The material a mesh's sub-material index `idx` takes from a file's materials. A lone material covers every index, as in the engine
+/// (INFERRED from CryEngine's `GetSafeSubMtl`; debris and cables wear one layer material over meshes with many sub-materials).
+pub fn sub_material(subs: &[SubMaterial], idx: i64) -> Option<&SubMaterial> {
+    match subs {
+        [one] if one.lone => Some(one),
+        _ => usize::try_from(idx).ok().and_then(|i| subs.get(i)),
     }
 }
 
@@ -187,7 +198,9 @@ fn strict_float(m: &Element, key: &str, default: f64) -> Result<f64> {
 /// TileV)} from the slots' TexMod, layers from `<MatLayers>` and params (PublicParams attributes, strings), glow and glow_amount.
 pub fn parse_mtl(data: &[u8]) -> Result<Vec<SubMaterial>> {
     let root = cryxml::parse(data)?;
-    let mats: Vec<&Element> = match root.find("SubMaterials") {
+    let multi = root.find("SubMaterials");
+    let lone = multi.is_none();
+    let mats: Vec<&Element> = match multi {
         Some(s) => s.children.iter().collect(),
         None => vec![&root],
     };
@@ -266,7 +279,31 @@ pub fn parse_mtl(data: &[u8]) -> Result<Vec<SubMaterial>> {
             glow_amount: m.get("GlowAmount").and_then(float_text),
             diffuse_tex,
             default_palette: root.get("DefaultPalette").unwrap_or("").to_string(),
+            lone,
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lone_material_covers_every_sub_material_index() {
+        let named = |name: &str, lone| SubMaterial {
+            name: name.into(),
+            lone,
+            ..SubMaterial::default()
+        };
+        let get = |subs: &[SubMaterial], idx| sub_material(subs, idx).map(|s| s.name.clone());
+        assert_eq!(get(&[named("a", true)], 7).as_deref(), Some("a"));
+        // a file with `<SubMaterials>` holding one material is no lone one
+        assert_eq!(get(&[named("a", false)], 1), None);
+        assert_eq!(
+            get(&[named("a", false), named("b", false)], 1).as_deref(),
+            Some("b")
+        );
+        assert_eq!(get(&[named("a", false)], -1), None);
+    }
 }
