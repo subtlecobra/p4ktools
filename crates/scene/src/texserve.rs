@@ -6,9 +6,8 @@
 //! * raw BC1/2/3 (s3tc) and BC7 (bptc) mips, when the browser takes them undecoded: `u32 LE header length`, the header JSON
 //!   `{"fmt","w","h","mips":[[w,h,size],...]}` padded with spaces to a multiple of 4, then the mips largest first down to the last one
 //!   whose sides are multiples of 4 (`image/octet-stream`);
-//! * otherwise a PNG of the largest available mip whose sides are <= min(size, 512) (the cap was a decoding-speed limit, kept for
-//!   compatibility with the cache keys; decoding is fast here, but the viewer's own quality slider and the PNG fallback cap of 512 are
-//!   part of the contract);
+//! * otherwise a PNG of the largest available mip whose sides are <= min(size, `TEX_PNG_MAX`): normal / gloss maps and the pictures
+//!   of cut-outs go this way, so the asked size is what bounds their memory;
 //! * `chan` "plant:season:health" (a plant's index map coloured by its table, `wear`), "ng" (ddna normal + gloss packed), "hw" (hue/AO/luminance + wear map in the alpha), "ao" (macro AO map as hue/AO/luminance),
 //!   "or" (HairPBR opacity as alpha), "a" (the alpha / gloss companion file `.dds.a`), "lut:<row>" (a `%LUT_TINTING` diffuse map
 //!   coloured by that row of the tint table).
@@ -35,10 +34,10 @@ type ServedKey = (TexRef, Vec<String>, usize);
 /// largest mip (px) sent when the viewer does not ask for a size
 pub const TEX_DEFAULT: usize = 1024;
 /// decoded PNGs never go above this, whatever size is asked
-pub const TEX_PNG_MAX: usize = 512;
+pub const TEX_PNG_MAX: usize = 1024;
 pub const TEX_SIZES: [usize; 7] = [64, 128, 256, 512, 1024, 2048, 4096];
 /// normal / gloss maps are decoded too (BC5S ...) and use the same cap
-pub const TEX_DATA_PNG_MAX: usize = 512;
+pub const TEX_DATA_PNG_MAX: usize = TEX_PNG_MAX;
 /// hair opacity maps: their strands are a texel or so wide, and a smaller mip averages them away under the alpha test
 pub const TEX_HAIR_PNG_MAX: usize = 2048;
 pub const HUE_LUT: &str = "Engine/EngineAssets/Textures/layerblendHueLUT.dds";
@@ -108,7 +107,7 @@ pub fn build_ao(p4k: &P4k, path: &str, size: usize) -> Option<Served> {
         return None;
     }
     let t = open(p4k, &texture_base(path))?;
-    let (_, w, h, rgba) = level_rgba(&t, size.min(512))?;
+    let (_, w, h, rgba) = level_rgba(&t, size.min(TEX_PNG_MAX))?;
     let mut out = [128u8, 0, 128, 255].repeat(w * h);
     for i in 0..w * h {
         out[i * 4 + 1] = rgba[i * 4];
@@ -127,7 +126,7 @@ pub fn build_hw(p4k: &P4k, hal: &str, wear: &str, size: usize) -> Option<Served>
         let (_, w, h, px) = level_rgba(&t, cap)?;
         Some((w, h, px))
     };
-    let cap = size.min(512);
+    let cap = size.min(TEX_PNG_MAX);
     let (a, b) = (level(hal, cap), level(wear, cap));
     if a.is_none() && b.is_none() {
         return None;
