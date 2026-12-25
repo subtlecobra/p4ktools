@@ -5,6 +5,7 @@
 //!   body record lists its zones at layer 0, clothes and armour at layer 1 and up, so a zone an item lists above another's layer is not
 //!   drawn on that other.  On the body it is drawn all the same when the chunk's `VisibleLayers` keeps the body's layer (short
 //!   sleeves).  A chunk with a condition covers nothing.
+//! * `HiddenParts` of the same component lists ports whose item is not drawn while this one is worn (INFERRED).
 //! * The meshes: the body and many garments are split into one subset per zone and material, each zone keyed by a hash of its name
 //!   (`ivo::Mesh::zone_ids`).  EMPIRICAL: the hash is the 32-bit FNV-1a of the name in capitals with a closing zero byte (every
 //!   zone name of the records matches a hash of the meshes; a few hashes of the meshes have no name in any record).
@@ -21,6 +22,8 @@ use crate::weaponmodel::material_groups;
 const BODY_LAYER: i64 = 0;
 /// The component of a record that lists its chunks.
 const CLOTHING: &str = "SCItemClothingParams";
+/// The component of a record that says what kind of item it is.
+const ATTACHABLE: &str = "SAttachableComponentParams";
 /// Deep enough to decode a chunk's lists.
 const CHUNK_DEPTH: usize = 4;
 const FNV_OFFSET: u32 = 0x811C_9DC5;
@@ -37,19 +40,22 @@ pub fn zone_id(name: &str) -> String {
         .to_string()
 }
 
-/// What a worn item covers, by zone id.
+/// What a worn item covers, by zone id, and what it takes the place of.
 #[derive(Default, Debug, PartialEq)]
 pub struct Covered {
     /// The zones it hides on the bare body.
     pub body: BTreeSet<String>,
     /// The zones it occupies with the layer it does so at: it hides them on what is worn at a lower layer.
     pub layers: BTreeMap<String, i64>,
+    /// The ports it hides the items of, by name in lower case.
+    pub ports: BTreeSet<String>,
 }
 
 impl Covered {
     /// Adds what another part of the same worn piece covers.
     pub fn add(&mut self, other: Covered) {
         self.body.extend(other.body);
+        self.ports.extend(other.ports);
         for (zone, layer) in other.layers {
             self.occupy(zone, layer);
         }
@@ -65,8 +71,31 @@ impl Covered {
 pub fn covered_by(stats: &ItemStats, cls: &str) -> Covered {
     stats
         .record_of(cls, &[CLOTHING], CHUNK_DEPTH)
-        .map(|record| covered(comp(&record, CLOTHING)["Chunks"].as_array()))
+        .map(|record| {
+            let clothing = comp(&record, CLOTHING);
+            let mut out = covered(clothing["Chunks"].as_array());
+            out.ports = hidden_ports(clothing["HiddenParts"].as_array());
+            out
+        })
         .unwrap_or_default()
+}
+
+/// The item type (`AttachDef.Type`) of `cls`: what port it goes into.
+pub fn attach_type(stats: &ItemStats, cls: &str) -> Option<String> {
+    let record = stats.record_of(cls, &[ATTACHABLE], CHUNK_DEPTH)?;
+    comp(&record, ATTACHABLE)["AttachDef"]["Type"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+fn hidden_ports(parts: Option<&Vec<Value>>) -> BTreeSet<String> {
+    parts
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p["PortName"].as_str())
+        .filter(|name| !name.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect()
 }
 
 fn covered(chunks: Option<&Vec<Value>>) -> Covered {
@@ -143,6 +172,20 @@ mod tests {
         assert_eq!(zone_id("a"), of_a.to_string());
         assert_eq!(zone_id("Chest"), zone_id("CHEST"));
         assert_ne!(zone_id("chest"), zone_id("waist"));
+    }
+
+    #[test]
+    fn hidden_ports_are_read_once_each_in_lower_case() {
+        let parts = vec![
+            json!({"PortName": "Left"}),
+            json!({"PortName": "left"}),
+            json!({"PortName": ""}),
+        ];
+        assert_eq!(
+            hidden_ports(Some(&parts)),
+            BTreeSet::from(["left".to_owned()])
+        );
+        assert!(hidden_ports(None).is_empty());
     }
 
     #[test]
