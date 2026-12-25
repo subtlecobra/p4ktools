@@ -675,6 +675,16 @@ struct VolOut {
     dboxes: usize,
     splines: usize,
     markers: Counts,
+    /// The surfaces of the water volumes, in the zone's frame (see `water_surface`).
+    water: Vec<Value>,
+}
+
+/// A water volume placed in the zone: its surface outline in the zone's frame, how far the water reaches below it (metres) and what
+/// the game says of its colour (`socpak::volume_info`, `"water"`).
+fn water_surface(vol: &Value, m: &Mat) -> Value {
+    let pts: Vec<[f64; 3]> = vol["pts"].as_array().map(|a| a.iter().map(|p| ivo::xform(m, v3(p))).collect()).unwrap_or_default();
+    let pts: Vec<Value> = pts.iter().map(|p| json!([r4(p[0]), r4(p[1]), r4(p[2])])).collect();
+    json!({"pts": pts, "depth": vol["depth"], "fog": vol["fog"], "density": vol["density"], "material": vol["material"]})
 }
 
 /// AreaBox boxes (12 floats each: the matrix taking the unit cube [-1, 1]^3 to the world box), Room spheres (the matrix taking the
@@ -701,6 +711,7 @@ fn compile_volumes(stats: &Stats) -> VolOut {
         [(s[0] / 2.0).max(floor), (s[1] / 2.0).max(floor), (s[2] / 2.0).max(floor)]
     };
     let radius_row = |r: f64, m: &Mat| json!([r, 0, 0, rnd(m[3], 5), 0, r, 0, rnd(m[7], 5), 0, 0, r, rnd(m[11], 5)]);
+    let mut water = vec![];
     for (vol, m) in &stats.volumes {
         match vol["kind"].as_str().unwrap_or("") {
             "areabox" => {
@@ -736,6 +747,7 @@ fn compile_volumes(stats: &Stats) -> VolOut {
                     actions.push(radius_row(r, m));
                 }
             }
+            "water" => water.push(water_surface(vol, m)),
             "fog" => {
                 let h = half(&vol["size"], 1e-3);
                 fogs.push(rm5(&compose(m, &[h[0], 0.0, 0.0, 0.0, 0.0, h[1], 0.0, 0.0, 0.0, 0.0, h[2], 0.0])));
@@ -814,6 +826,7 @@ fn compile_volumes(stats: &Stats) -> VolOut {
         "fogs": fogs.len(), "actions": actions.len(), "navs": nnavs, "markers": mk.to_json(), "rconns": rconns.len(),
         "ledges": nledges, "covers": ncovers, "dboxes": dboxes.len(), "splines": nsplines});
     VolOut {
+        water,
         json,
         counts,
         boxes: boxes.len(),
@@ -1741,7 +1754,7 @@ impl<'a> Zone<'a> {
             "geoms": geoms.iter().map(Geom::to_json).collect::<Vec<_>>(),
             "bbox": [mn, mx],
             "frames": ZONE_FRAMES, // geo blobs carry the file's own tangent frame after the indices when their header has "tn"
-            "decals": decal_table, "volumes": vol.counts, "lights": light_counts.to_json(),
+            "decals": decal_table, "volumes": vol.counts, "water": vol.water, "lights": light_counts.to_json(),
             "palettes": palettes.iter().map(|(p, n)| json!({"path": p, "n": n})).collect::<Vec<_>>(),
             "palslots": pal_slots,
             "livgids": livery_gids, "livshared": hull_shared,

@@ -531,6 +531,19 @@ pub fn volume_info(root: &Element) -> Option<Value> {
                 None
             }
         }
+        "WaterVolume" => {
+            // EMPIRICAL (110 containers of the live archive: pools, flooded rooms, cave ponds): the component's areaVertices are the
+            // outline of the surface in entity space, at z = 0; the volume reaches waterVolumeDepth below it (INFERRED: the direction).
+            // waterFogColor may exceed 1 (linear, unscaled); the unit of waterFogDensity is not known.
+            let c = find_desc(root, "EntityComponentWaterVolume")?;
+            let pts = points(c.find("areaVertices"), "pos", Some("Vertex"));
+            if pts.len() < 3 {
+                return None;
+            }
+            let material = get_t(c, "waterMaterialName").or_else(|| get_t(root, "Material")).unwrap_or("");
+            Some(json!({"kind": "water", "pts": pts, "depth": fl_or(c, "waterVolumeDepth", 0.0), "fog": floats_or(c.get("waterFogColor"), [0.0; 3]),
+                "density": fl_or(c, "waterFogDensity", 0.0), "material": material.replace('\\', "/")}))
+        }
         "ParticleEffect" | "HarvestableTagPoint" | "AudioTriggerSpot" | "TagPoint" => Some(json!({"kind": "marker", "cls": cls, "members": []})),
         "ColorGradient" | "SitOnFLoor" | "LightGroup" => {
             let members: Vec<&str> = iter_all(root)
@@ -1217,6 +1230,19 @@ pub fn merge_declared_children(ents: &mut Vec<Entity>, kids: Vec<Entity>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_water_volume_gives_its_surface_outline_and_depth() {
+        let xml = br#"<Entity EntityClass="WaterVolume" Material="m/w"><EntityComponentWaterVolume waterVolumeDepth="1.5" waterFogDensity="15" waterFogColor="0.5,1.5,0.25"><areaVertices><Vertex pos="0,0,0"/><Vertex pos="-2,0,0"/><Vertex pos="-2,-3,0"/></areaVertices></EntityComponentWaterVolume></Entity>"#;
+        let v = volume_info(&plainxml::parse(xml).unwrap()).unwrap();
+        assert_eq!(v["kind"], "water");
+        assert_eq!(v["pts"].as_array().unwrap().len(), 3);
+        assert_eq!(v["pts"][2], json!([-2.0, -3.0, 0.0]));
+        assert_eq!((v["depth"].as_f64(), v["density"].as_f64(), v["material"].as_str()), (Some(1.5), Some(15.0), Some("m/w")));
+        assert_eq!(v["fog"], json!([0.5, 1.5, 0.25]));
+        let flat = br#"<Entity EntityClass="WaterVolume"><EntityComponentWaterVolume><areaVertices><Vertex pos="0,0,0"/></areaVertices></EntityComponentWaterVolume></Entity>"#;
+        assert!(volume_info(&plainxml::parse(flat).unwrap()).is_none());
+    }
 
     /// A synthetic chunk 0x10 with one decal node: the sortPriority (u32 at +0x84) and the depth byte (+0x83) are read next to the pose and the material.
     #[test]
