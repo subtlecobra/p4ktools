@@ -18,17 +18,13 @@ use std::collections::HashSet;
 
 use serde_json::{json, Map, Value};
 
+use crate::cdf::floats;
 use crate::cryxml::Element;
 use crate::mtl::float_text;
 use crate::xmlq::{find, findall, iter};
 
 pub const DEFAULT_ACCEL: f64 = 10.0;
 pub const NO_SPLINE: &str = "FFFFFFFFFFFFFFFF";
-
-fn floats(s: Option<&str>, n: usize) -> Option<Vec<f64>> {
-    let v: Option<Vec<f64>> = s?.split(',').map(float_text).collect();
-    v.filter(|v| v.len() == n)
-}
 
 fn tags(parent: Option<&Element>) -> Vec<String> {
     match parent {
