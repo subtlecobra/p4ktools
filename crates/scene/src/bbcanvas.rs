@@ -24,7 +24,8 @@
 //! time (the location) stays empty, but the widget says under which key (`bind`, the name of the binding), so that a viewer can give it.
 //!
 //! A digital sign shows the canvas its component names (`DigitalSignageComponentParams.defaultCanvas`), since the canvas of its view
-//! is an empty frame.  Not drawn: the templates a list makes its rows from (their parent is no widget of the scene), a designer's
+//! is an empty frame.  A list whose data the canvas holds itself (static
+//! variables) is given its rows; one the game fills stays empty.  Not drawn: the templates a list makes its rows from (their parent is no widget of the scene), a designer's
 //! helpers (see `is_helper`), the choices of one place only the running game picks between (see `alternatives`), and a screen where nothing is left to draw, which the class then does not have.
 
 use p4k_formats::dcb::{guid_str, Dcb, Obj, Value};
@@ -120,6 +121,17 @@ const WIDGET_SHAPE: &str = "WidgetCustomShape";
 const WIDGET_CIRCLE: &str = "WidgetCircle";
 const LABEL_PAIR: &str = "ComponentLabelCaptionPair";
 const BUTTON_PREFIX: &str = "ComponentGeneralButton";
+const LIST_ITEM: &str = "ComponentGeneralListItem";
+const WIDGET_SEPARATOR: &str = "WidgetSeparator";
+/// The tags a component has by its kind, which style conditions ask for (`general-button-primary`, `general-button-secondary`;
+/// INFERRED from the names of the tags).
+const KIND_TAGS: [(&str, &str); 2] = [
+    (BUTTON_PREFIX, "1d21c62c-0169-47eb-b715-2e6a64ce2ed3"),
+    (
+        "ComponentGeneralButtonSecondary",
+        "cf236683-1f17-41ee-a0d2-0e23c5f1c552",
+    ),
+];
 const MODIFIER_PREFIX: &str = "BuildingBlocks_FieldModifier";
 const CONDITION_PREFIX: &str = "BuildingBlocks_StyleSelectorCondition";
 /// The direction of an animation that runs there and back.
@@ -1120,12 +1132,14 @@ impl Reader<'_> {
             .iter()
             .map(|w| {
                 let st = w.as_obj().map_or("", |o| o.struct_name.as_str());
+                let kind = st.strip_prefix(CANVAS_STRUCT_PREFIX).unwrap_or(st);
                 let tags = w
                     .get("styleTags")
                     .and_then(Value::as_list)
                     .unwrap_or(&[])
                     .iter()
                     .filter_map(ref_guid)
+                    .chain(KIND_TAGS.iter().filter(|k| k.0 == kind).map(|k| k.1))
                     .collect();
                 let parent = w.get("parent").and_then(|p| match p {
                     Value::Weak(s, i) | Value::Strong(s, i) if *s != NULL_INDEX => {
@@ -1133,11 +1147,7 @@ impl Reader<'_> {
                     }
                     _ => None,
                 });
-                Face {
-                    kind: st.strip_prefix(CANVAS_STRUCT_PREFIX).unwrap_or(st),
-                    tags,
-                    parent,
-                }
+                Face { kind, tags, parent }
             })
             .collect();
         let debugging = debug_holders(items, &faces);
@@ -1404,7 +1414,7 @@ impl Reader<'_> {
                         num(inner.get("FontSize"), 0.0) * scale,
                     );
                 }
-                LABEL_PAIR => {
+                LABEL_PAIR | LIST_ITEM => {
                     let label = picked(
                         label_of(w.get("labelProperties"), "label", loc),
                         ids.get(n).and_then(key_of),
@@ -1440,7 +1450,10 @@ impl Reader<'_> {
                         o.insert("bind".into(), Json::Object(binds));
                     }
                     o.insert("label".into(), label);
-                    o.insert("caption".into(), caption);
+                    // a list item's caption is the component's stock text, which the game replaces (INFERRED): not written
+                    if kind == LABEL_PAIR {
+                        o.insert("caption".into(), caption);
+                    }
                 }
                 k if k.starts_with(BUTTON_PREFIX) => {
                     let label = label_of(w.get("labelProperties"), "label", loc);
@@ -1467,6 +1480,10 @@ impl Reader<'_> {
                             });
                         nested.push((base + n, sub, slot.unwrap_or(0.0), scale));
                     }
+                }
+                // drawn by a style kit the canvas does not hold; the viewer draws it as a line
+                WIDGET_SEPARATOR => {
+                    o.insert("rule".into(), json!(true));
                 }
                 _ => {}
             }
@@ -1597,9 +1614,8 @@ fn draws_something(widgets: &[Json]) -> bool {
     })
 }
 
-/// A widget that draws a copy of another one.  Copied here: targets kept in the canvas's library (templates such as a screen's
-/// background), which are drawn nowhere else.  A clone of a widget of the scene is left out as before: the freight elevator
-/// kiosk's extra crates are such clones, and drawn in this order they would cover its button (what the game puts on top is not known).
+/// A widget that draws a copy of another one: of a target kept in the canvas's library (templates such as a screen's background)
+/// or of a widget of the scene (the freight elevator kiosk's further crates).
 const WIDGET_CLONE: &str = "BuildingBlocks_WidgetClone";
 /// The struct index of the pointers made up for the copied children of a clone; no record holds it.
 const COPIED: u32 = u32::MAX - 1;
@@ -1677,67 +1693,219 @@ fn as_clone(target: &Value, clone: &Value) -> Value {
     Value::Obj(out)
 }
 
-/// The widgets of a scene with every clone of a library widget made into a copy of it, and that widget's children copied under it
-/// (after the scene's own widgets), with their pointers.  Any other clone stays as it is.
-fn with_clones(
-    scene: &[Value],
-    ids: &[Value],
-    library: &[Value],
-    library_ids: &[Value],
-) -> (Vec<Value>, Vec<Value>) {
-    let all: Vec<(&Value, Option<(u32, u32)>)> = scene
-        .iter()
-        .zip(ids)
-        .chain(library.iter().zip(library_ids))
-        .map(|(w, id)| (w, pointer_of(Some(id))))
-        .collect();
-    let mut kids: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
-    for (n, (w, _)) in all.iter().enumerate() {
-        if let Some(parent) = pointer_of(w.get("parent")) {
-            kids.entry(parent).or_default().push(n);
+/// The widgets of a canvas, scene and library, to copy from: each with its pointer, and the widgets directly under each pointer.
+struct Sources<'a> {
+    all: Vec<(&'a Value, Option<(u32, u32)>)>,
+    kids: HashMap<(u32, u32), Vec<usize>>,
+}
+
+impl<'a> Sources<'a> {
+    fn new(scene: &'a [Value], ids: &[Value], library: &'a [Value], library_ids: &[Value]) -> Self {
+        let all: Vec<_> = scene
+            .iter()
+            .zip(ids)
+            .chain(library.iter().zip(library_ids))
+            .map(|(w, id)| (w, pointer_of(Some(id))))
+            .collect();
+        let mut kids: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+        for (n, (w, _)) in all.iter().enumerate() {
+            if let Some(parent) = pointer_of(w.get("parent")) {
+                kids.entry(parent).or_default().push(n);
+            }
+        }
+        Sources { all, kids }
+    }
+
+    fn find(&self, pointer: (u32, u32)) -> Option<&'a Value> {
+        self.all
+            .iter()
+            .find(|(_, id)| *id == Some(pointer))
+            .map(|(w, _)| *w)
+    }
+}
+
+/// The widgets being written out: the scene and the copies added to it, with their pointers.
+struct Copies {
+    out: Vec<Value>,
+    ids: Vec<Value>,
+    made: u32,
+}
+
+impl Copies {
+    /// A pointer no record holds, for one more copy.
+    fn pointer(&mut self) -> (u32, u32) {
+        self.made += 1;
+        (COPIED, self.made)
+    }
+
+    /// Appends a copy of `widget` under `parent` and returns the copy's pointer.
+    fn add(&mut self, mut widget: Obj, parent: (u32, u32), edit: &dyn Fn(&mut Obj)) -> (u32, u32) {
+        let id = self.pointer();
+        set_field(&mut widget, "parent", Value::Weak(parent.0, parent.1));
+        edit(&mut widget);
+        self.out.push(Value::Obj(widget));
+        self.ids.push(Value::Strong(id.0, id.1));
+        id
+    }
+
+    /// Appends copies of everything under `source` under `to`; `edit` sees each with the pointer it is copied from.
+    fn under(
+        &mut self,
+        from: &Sources,
+        source: (u32, u32),
+        to: (u32, u32),
+        edit: &dyn Fn((u32, u32), &mut Obj),
+    ) {
+        let mut open = vec![(source, to)];
+        while let Some((source, to)) = open.pop() {
+            for &k in from.kids.get(&source).map_or(&[][..], Vec::as_slice) {
+                if self.out.len() >= MAX_CLONED_WIDGETS {
+                    return;
+                }
+                let (child, id) = from.all[k];
+                let Some(copy) = child.as_obj().cloned() else {
+                    continue;
+                };
+                let added = self.add(copy, to, &|w| {
+                    if let Some(id) = id {
+                        edit(id, w);
+                    }
+                });
+                if let Some(id) = id {
+                    open.push((id, added));
+                }
+            }
         }
     }
+}
+
+/// The widgets of a scene with every clone made into a copy of its target, and the target's children copied under it (after the
+/// scene's own widgets), with their pointers.
+fn with_clones(from: &Sources, scene: &[Value], ids: &[Value]) -> Copies {
     let is_clone = |w: &Value| w.as_obj().is_some_and(|o| o.struct_name == WIDGET_CLONE);
-    let (mut out, mut out_ids) = (scene.to_vec(), ids.to_vec());
-    let (mut n, mut made) = (0, 0);
-    while n < out.len() {
-        let target = is_clone(&out[n])
-            .then(|| pointer_of(out[n].get("target")))
+    let mut copies = Copies {
+        out: scene.to_vec(),
+        ids: ids.to_vec(),
+        made: 0,
+    };
+    let mut n = 0;
+    while n < copies.out.len() {
+        let target = is_clone(&copies.out[n])
+            .then(|| pointer_of(copies.out[n].get("target")))
             .flatten();
-        let Some(&(widget, Some(source))) = target.and_then(|t| {
-            all.get(scene.len().min(ids.len())..)?
-                .iter()
-                .find(|(_, id)| *id == Some(t))
-        }) else {
+        let Some((source, widget)) = target.and_then(|t| Some((t, from.find(t)?))) else {
             n += 1;
             continue;
         };
-        out[n] = as_clone(widget, &out[n]);
-        let mut under = vec![(source, pointer_of(out_ids.get(n)))];
-        while let Some((from, to)) = under.pop() {
-            for &k in kids.get(&from).map_or(&[][..], Vec::as_slice) {
-                if out.len() >= MAX_CLONED_WIDGETS {
-                    break;
-                }
-                let (child, id) = all[k];
-                let (Some(mut copy), Some((s, i))) = (child.as_obj().cloned(), to) else {
-                    continue;
-                };
-                set_field(&mut copy, "parent", Value::Weak(s, i));
-                if let Some(id) = id {
-                    under.push((id, Some((COPIED, made))));
-                }
-                out.push(Value::Obj(copy));
-                out_ids.push(Value::Strong(COPIED, made));
-                made += 1;
-            }
+        copies.out[n] = as_clone(widget, &copies.out[n]);
+        if let Some(to) = pointer_of(copies.ids.get(n)) {
+            copies.under(from, source, to, &|_, _| {});
         }
         // a copy that is a clone itself is looked at again, unless there is no room to go on
-        if !is_clone(&out[n]) || out.len() >= MAX_CLONED_WIDGETS {
+        if !is_clone(&copies.out[n]) || copies.out.len() >= MAX_CLONED_WIDGETS {
             n += 1;
         }
     }
-    (out, out_ids)
+    copies
+}
+
+const WIDGET_LIST: &str = "BuildingBlocks_WidgetList";
+
+/// The data a canvas holds itself for a list: how many rows, and the values of each of its variables by name.
+#[derive(Default)]
+struct Rows {
+    count: usize,
+    values: HashMap<String, Vec<Value>>,
+}
+
+/// The static data of the variable `name` (a `BuildingBlocks_StaticVariableArray` of the canvas), `None` for a list the game fills.
+fn static_rows(d: &Dcb, canvas: &Value, name: &str) -> Option<Rows> {
+    let read = |v: &Value| d.deref(v.clone(), 0, BINDING_DEPTH).ok();
+    let array = canvas
+        .get("staticVariables")?
+        .as_list()?
+        .iter()
+        .filter_map(read)
+        .find(|a| text(a.get("name")) == name)?;
+    let mut rows = Rows::default();
+    for variable in array.get("value")?.get("structureVariables")?.as_list()? {
+        let Some(variable) = read(variable) else {
+            continue;
+        };
+        let values = variable.get("values").and_then(Value::as_list);
+        let count = values.map_or_else(
+            || num(variable.get("numElements"), 0.0) as usize,
+            <[Value]>::len,
+        );
+        rows.count = rows.count.max(count);
+        if let Some(values) = values {
+            rows.values
+                .insert(text(variable.get("name")).to_string(), values.to_vec());
+        }
+    }
+    (rows.count > 0).then_some(rows)
+}
+
+/// Writes row `n`'s values into the texts of a copied widget, where `bound` says which variable its label or caption reads.
+fn fill_row(widget: &mut Obj, bound: Option<&Map<String, Json>>, rows: &Rows, n: usize) {
+    for (part, key) in bound.into_iter().flatten() {
+        let Some(value) = key
+            .as_str()
+            .and_then(|k| rows.values.get(k))
+            .and_then(|v| v.get(n))
+        else {
+            continue;
+        };
+        let field = format!("{part}Properties");
+        let Some(mut properties) = widget
+            .fields
+            .iter()
+            .find(|f| f.0 == field)
+            .and_then(|f| f.1.as_obj().cloned())
+        else {
+            continue;
+        };
+        set_field(&mut properties, part, value.clone());
+        set_field(widget, &field, Value::Obj(properties));
+    }
+}
+
+/// Adds the rows of the lists whose data the canvas holds itself: a copy of the list's target and of what is under it for each
+/// element, with that element's texts.  A list the game fills at run time stays empty.
+fn add_rows(d: &Dcb, canvas: &Value, from: &Sources, copies: &mut Copies) {
+    let ops = canvas
+        .get("operations")
+        .and_then(Value::as_list)
+        .unwrap_or(&[]);
+    let lists: Vec<_> = (0..copies.out.len())
+        .filter(|&n| {
+            let w = copies.out[n].as_obj();
+            w.is_some_and(|o| o.struct_name == WIDGET_LIST)
+        })
+        .filter_map(|n| {
+            let w = &copies.out[n];
+            let target = pointer_of(w.get("target"))?;
+            let rows = static_rows(d, canvas, text(w.get("arrayVariable")))?;
+            Some((pointer_of(copies.ids.get(n))?, target, rows))
+        })
+        .collect();
+    if lists.is_empty() {
+        return;
+    }
+    let bound = text_bindings(d, ops);
+    for (list, target, rows) in lists {
+        let Some(template) = from.find(target).and_then(Value::as_obj) else {
+            continue;
+        };
+        for n in 0..rows.count {
+            if copies.out.len() >= MAX_CLONED_WIDGETS {
+                return;
+            }
+            let fill = |id: (u32, u32), w: &mut Obj| fill_row(w, bound.get(&id), &rows, n);
+            let row = copies.add(template.clone(), list, &|w| fill(target, w));
+            copies.under(from, target, row, &fill);
+        }
+    }
 }
 
 /// A canvas record's data and the pointers of its widgets, its clones copied out.
@@ -1746,15 +1914,14 @@ fn read_canvas(d: &Dcb, rec_index: usize) -> Option<(Value, Vec<Value>)> {
     let canvas = d.record_data(&rec, 1).ok()?;
     let top = d.record_data(&rec, 0).ok()?;
     let list = |v: &Value, key: &str| v.get(key).and_then(Value::as_list).unwrap_or(&[]).to_vec();
-    let (scene, ids) = with_clones(
-        &list(&canvas, "scene"),
-        &list(&top, "scene"),
-        &list(&canvas, "library"),
-        &list(&top, "library"),
-    );
+    let (scene, ids) = (list(&canvas, "scene"), list(&top, "scene"));
+    let (library, library_ids) = (list(&canvas, "library"), list(&top, "library"));
+    let from = Sources::new(&scene, &ids, &library, &library_ids);
+    let mut copies = with_clones(&from, &scene, &ids);
+    add_rows(d, &canvas, &from, &mut copies);
     let mut canvas = canvas.as_obj()?.clone();
-    set_field(&mut canvas, "scene", Value::List(scene));
-    Some((Value::Obj(canvas), ids))
+    set_field(&mut canvas, "scene", Value::List(copies.out));
+    Some((Value::Obj(canvas), copies.ids))
 }
 
 /// The sub-canvas of a canvas that shows a screen nobody uses, when it has one.
@@ -1938,16 +2105,10 @@ pub(crate) mod tests {
         ];
         let library = [obj("Panel", vec![name("Panel"), ("sizing", size(1920.0))])];
         let child = obj("Text", vec![name("Caption"), ("parent", Value::Weak(1, 9))]);
-        let (out, ids) = with_clones(
-            &[scene[0].clone(), scene[1].clone(), child],
-            &[
-                Value::Strong(1, 0),
-                Value::Strong(1, 1),
-                Value::Strong(1, 2),
-            ],
-            &library,
-            &[Value::Strong(1, 9)],
-        );
+        let scene = [scene[0].clone(), scene[1].clone(), child];
+        let ids = [0, 1, 2].map(|i| Value::Strong(1, i));
+        let from = Sources::new(&scene, &ids, &library, &[Value::Strong(1, 9)]);
+        let Copies { out, ids, .. } = with_clones(&from, &scene, &ids);
         assert_eq!(out.len(), 4);
         assert_eq!(ids.len(), 4);
         let copy = out[1].as_obj().unwrap();
@@ -1969,7 +2130,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_clone_of_a_widget_of_the_scene_stays_a_clone() {
+    fn a_clone_of_a_widget_of_the_scene_is_a_copy_too() {
         let obj = |kind: &str, fields: Vec<(&str, Value)>| {
             Value::Obj(Obj {
                 struct_name: kind.into(),
@@ -1980,14 +2141,36 @@ pub(crate) mod tests {
             obj("Image", vec![]),
             obj(WIDGET_CLONE, vec![("target", Value::Weak(1, 0))]),
         ];
-        let (out, _) = with_clones(
-            &scene,
-            &[Value::Strong(1, 0), Value::Strong(1, 1)],
-            &[],
-            &[],
-        );
+        let ids = [Value::Strong(1, 0), Value::Strong(1, 1)];
+        let out = with_clones(&Sources::new(&scene, &ids, &[], &[]), &scene, &ids).out;
         assert_eq!(out.len(), 2);
-        assert_eq!(out[1].as_obj().unwrap().struct_name, WIDGET_CLONE);
+        assert_eq!(out[1].as_obj().unwrap().struct_name, "Image");
+    }
+
+    #[test]
+    fn a_row_of_static_data_takes_its_own_texts() {
+        let properties = Value::Obj(Obj {
+            struct_name: "Label".into(),
+            fields: vec![("label".into(), Value::Str(PLACEHOLDER_KEY.into()))],
+        });
+        let mut row = Obj {
+            struct_name: "Item".into(),
+            fields: vec![("labelProperties".into(), properties)],
+        };
+        let rows = Rows {
+            count: 2,
+            values: HashMap::from([(
+                "left".into(),
+                vec![Value::Str("@a".into()), Value::Str("@b".into())],
+            )]),
+        };
+        let bound = json!({"label": "left"});
+        fill_row(&mut row, bound.as_object(), &rows, 1);
+        let label = Value::Obj(row);
+        assert_eq!(
+            text(label.get("labelProperties").and_then(|p| p.get("label"))),
+            "@b"
+        );
     }
 
     #[test]
