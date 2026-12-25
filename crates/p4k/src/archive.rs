@@ -140,7 +140,7 @@ fn u64_at(b: &[u8], o: usize) -> u64 {
     u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
 }
 
-fn parse_record(cd: &[u8], pos: usize) -> Entry {
+pub(crate) fn parse_record(cd: &[u8], pos: usize) -> Entry {
     let flags_zip = u16_at(cd, pos + 8) as u32;
     let method = u16_at(cd, pos + 10);
     let mut comp = u32_at(cd, pos + 20) as u64;
@@ -188,13 +188,100 @@ fn parse_record(cd: &[u8], pos: usize) -> Entry {
     }
 }
 
+/// The central directory of the archive `m`, and where it starts.
+pub(crate) fn central_directory(m: &[u8]) -> Result<(usize, &[u8])> {
+    let bad = |s: &str| Error::Bad(s.to_string());
+    let end = m.len();
+    let start = end.saturating_sub(128 * 1024);
+    let tail = &m[start..end];
+    let rel = tail
+        .windows(4)
+        .rposition(|w| w == EOCD)
+        .ok_or_else(|| bad("no end of central directory"))?;
+    let eocd = start + rel;
+    if eocd + 22 > end {
+        return Err(bad("truncated end of central directory"));
+    }
+    let mut cd_size = u32_at(m, eocd + 12) as u64;
+    let mut cd_off = u32_at(m, eocd + 16) as u64;
+    if eocd >= 20 && &m[eocd - 20..eocd - 16] == LOC64 {
+        let eocd64_off = u64_at(m, eocd - 20 + 8) as usize;
+        if eocd64_off + 56 > end {
+            return Err(bad("bad zip64 end of central directory"));
+        }
+        cd_size = u64_at(m, eocd64_off + 40);
+        cd_off = u64_at(m, eocd64_off + 48);
+    }
+    let cd_end = (cd_off + cd_size).min(end as u64) as usize;
+    let from = (cd_off as usize).min(end);
+    Ok((from, &m[from..cd_end]))
+}
+
+/// Maps the archive for reading.
+pub(crate) fn map(path: &Path) -> Result<memmap2::Mmap> {
+    let bad = |e: std::io::Error| Error::Bad(format!("{}: {}", path.display(), e));
+    let f = std::fs::File::open(path).map_err(bad)?;
+    // SAFETY: the game's archive is not written while tools read it.
+    unsafe { memmap2::Mmap::map(&f) }.map_err(bad)
+}
+
+/// Where each record of the central directory `cd` begins, in order.
+pub(crate) fn records(cd: &[u8]) -> impl Iterator<Item = usize> + '_ {
+    let mut at = 0usize;
+    std::iter::from_fn(move || {
+        if at + 46 > cd.len() || &cd[at..at + 4] != CDFH {
+            return None;
+        }
+        let here = at;
+        at += 46
+            + u16_at(cd, here + 28) as usize
+            + u16_at(cd, here + 30) as usize
+            + u16_at(cd, here + 32) as usize;
+        Some(here)
+    })
+}
+
+/// The name of the record at `at`, as stored; `None` when the record runs past the directory.
+pub(crate) fn record_name(cd: &[u8], at: usize) -> Option<&[u8]> {
+    let name = at + 46 + u16_at(cd, at + 28) as usize;
+    (name + u16_at(cd, at + 30) as usize <= cd.len()).then(|| &cd[at + 46..name])
+}
+
+/// Where the bytes of `entry` are in the archive `m`, as stored.
+pub(crate) fn data_range(m: &[u8], entry: &Entry) -> Result<std::ops::Range<usize>> {
+    let o = entry.offset as usize;
+    if o.checked_add(30).is_none_or(|e| e > m.len()) || &m[o..o + 4] != LFH {
+        return Err(Error::Bad(format!("bad local header: {}", entry.name)));
+    }
+    let start = o + 30 + u16_at(m, o + 26) as usize + u16_at(m, o + 28) as usize;
+    let end = start.saturating_add(entry.comp_size as usize).min(m.len());
+    Ok(start.min(end)..end)
+}
+
+/// The contents of `entry` as they are unpacked from `packed`, its stored bytes (decrypted).
+pub(crate) fn unpacker<'a>(entry: &Entry, packed: impl Read + 'a) -> Result<Box<dyn Read + 'a>> {
+    Ok(match entry.method {
+        0 => Box::new(packed),
+        8 => Box::new(flate2::read::DeflateDecoder::new(packed)),
+        // zero padding may follow the end of the zstd frame
+        100 => Box::new(
+            zstd::stream::read::Decoder::new(packed)
+                .map_err(|e| Error::Bad(format!("zstd {}: {}", entry.name, e)))?
+                .single_frame(),
+        ),
+        m => {
+            return Err(Error::Bad(format!(
+                "unsupported method {}: {}",
+                m, entry.name
+            )))
+        }
+    })
+}
+
 impl P4k {
     pub fn open(path: impl AsRef<Path>) -> Result<P4k> {
         let path = path.as_ref().to_path_buf();
-        let f = std::fs::File::open(&path)
-            .map_err(|e| Error::Bad(format!("{}: {}", path.display(), e)))?;
-        let mmap = unsafe { memmap2::Mmap::map(&f) }
-            .map_err(|e| Error::Bad(format!("{}: {}", path.display(), e)))?;
+        let mmap = map(&path)?;
         let (entries, by_name) =
             crate::timing::timed("archive: central directory", || Self::index(&mmap))?;
         let by_ext = crate::timing::timed("archive: entries by extension", || {
@@ -215,45 +302,13 @@ impl P4k {
 
     // ---------------------------------------------------------------- index
     fn index(m: &[u8]) -> Result<Index> {
-        let bad = |s: &str| Error::Bad(s.to_string());
-        let end = m.len();
-        let start = end.saturating_sub(128 * 1024);
-        let tail = &m[start..end];
-        let rel = tail
-            .windows(4)
-            .rposition(|w| w == EOCD)
-            .ok_or_else(|| bad("no end of central directory"))?;
-        let eocd = start + rel;
-        if eocd + 22 > end {
-            return Err(bad("truncated end of central directory"));
-        }
-        let mut cd_size = u32_at(m, eocd + 12) as u64;
-        let mut cd_off = u32_at(m, eocd + 16) as u64;
-        if eocd >= 20 && &m[eocd - 20..eocd - 16] == LOC64 {
-            let eocd64_off = u64_at(m, eocd - 20 + 8) as usize;
-            if eocd64_off + 56 > end {
-                return Err(bad("bad zip64 end of central directory"));
-            }
-            cd_size = u64_at(m, eocd64_off + 40);
-            cd_off = u64_at(m, eocd64_off + 48);
-        }
-        let cd_end = (cd_off + cd_size).min(end as u64) as usize;
-        let cd = &m[(cd_off as usize).min(end)..cd_end];
+        let (_, cd) = central_directory(m)?;
         // pass 1: record starts (cheap, sequential); pass 2: parse the records in parallel
         let mut starts = Vec::with_capacity(1 << 21);
-        let mut pos = 0usize;
-        while pos + 46 <= cd.len() && &cd[pos..pos + 4] == CDFH {
-            starts.push(pos);
-            pos += 46
-                + u16_at(cd, pos + 28) as usize
-                + u16_at(cd, pos + 30) as usize
-                + u16_at(cd, pos + 32) as usize;
-        }
+        starts.extend(records(cd));
         let parsed: Vec<Entry> = starts
             .par_iter()
-            .filter(|&&p| {
-                p + 46 + u16_at(cd, p + 28) as usize + u16_at(cd, p + 30) as usize <= cd.len()
-            })
+            .filter(|&&p| record_name(cd, p).is_some())
             .map(|&p| parse_record(cd, p))
             .collect();
         let mut entries: Vec<Entry> = Vec::with_capacity(parsed.len());
@@ -455,14 +510,7 @@ impl P4k {
 
     /// The entry's stored bytes (compressed, still encrypted if flagged), straight from the memory map.
     pub fn raw(&self, entry: &Entry) -> Result<&[u8]> {
-        let m = &self.mmap[..];
-        let o = entry.offset as usize;
-        if o.checked_add(30).is_none_or(|e| e > m.len()) || &m[o..o + 4] != LFH {
-            return Err(Error::Bad(format!("bad local header: {}", entry.name)));
-        }
-        let start = o + 30 + u16_at(m, o + 26) as usize + u16_at(m, o + 28) as usize;
-        let end = start.saturating_add(entry.comp_size as usize).min(m.len());
-        Ok(&m[start.min(end)..end])
+        Ok(&self.mmap[data_range(&self.mmap, entry)?])
     }
 
     pub fn read(&self, entry: &Entry) -> Result<Vec<u8>> {
@@ -474,40 +522,23 @@ impl P4k {
         } else {
             raw
         };
+        let unpack = || -> Result<Vec<u8>> {
+            let mut out = Vec::with_capacity(entry.size as usize);
+            unpacker(entry, data)?
+                .read_to_end(&mut out)
+                .map_err(|e| Error::Bad(format!("unpacking {}: {}", entry.name, e)))?;
+            Ok(out)
+        };
         match entry.method {
             0 => Ok(data.to_vec()),
-            8 => {
-                let mut out = Vec::with_capacity(entry.size as usize);
-                flate2::read::DeflateDecoder::new(data)
-                    .read_to_end(&mut out)
-                    .map_err(|e| Error::Bad(format!("deflate {}: {}", entry.name, e)))?;
-                Ok(out)
-            }
-            100 => {
-                if data.len() < 4 || &data[..4] != ZSTD_MAGIC {
-                    return Err(Error::Unreadable(format!(
-                        "not a zstd frame (encrypted in the archive): {}",
-                        entry.name
-                    )));
-                }
-                if entry.encrypted() {
-                    // zero padding follows the end of the zstd frame
-                    let mut out = Vec::with_capacity(entry.size as usize);
-                    let mut d = zstd::stream::read::Decoder::new(data)
-                        .map_err(|e| Error::Bad(format!("zstd {}: {}", entry.name, e)))?
-                        .single_frame();
-                    d.read_to_end(&mut out)
-                        .map_err(|e| Error::Bad(format!("zstd {}: {}", entry.name, e)))?;
-                    Ok(out)
-                } else {
-                    zstd::bulk::decompress(data, (entry.size as usize).max(1))
-                        .map_err(|e| Error::Bad(format!("zstd {}: {}", entry.name, e)))
-                }
-            }
-            m => Err(Error::Bad(format!(
-                "unsupported method {}: {}",
-                m, entry.name
+            100 if data.len() < 4 || &data[..4] != ZSTD_MAGIC => Err(Error::Unreadable(format!(
+                "not a zstd frame (encrypted in the archive): {}",
+                entry.name
             ))),
+            // in one piece is faster, and only an encrypted entry has bytes after its frame
+            100 if !entry.encrypted() => zstd::bulk::decompress(data, (entry.size as usize).max(1))
+                .map_err(|e| Error::Bad(format!("zstd {}: {}", entry.name, e))),
+            _ => unpack(),
         }
     }
 }
