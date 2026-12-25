@@ -406,6 +406,29 @@ fn holds(d: &Dcb, c: &Value, face: &Face, all: &[Face]) -> bool {
     }
 }
 
+/// A flex layout policy as the pages take it, its spacings times `scale`; `wrap` is left empty when the caller does not break lines.
+pub(crate) fn flex_json(f: &Value, scale: f64, wrap: bool) -> Json {
+    json!({"dir": text(f.get("direction")), "main": text(f.get("axisJustification")), "cross": text(f.get("crossAxisJustification")),
+           "item": text(f.get("itemAlignment")), "col": num(f.get("columnSpacing"), 0.0) * scale, "row": num(f.get("rowSpacing"), 0.0) * scale,
+           "wrap": if wrap { text(f.get("wrap")) } else { "" }})
+}
+
+/// The kinds of typed modifier values: how the name of the value's struct ends, and the field it writes.
+const TYPED_FIELDS: [(&str, &str); 5] = [
+    ("CanvasReferenceRecord", "canvas"),
+    ("WidthBehavior", "WidthBehavior"),
+    ("HeightBehavior", "HeightBehavior"),
+    ("CaseModifier", "CaseModifier"),
+    ("SvgScalingBehavior", "SvgScalingBehavior"),
+];
+
+/// The field a typed modifier value writes and what it writes there: the value's struct says which field it is.
+pub(crate) fn enumerated_field(typed: &Value) -> Option<(&'static str, &Value)> {
+    let kind = typed.as_obj().map_or("", |o| o.struct_name.as_str());
+    let field = TYPED_FIELDS.iter().find(|(end, _)| kind.ends_with(end))?.1;
+    Some((field, typed.get("value")?))
+}
+
 /// Puts what one modifier sets into `out`, under its field's name.
 fn apply(d: &Dcb, modifier: &Value, out: &mut Given) {
     let Some(m) = read(d, modifier, 3) else { return };
@@ -424,12 +447,8 @@ fn apply(d: &Dcb, modifier: &Value, out: &mut Given) {
         // the field is itself the typed value: its struct says which field it is
         "Enumerated" | "RecordRef" => {
             let Some(f) = m.get("field").and_then(|f| read(d, f, 2)) else { return };
-            let kind = f.as_obj().map(|o| o.struct_name.as_str()).unwrap_or("");
-            let Some(v) = f.get("value") else { return };
-            for (end, field) in [("CanvasReferenceRecord", "canvas"), ("WidthBehavior", "WidthBehavior"), ("HeightBehavior", "HeightBehavior"), ("CaseModifier", "CaseModifier")] {
-                if kind.ends_with(end) {
-                    out.insert(field.to_string(), v.clone());
-                }
+            if let Some((field, v)) = enumerated_field(&f) {
+                out.insert(field.to_string(), v.clone());
             }
         }
         _ => {}
@@ -802,13 +821,7 @@ impl Reader<'_> {
             o.insert("inLayout".into(), json!(flag(w.get("affectsLayout"), true)));
             o.insert("grow".into(), json!(grow));
             o.insert("shrink".into(), json!(shrink));
-            o.insert(
-                "flex".into(),
-                flex.map_or(Json::Null, |f| {
-                    json!({"dir": text(f.get("direction")), "main": text(f.get("axisJustification")), "cross": text(f.get("crossAxisJustification")),
-                           "item": text(f.get("itemAlignment")), "col": num(f.get("columnSpacing"), 0.0) * scale, "row": num(f.get("rowSpacing"), 0.0) * scale})
-                }),
-            );
+            o.insert("flex".into(), flex.map_or(Json::Null, |f| flex_json(&f, scale, true)));
             // a widget with renderer None draws no background
             o.insert("bg".into(), bg.filter(|_| text(w.get("rendererType")) != "None").and_then(|b| colour(d, b.get("color"), pal)).map_or(Json::Null, |c| json!(c)));
             let tint = colour(d, got("FillColor").or_else(|| w.get("color")), pal);
@@ -1176,6 +1189,22 @@ pub(crate) mod tests {
             w["image"] = json!("a.svg");
         }
         w
+    }
+
+    #[test]
+    fn a_flex_layout_says_how_its_lines_break() {
+        let f = Value::Obj(Obj { struct_name: "Flex".into(), fields: [("direction", "Row"), ("wrap", "Wrap")].map(|(k, v)| (k.into(), Value::Str(v.into()))).into() });
+        assert_eq!(flex_json(&f, 1.0, true)["wrap"], "Wrap");
+        assert_eq!(flex_json(&f, 1.0, false)["wrap"], "");
+    }
+
+    #[test]
+    fn a_typed_modifier_value_says_which_field_it_writes() {
+        let typed = |name: &str| Value::Obj(Obj { struct_name: name.into(), fields: vec![("value".into(), Value::Str("Fixed".into()))] });
+        for (name, field) in [("X_WidthBehavior", "WidthBehavior"), ("X_HeightBehavior", "HeightBehavior"), ("X_SvgScalingBehavior", "SvgScalingBehavior")] {
+            assert_eq!(enumerated_field(&typed(name)).map(|(f, v)| (f, v.as_str())), Some((field, Some("Fixed"))), "{name}");
+        }
+        assert!(enumerated_field(&typed("X_Other")).is_none());
     }
 
     #[test]

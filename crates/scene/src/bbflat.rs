@@ -12,7 +12,7 @@
 //! written); an animation that holds its end (`fillMode` Forward) has ended; which brand style stands for a maker with several.  Widgets the game fills from code (lists,
 //! runtime images, copies) are not drawn.
 
-use crate::bbcanvas::{colour_of, with_limits, Rgba, TextOf, CANVAS_STRUCT_PREFIX, PALETTE_ORDER, PLACEHOLDER_KEY};
+use crate::bbcanvas::{colour_of, enumerated_field, flex_json, with_limits, Rgba, TextOf, CANVAS_STRUCT_PREFIX, PALETTE_ORDER, PLACEHOLDER_KEY};
 use p4k_formats::dcb::{guid_str, Dcb, Value};
 use serde_json::{json, Map, Value as Json};
 use std::collections::{HashMap, HashSet};
@@ -633,9 +633,9 @@ struct Place<'a> {
     inherited: &'a [Value],
 }
 
-fn size_json(w: Option<&Value>, over: Option<f64>) -> Json {
+fn size_json(w: Option<&Value>, over: Option<f64>, behaviour: Option<&str>) -> Json {
     let v = over.unwrap_or_else(|| num(w.and_then(|o| o.get("value"))));
-    json!({"v": v, "m": text(w.and_then(|o| o.get("behavior")))})
+    json!({"v": v, "m": behaviour.filter(|b| !b.is_empty()).unwrap_or_else(|| text(w.and_then(|o| o.get("behavior"))))})
 }
 
 /// The colour a widget's field gives: what a style or binding wrote, else what the widget has.
@@ -846,6 +846,8 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], sc: Sco
                         if let Some(v) = inner.get("value") {
                             fields.values.insert(RECORD_REF_FIELD.into(), v.clone());
                         }
+                    } else if let Some((name, v)) = enumerated_field(&inner) {
+                        fields.values.insert(name.into(), v.clone());
                     }
                 }
                 None => {}
@@ -896,8 +898,11 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], sc: Sco
     o.insert("name".into(), json!(text(w.get("name"))));
     o.insert("parent".into(), json!(parent));
     o.insert("active".into(), json!(true));
-    o.insert("w".into(), with_limits(size_json(sizing.and_then(|s| s.get("width")), fields.num("SizeX")), sizing, "Width", 1.0));
-    o.insert("h".into(), with_limits(size_json(sizing.and_then(|s| s.get("height")), fields.num("SizeY")), sizing, "Height", 1.0));
+    let sized = |axis: &str, key: &str, value: &str, behaviour: &str| {
+        with_limits(size_json(sizing.and_then(|s| s.get(key)), fields.num(value), fields.get(behaviour).and_then(Value::as_str)), sizing, axis, 1.0)
+    };
+    o.insert("w".into(), sized("Width", "width", "SizeX", "WidthBehavior"));
+    o.insert("h".into(), sized("Height", "height", "SizeY", "HeightBehavior"));
     o.insert("pad".into(), json!(padding));
     o.insert("anchor".into(), json!(xy("anchor", "AnchorX", "AnchorY")));
     o.insert("pivot".into(), json!(xy("pivot", "PivotX", "PivotY")));
@@ -920,14 +925,7 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], sc: Sco
     o.insert("inLayout".into(), json!(flag(w.get("affectsLayout"), true)));
     o.insert("grow".into(), json!(grow("growProportion")));
     o.insert("shrink".into(), json!(grow("shrinkProportion")));
-    o.insert(
-        "flex".into(),
-        flex.as_ref().map_or(Json::Null, |f| {
-            json!({"dir": text(f.get("direction")), "main": text(f.get("axisJustification")), "cross": text(f.get("crossAxisJustification")),
-                   "item": text(f.get("itemAlignment")), "col": num(f.get("columnSpacing")), "row": num(f.get("rowSpacing")),
-                   "wrap": if ctx.deep_styles { text(f.get("wrap")) } else { "" }})
-        }),
-    );
+    o.insert("flex".into(), flex.as_ref().map_or(Json::Null, |f| flex_json(f, 1.0, ctx.deep_styles)));
     o.insert("bg".into(), json!(bg));
     let border = border_json(ctx, w, &fields);
     if !border.is_null() {
@@ -984,7 +982,8 @@ fn widget(ctx: &Ctx, tree: &Tree, n: usize, parent: i64, around: &[Sel], sc: Sco
                         o.insert("color".into(), json!(c));
                     }
                     // a vector picture keeps its shape unless the widget asks it to fill the box
-                    o.insert("contain".into(), json!(text(svg_fill.and_then(|s| s.get("scalingBehavior"))) == "Contain"));
+                    let scaling = fields.get("SvgScalingBehavior").and_then(Value::as_str).unwrap_or_else(|| text(svg_fill.and_then(|s| s.get("scalingBehavior"))));
+                    o.insert("contain".into(), json!(scaling == "Contain"));
                     let flip = |field: &str, own: &str| on(field, svg_fill.is_some_and(|s| flag(s.get(own), false)));
                     o.insert("flip".into(), json!([flip("SvgFlipHorizontal", "flipHorizontal"), flip("SvgFlipVertical", "flipVertical")]));
                 } else if let Some(c) = fill() {
@@ -1161,8 +1160,9 @@ mod tests {
     #[test]
     fn sizes_take_a_style_over_the_canvas() {
         let w = obj("S", vec![("value", Value::Float(0.5)), ("behavior", Value::Str("Percent".into()))]);
-        assert_eq!(size_json(Some(&w), None), json!({"v": 0.5, "m": "Percent"}));
-        assert_eq!(size_json(Some(&w), Some(0.25)), json!({"v": 0.25, "m": "Percent"}));
+        assert_eq!(size_json(Some(&w), None, None), json!({"v": 0.5, "m": "Percent"}));
+        assert_eq!(size_json(Some(&w), Some(0.25), None), json!({"v": 0.25, "m": "Percent"}));
+        assert_eq!(size_json(Some(&w), Some(48.0), Some("Fixed")), json!({"v": 48.0, "m": "Fixed"}), "a style says how its number is meant");
     }
 
     #[test]
