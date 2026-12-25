@@ -1134,8 +1134,10 @@ impl<'a> MatRegistry<'a> {
 
     /// The colour of a material scattered on a planet (`ground` set).  A PLANET_DRIVEN_SHADING rock takes the planet's colours
     /// by its layers, as the game does (`ground_layers`).  A Vegetation
-    /// leaf is multiplied by its TransmittanceColor: a viewer choice TUNED to the game's pictures (the game adds that colour
-    /// as light through the leaf, which the page does not draw).
+    /// leaf is multiplied by its TransmittanceColor: a viewer choice TUNED to the game's pictures.  It also lets light
+    /// through from behind (`sss`): the viewer adds albedo * sss by its transmittance term, so with the colour already
+    /// multiplied a white `sss` adds the picture times the diffuse colour times TransmittanceColor.  INFERRED: the term is
+    /// the one the game uses for Illum transmittance; the Vegetation shader's own formula was not read.
     fn outdoors(&self, s: &Sub, mat: &mut Value) {
         let Some(ground) = self.ground else { return };
         if s.shader == "Vegetation" {
@@ -1144,6 +1146,7 @@ impl<'a> MatRegistry<'a> {
                 .unwrap_or_default();
             if let [r, g, b, ..] = tc[..] {
                 mat["color"] = r4s(&[0, 1, 2].map(|k| s.diffuse[k] * [r, g, b][k]));
+                mat["sss"] = r4s(&[1.0, 1.0, 1.0]);
             }
         } else if s.shader == "Organic" && gen_has(&s.gen_mask, "PLANET_DRIVEN_SHADING") {
             if let Some(fam) = mat.get_mut("fam") {
