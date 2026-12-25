@@ -46,8 +46,17 @@ const INPUT_INVERT: &str = "BuildingBlocks_BindingsBooleanInvert";
 const INPUT_AND: &str = "BuildingBlocks_BindingsBooleanEvaluateAnd";
 const INPUT_OR: &str = "BuildingBlocks_BindingsBooleanEvaluateOr";
 const INPUT_FLAG: &str = "BuildingBlocks_BindingsBooleanVariable";
+/// The flag that hides a door panel's button and state icon, in lower case: not set unless the game says so (INFERRED: the button is
+/// there as authored).
+const HIDE_DOOR_BUTTON: &str = "ui_hidedoorbutton";
+const INPUT_NUMBER_OF_FLAG: &str = "BuildingBlocks_BindingsIntegerFromBoolean";
+const INPUT_ARITHMETIC: &str = "BuildingBlocks_BindingsIntegerArithmatic";
+const INPUT_TEXT_SWITCH: &str = "BuildingBlocks_BindingsLocalizationFromIntegerSwitch";
+const ADD: &str = "Add";
 /// How deep the inputs of a binding are read.
 const BINDING_DEPTH: usize = 6;
+/// A text switch hangs deeper: switch, sum, number, flags.
+const SWITCH_DEPTH: usize = 10;
 /// The name starts of the widgets a designer keeps beside the screen.
 const HELPER_PREFIXES: [&str; 3] = ["_", "REF", "DEBUG"];
 /// The part of a text key that marks a debug text, in lower case.
@@ -112,7 +121,7 @@ const TEXT_TYPE: &str = "Text";
 /// Placeholder text key of a text that game code fills in.
 pub(crate) const PLACEHOLDER_KEY: &str = "@LOC_PLACEHOLDER";
 
-/// The text of a key in English and Spanish, `None` for a key the language files do not have.
+/// The text of a key in English and Spanish, its line breaks as such; `None` for a key the language files do not have.
 pub type TextOf<'a> = &'a dyn Fn(&str) -> Option<[String; 2]>;
 
 pub(crate) type Rgba = [f64; 4];
@@ -223,11 +232,48 @@ impl States {
             INPUT_AND => joined(false),
             INPUT_OR => joined(true),
             INPUT_FLAG => {
-                let (kind, state) = text(input.get("binding")).split_once(FLAG_BINDING)?.1.split_once('.')?;
+                let binding = text(input.get("binding"));
+                if binding.eq_ignore_ascii_case(HIDE_DOOR_BUTTON) {
+                    return Some(false);
+                }
+                let (kind, state) = binding.split_once(FLAG_BINDING)?.1.split_once('.')?;
                 self.names.get(&kind.to_ascii_lowercase()).map(|start| start.eq_ignore_ascii_case(state))
             }
             _ => None,
         }
+    }
+
+    /// What a whole number computed from flags gives for a screen nobody uses, where a flag the states leave open is not set
+    /// (INFERRED: nothing is running); `None` for a number only the running game has.
+    fn number(&self, input: &Value) -> Option<i64> {
+        match input.as_obj()?.struct_name.as_str() {
+            INPUT_NUMBER_OF_FLAG => {
+                let set = input.get("input").and_then(|i| self.value(i)).unwrap_or(false);
+                let (computed, fixed) = if set { ("inputTrue", "isTrue") } else { ("inputFalse", "isFalse") };
+                input.get(computed).and_then(|i| self.number(i)).or_else(|| input.get(fixed)?.as_f64().map(|n| n as i64))
+            }
+            // the sum of the two inputs, or of the one there is and the amount
+            INPUT_ARITHMETIC if text(input.get("type")) == ADD => {
+                let side = |k: &str| input.get(k).filter(|i| i.as_obj().is_some()).map(|i| self.number(i));
+                match (side("inputL"), side("inputR")) {
+                    (Some(l), Some(r)) => l?.checked_add(r?),
+                    (Some(one), None) | (None, Some(one)) => one?.checked_add(input.get("amount")?.as_f64()? as i64),
+                    (None, None) => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// The text key a switch on such a number picks at the start.
+    fn switched_text<'a>(&self, input: &'a Value) -> Option<&'a str> {
+        if input.as_obj()?.struct_name != INPUT_TEXT_SWITCH {
+            return None;
+        }
+        let n = self.number(input.get("input")?)?;
+        let cases = input.get("values").and_then(Value::as_list).unwrap_or(&[]);
+        let case = cases.iter().find(|c| c.get("first").and_then(Value::as_f64) == Some(n as f64));
+        Some(text(case.map_or_else(|| input.get("defaultValue"), |c| c.get("second")))).filter(|k| !k.is_empty())
     }
 }
 
@@ -495,6 +541,18 @@ fn label_of(props: Option<&Value>, key_field: &str, loc: TextOf) -> Json {
     json!({"key": key, "en": en, "es": es, "style": text(p.get("style")), "upper": text(p.get("caseModifier")) == "Upper"})
 }
 
+/// A label or caption left to the game (a placeholder) with the text a switch picks at the start, in the label's own style.
+fn picked(mut label: Json, widget: Option<(u32, u32)>, part: &'static str, keys: &HashMap<((u32, u32), &'static str), String>, loc: TextOf) -> Json {
+    let key = widget.and_then(|w| keys.get(&(w, part))).filter(|_| label["key"] == PLACEHOLDER_KEY);
+    if let Some(key) = key {
+        let [en, es] = loc(key).unwrap_or_default();
+        label["key"] = json!(key);
+        label["en"] = json!(en);
+        label["es"] = json!(es);
+    }
+    label
+}
+
 /// A text of its own (a `Text` widget, or one a style gives): its key, both texts and upper-case flag.
 fn text_of_widget(key: &str, upper: bool, loc: TextOf) -> Json {
     let [en, es] = if key.is_empty() || key == PLACEHOLDER_KEY { [String::new(), String::new()] } else { loc(key).unwrap_or_default() };
@@ -696,6 +754,27 @@ fn drop_doubled_texts(widgets: &mut [Json]) {
 /// Only a text variable read as it is counts; a text computed from other values (a switch, a boolean) is left to the game.
 fn text_bindings(d: &Dcb, ops: &[Value]) -> HashMap<(u32, u32), Map<String, Json>> {
     let mut out: HashMap<(u32, u32), Map<String, Json>> = HashMap::new();
+    for_text_params(d, ops, 1, |widget, part, input| {
+        if let Some(key) = variable_key(input) {
+            out.entry(widget).or_default().insert(part.into(), json!(key));
+        }
+    });
+    out
+}
+
+/// The text keys the switches of a canvas pick at the start for the labels and captions, by widget pointer and part.
+fn switched_texts(d: &Dcb, ops: &[Value], states: &States) -> HashMap<((u32, u32), &'static str), String> {
+    let mut out = HashMap::new();
+    for_text_params(d, ops, SWITCH_DEPTH, |widget, part, input| {
+        if let Some(key) = states.switched_text(input) {
+            out.insert((widget, part), key.to_string());
+        }
+    });
+    out
+}
+
+/// Calls `f` for every binding of a label's or a caption's text, with the widget pointer, the part and the input read `depth` deep.
+fn for_text_params(d: &Dcb, ops: &[Value], depth: usize, mut f: impl FnMut((u32, u32), &'static str, &Value)) {
     for op in ops {
         let name = op.as_obj().map(|o| o.struct_name.as_str());
         if name != Some(OP_LOCALIZED_FIELD) && name != Some(OP_STRING_FIELD) {
@@ -707,12 +786,9 @@ fn text_bindings(d: &Dcb, ops: &[Value]) -> HashMap<(u32, u32), Map<String, Json
             _ => continue,
         };
         let (Some(Value::Weak(ws, wi) | Value::Strong(ws, wi)), Some(input)) = (op.get("widget"), op.get("input")) else { continue };
-        let Ok(input) = d.deref(input.clone(), 0, 1) else { continue };
-        if let Some(key) = variable_key(&input) {
-            out.entry((*ws, *wi)).or_default().insert(part.into(), json!(key));
-        }
+        let Ok(input) = d.deref(input.clone(), 0, depth) else { continue };
+        f((*ws, *wi), part, &input);
     }
-    out
 }
 
 /// What reading the widgets of a canvas and its nested canvases needs.
@@ -734,6 +810,7 @@ impl Reader<'_> {
         let ops = canvas.get("operations").and_then(Value::as_list).unwrap_or(&[]);
         let switched = default_active(d, ops, self.states);
         let bound = text_bindings(d, ops);
+        let switched_keys = switched_texts(d, ops, self.states);
         let entries = style_entries(d, canvas, self.brand, self.resolve);
         let pos_of = |id: &Value| ids.iter().position(|x| x == id);
         let key_of = |v: &Value| match v {
@@ -881,8 +958,8 @@ impl Reader<'_> {
                     lettering(&mut o, tint, text(w.get("textAlignment")), num(inner.get("FontSize"), 0.0) * scale);
                 }
                 LABEL_PAIR => {
-                    let label = label_of(w.get("labelProperties"), "label", loc);
-                    let caption = label_of(w.get("captionProperties"), "caption", loc);
+                    let label = picked(label_of(w.get("labelProperties"), "label", loc), ids.get(n).and_then(key_of), "label", &switched_keys, loc);
+                    let caption = picked(label_of(w.get("captionProperties"), "caption", loc), ids.get(n).and_then(key_of), "caption", &switched_keys, loc);
                     // a bound text fills a label that has none of its own (a placeholder), it never replaces a text the canvas gives
                     let binds: Map<String, Json> = ids
                         .get(n)
@@ -900,7 +977,8 @@ impl Reader<'_> {
                     o.insert("caption".into(), caption);
                 }
                 k if k.starts_with(BUTTON_PREFIX) => {
-                    o.insert("label".into(), label_of(w.get("labelProperties"), "label", loc));
+                    let label = label_of(w.get("labelProperties"), "label", loc);
+                    o.insert("label".into(), picked(label, ids.get(n).and_then(key_of), "label", &switched_keys, loc));
                 }
                 WIDGET_CANVAS if (active || passes && switched_on) && depth < MAX_CANVAS_DEPTH => {
                     if let Some(sub) = (self.resolve)(got("canvas").or_else(|| w.get("canvas"))) {
@@ -1459,6 +1537,19 @@ pub(crate) mod tests {
         assert_eq!(join(INPUT_OR, [switch(false), unknown.clone()]), Some(true));
         assert_eq!(join(INPUT_OR, [switch(true), switch(true)]), Some(false));
         assert_eq!(states.value(&obj(INPUT_INVERT, &[("input", switch(true))])), Some(true));
+    }
+
+    #[test]
+    fn a_text_switch_picks_the_idle_case() {
+        let flag_of = |name: &str| obj(INPUT_FLAG, &[("binding", Value::Str(name.into()))]);
+        let count = |yes: f64, name: &str| obj(INPUT_NUMBER_OF_FLAG, &[("isTrue", Value::Float(yes)), ("isFalse", Value::Float(0.0)), ("input", flag_of(name))]);
+        let sum = obj(INPUT_ARITHMETIC, &[("type", Value::Str(ADD.into())), ("amount", Value::Float(5.0)), ("inputL", count(0.0, "state.a.ready")), ("inputR", count(1.0, "state.a.cycling"))]);
+        let case = |first: f64, second: &str| obj("Pair", &[("first", Value::Float(first)), ("second", Value::Str(second.into()))]);
+        let switch = obj(INPUT_TEXT_SWITCH, &[("input", sum), ("defaultValue", Value::Str("@none".into())), ("values", Value::List(vec![case(0.0, "@go"), case(1.0, "@busy")]))]);
+        let states = States::default();
+        assert_eq!(states.switched_text(&switch), Some("@go"));
+        assert_eq!(states.value(&flag_of("ui_HideDoorButton")), Some(false));
+        assert_eq!(states.value(&flag_of("ui_HideLockControls")), None);
     }
 
     #[test]
