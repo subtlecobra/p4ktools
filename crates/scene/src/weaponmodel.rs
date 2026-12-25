@@ -21,7 +21,7 @@ use crate::builder::{self, Part};
 use crate::encode;
 use crate::itemmaterials::ItemMaterials;
 use crate::itemstats::ItemStats;
-use crate::materials::{rnd, MatRegistry};
+use crate::materials::{self, rnd, MatRegistry};
 use crate::ships::Ships;
 use crate::swaps::{self, Port};
 use crate::weapons::Weapons;
@@ -576,6 +576,40 @@ pub fn slot_materials(p4k: &P4k, items: &ItemMaterials, slots: &[Slot], palette:
     slot_materials_worn(p4k, items, slots, palette, material, with_textures, max_tex, looks, lazy, 0.0)
 }
 
+/// The smoothness a skin map gives is scaled by the material's `Shininess` out of this and by this factor (CONFIRMED, the
+/// HumanSkin_V2 ZPass).
+const SHININESS_MAX: f64 = 255.0;
+const SKIN_GLOSS_FACTOR: f64 = 0.8;
+const SKIN_SHADER: &str = "HumanSkin_V2";
+const TONE_FLAG: &str = "TONE_ADJUSTMENT";
+const EYE_SHADER: &str = "Eye";
+
+/// What a viewer's skin and eye programs read beside the colour and normal maps.  Skin: `skin: {sc, gloss, spec, tone}`,
+/// the specular colour (linear, times the map `spec`), the factor on the normal map's gloss, and with %TONE_ADJUSTMENT the
+/// tone step: the diffuse's ratio to `src` (the texture's mean), raised by `detail` and times `fin`, as far as `mask` says
+/// (red: how far, green: how much detail).  A tinted skin's `color` is its tone, for a viewer that draws no picture.
+/// Eye: `eye: {iris, zoom}`; the iris (the diffuse's alpha) is tinted and scaled, and the eye has no normal map of its own.
+/// Slots are EMPIRICAL (file-name suffixes of the body, head and eye materials).
+fn body_shading(reg: &mut MatRegistry, sm: &p4k_formats::mtl::SubMaterial, m: &mut Map<String, Value>) {
+    if sm.shader == EYE_SHADER {
+        let iris = materials::vec3(&sm.params, "IrisColor").unwrap_or([1.0; 3]);
+        m.remove("nrm");
+        m.insert("eye".into(), json!({"iris": iris, "zoom": materials::num_param(&sm.params, "EyeTextureScale", 1.0)}));
+        return;
+    }
+    if sm.shader != SKIN_SHADER {
+        return;
+    }
+    let mut slot = |name: &str| sm.texture(name).map_or(-1, |t| reg.texture(t, ""));
+    let mut skin = json!({"sc": sm.specular, "gloss": rnd(sm.shininess / SHININESS_MAX * SKIN_GLOSS_FACTOR, 4), "spec": slot("TexSlot4")});
+    let (src, fin) = (materials::vec3(&sm.params, "SourceAverageColor"), materials::vec3(&sm.params, "FinalSkinTone"));
+    if let (true, Some(src), Some(fin)) = (materials::gen_has(&sm.gen_mask, TONE_FLAG), src, fin) {
+        skin["tone"] = json!({"src": src, "fin": fin, "detail": materials::num_param(&sm.params, "SourceDetail", 1.0), "mask": slot("TexSlot7")});
+        m.insert("color".into(), json!(fin));
+    }
+    m.insert("skin".into(), skin);
+}
+
 /// `slot_materials` of an item that the game authors with `wear` (0 to 1, see `itemwear`): above 0, the layered materials of a lazy
 /// answer keep their wear layers and every one carries the amount as `wear`.  At 0 the answer has no wear.
 #[allow(clippy::too_many_arguments)]
@@ -709,6 +743,9 @@ pub fn slot_materials_worn(p4k: &P4k, items: &ItemMaterials, slots: &[Slot], pal
                     m.insert("color".into(), json!([0.02, 0.03, 0.04]));
                     m.insert("emissive".into(), json!([0.0, 0.0, 0.0]));
                 }
+            }
+            if lazy {
+                body_shading(&mut reg, sm, &mut m);
             }
             let bsh = base.get("shader").and_then(Value::as_str).unwrap_or("");
             if DECAL_SHADERS.contains(&bsh) || sm.gen_mask.split('%').any(|t| t == "DECAL") {

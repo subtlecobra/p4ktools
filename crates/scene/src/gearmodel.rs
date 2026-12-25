@@ -17,7 +17,6 @@ use crate::dynv::{g, s};
 use crate::gear;
 use crate::itemmaterials::ItemMaterials;
 use crate::itemstats::ItemStats;
-use crate::materials;
 use crate::weaponmodel::{self as wm, ItemModel, Look, MPart, Mat, Scene, ScenePart, Slot};
 use crate::weapons::Weapons;
 
@@ -116,36 +115,20 @@ pub fn body_scene(p4k: &P4k, sex: &str) -> Scene {
     sc
 }
 
-const SKIN_SHADER: &str = "HumanSkin_V2";
-const TONE_FLAG: &str = "TONE_ADJUSTMENT";
-
-/// Bring the skin materials of a body to one tone. The head on it is another person's (the player's own is set at run
-/// time and not known), so each material with the game's tone adjustment is moved from the mean colour of its texture
-/// (`SourceAverageColor`) to the `FinalSkinTone` of the body, the first such material.  VIEWER CHOICE: the game's shader
-/// also raises the ratio to a power by `SourceDetail`, which is left out.  `mats` is `slot_materials`' answer for `slots`.
-pub fn match_skin_tone(p4k: &P4k, slots: &[Slot], mats: &mut Value) {
+/// Bring the skin materials of a body to one tone.  The head on it is another person's (the player's own is set at run
+/// time and not known), so each tinted skin takes the `FinalSkinTone` of the body, the first such material.  VIEWER CHOICE.
+/// `mats` is `slot_materials`' answer.
+pub fn match_skin_tone(mats: &mut Value) {
     let Some(list) = mats["materials"].as_array_mut() else { return };
-    let mut files: HashMap<&str, Vec<p4k_formats::mtl::SubMaterial>> = HashMap::new();
-    let mut tone = None;
-    for (m, slot) in list.iter_mut().zip(slots) {
-        let Some(mtl) = slot.mtl.as_deref() else { continue };
-        let subs = files.entry(mtl).or_insert_with(|| {
-            p4k.find_path(&format!("{mtl}.mtl"), ".mtl").and_then(|e| p4k.read(e).ok()).and_then(|d| p4k_formats::mtl::parse_mtl(&d).ok()).unwrap_or_default()
-        });
-        let Some(sub) = usize::try_from(slot.sub).ok().and_then(|i| subs.get(i)) else { continue };
-        if sub.shader != SKIN_SHADER || !materials::gen_has(&sub.gen_mask, TONE_FLAG) {
+    let mut tone: Option<Value> = None;
+    for m in list {
+        if m["skin"]["tone"].is_null() {
             continue;
         }
-        let (Some(source), Some(own)) = (materials::vec3(&sub.params, "SourceAverageColor"), materials::vec3(&sub.params, "FinalSkinTone")) else { continue };
-        let scale = tone_scale(*tone.get_or_insert(own), source);
-        let color: [f64; 3] = std::array::from_fn(|i| m["color"][i].as_f64().unwrap_or(1.0) * scale[i]);
-        m["color"] = json!(color);
+        let own = tone.get_or_insert_with(|| m["skin"]["tone"]["fin"].clone()).clone();
+        m["skin"]["tone"]["fin"] = own.clone();
+        m["color"] = own;
     }
-}
-
-/// What a texture of mean colour `source` is multiplied by to get the mean `tone`; a black channel is left alone.
-fn tone_scale(tone: [f64; 3], source: [f64; 3]) -> [f64; 3] {
-    std::array::from_fn(|i| if source[i] > 0.0 { tone[i] / source[i] } else { 1.0 })
 }
 
 /// Append a part, giving it the slot of its source and material.
@@ -413,8 +396,11 @@ mod tests {
     }
 
     #[test]
-    fn a_skin_texture_is_scaled_from_its_mean_to_the_tone() {
-        assert_eq!(tone_scale([0.4, 0.2, 0.3], [0.1, 0.4, 0.0]), [4.0, 0.5, 1.0]);
+    fn a_body_has_one_skin_tone() {
+        let skin = |fin: f64| json!({"color": [fin], "skin": {"tone": {"fin": [fin]}}});
+        let mut mats = json!({"materials": [{"color": [1.0]}, skin(0.4), skin(0.1)]});
+        match_skin_tone(&mut mats);
+        assert_eq!(mats, json!({"materials": [{"color": [1.0]}, skin(0.4), skin(0.4)]}));
     }
 
     #[test]
