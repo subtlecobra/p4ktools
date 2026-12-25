@@ -1283,8 +1283,8 @@ impl<'a> MatRegistry<'a> {
                 mat.insert("trans".into(), json!(true));
             }
         }
-        if is_rtt_text(s) {
-            mat.insert("hide".into(), json!(true)); // see is_rtt_text
+        if is_rtt_text(s) || mfd::is_hud_screen(&s.shader, &s.name) {
+            mat.insert("hide".into(), json!(true)); // see is_rtt_text and mfd::is_hud_screen
         }
         if sh == "GlassPBR" {
             // EMPIRICAL: 408 of ~7,600 sampled spaceship sub-materials are GlassPBR, every one with Opacity 1.0 and no diffuse

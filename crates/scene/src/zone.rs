@@ -2871,7 +2871,7 @@ impl<'a> Zone<'a> {
         let mut by_mat: BTreeMap<i64, Vec<&builder::Part>> = BTreeMap::new();
         for pt in &parts {
             let m = pt.mat.unwrap_or(-1);
-            let hide = m >= 0 && used[&m].get("hide").is_some_and(truthy); // materials.is_rtt_text
+            let hide = m >= 0 && used[&m].get("hide").is_some_and(truthy); // materials.is_rtt_text, mfd::is_hud_screen
             if pt.kind == "render" && !hide {
                 by_mat.entry(m).or_default().push(pt);
             }

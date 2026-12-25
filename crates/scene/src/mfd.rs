@@ -50,6 +50,16 @@ pub fn is_blast_shield(shader: &str, name: &str) -> bool {
     shader.eq_ignore_ascii_case("uiplane") && BLAST_SHIELD_NAMES.iter().any(|p| name.contains(p))
 }
 
+/// The part of the material names a ship's head-up display planes have.
+const HUD_NAME: &str = "hud";
+
+/// Whether a sub-material is the plane a seat's head-up display is projected on although it is a `DisplayScreen` (EMPIRICAL: ~80 ship
+/// sub-materials such as `UI_HUD`): clear in the game but for its symbols.  The viewer decodes none of them and drew it as a lit screen,
+/// a pale slab before the pilot, so these are left out of the zone meshes.
+pub fn is_hud_screen(shader: &str, name: &str) -> bool {
+    shader.eq_ignore_ascii_case("displayscreen") && name.to_lowercase().contains(HUD_NAME)
+}
+
 /// Nominal width / height of a screen from its normal-map slot name (`ui_screen_16x9_ddna`, `ui_screen_9x16_ddna`,
 /// `ui_screen_16x9_ships_ddna`), or None.  EMPIRICAL: those names occur on ~60 DisplayScreen sub-materials (9x16 on 27, 16x9 on 49);
 /// the viewer prefers the aspect measured from the UV layout and uses this one only when that fails.
@@ -673,6 +683,9 @@ mod tests {
         assert!(is_blast_shield("uiplane", "blast_shield"));
         assert!(!is_blast_shield("UIPlane", "RTT_Hud"));
         assert!(!is_blast_shield("HardSurface", "Blast_Shield_Metal"));
+        assert!(is_hud_screen("DisplayScreen", "UI_HUD"));
+        assert!(!is_hud_screen("DisplayScreen", "RTT_Screen"));
+        assert!(!is_hud_screen("UIPlane", "RTT_Hud"));
     }
 
     #[test]
