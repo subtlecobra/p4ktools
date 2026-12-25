@@ -17,23 +17,29 @@ use serde_json::{json, Map, Value};
 
 use crate::error::*;
 
-struct Bits<'a> {
+/// A reader of the bit fields of SWF tags, from a byte position.
+pub(crate) struct Bits<'a> {
     b: &'a [u8],
     pos: usize,
     bit: u32,
+    /// What to say when the data ends inside a field.
+    short: &'static str,
 }
 
 impl<'a> Bits<'a> {
     fn new(b: &'a [u8], pos: usize) -> Self {
-        Bits { b, pos, bit: 0 }
+        Self::with_error(b, pos, "gfx: bit data ends early")
     }
-    fn u(&mut self, n: u32) -> Result<u64> {
+    pub(crate) fn with_error(b: &'a [u8], pos: usize, short: &'static str) -> Self {
+        Bits { b, pos, bit: 0, short }
+    }
+    pub(crate) fn u(&mut self, n: u32) -> Result<u64> {
         let mut v = 0u64;
         for _ in 0..n {
             let byte = *self
                 .b
                 .get(self.pos)
-                .ok_or_else(|| Error::msg("gfx: bit data ends early"))?;
+                .ok_or_else(|| Error::msg(self.short))?;
             v = (v << 1) | ((byte >> (7 - self.bit)) & 1) as u64;
             self.bit += 1;
             if self.bit == 8 {
@@ -43,7 +49,7 @@ impl<'a> Bits<'a> {
         }
         Ok(v)
     }
-    fn s(&mut self, n: u32) -> Result<i64> {
+    pub(crate) fn s(&mut self, n: u32) -> Result<i64> {
         let v = if n > 0 { self.u(n)? as i64 } else { 0 };
         Ok(if n > 0 && v & (1 << (n - 1)) != 0 {
             v - (1 << n)

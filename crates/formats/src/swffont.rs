@@ -14,47 +14,14 @@ use std::io::Read;
 use serde_json::{json, Map, Value};
 
 use crate::error::*;
+use crate::gfx::Bits;
 use crate::xmlq::{latin1, split_nul};
 
 pub const EM: f64 = 20480.0;
 
-struct Bits<'a> {
-    b: &'a [u8],
-    pos: usize,
-    bit: u32,
-}
-
-impl<'a> Bits<'a> {
-    fn u(&mut self, n: u32) -> Result<u64> {
-        let mut v = 0u64;
-        for _ in 0..n {
-            let byte = *self
-                .b
-                .get(self.pos)
-                .ok_or_else(|| Error::msg("IndexError: SHAPE data"))?;
-            v = (v << 1) | ((byte >> (7 - self.bit)) & 1) as u64;
-            self.bit += 1;
-            if self.bit == 8 {
-                self.bit = 0;
-                self.pos += 1;
-            }
-        }
-        Ok(v)
-    }
-
-    fn s(&mut self, n: u32) -> Result<i64> {
-        let v = if n > 0 { self.u(n)? as i64 } else { 0 };
-        Ok(if n > 0 && v & (1 << (n - 1)) != 0 {
-            v - (1 << n)
-        } else {
-            v
-        })
-    }
-}
-
 /// SVG path data of the SHAPE starting at byte `pos` (no style tables: font glyphs use fill 1 only).
 fn shape(b: &[u8], pos: usize) -> Result<String> {
-    let mut r = Bits { b, pos, bit: 0 };
+    let mut r = Bits::with_error(b, pos, "IndexError: SHAPE data");
     let nf = r.u(4)? as u32;
     let nl = r.u(4)? as u32;
     let (mut x, mut y) = (0i64, 0i64);
