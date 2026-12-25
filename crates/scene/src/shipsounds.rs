@@ -20,6 +20,7 @@
 //! The ship's own geometry/loadout placement (`ships::loadout_items`) belongs to the ship layer; it is injected through `LoadoutSource`.
 //! The entries are `serde_json` maps with a fixed key order, so the JSON the Sounds tab fetches is stable.
 
+pub use crate::ships::data_key;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
@@ -260,17 +261,6 @@ pub fn offset_matrix(pos: [f64; 3], rot_deg: [f64; 3]) -> [f64; 12] {
     let qy = [h[1].cos(), 0.0, h[1].sin(), 0.0];
     let qz = [h[2].cos(), 0.0, 0.0, h[2].sin()];
     quat_scale_pos_matrix(mul(qz, mul(qy, qx)), [1.0, 1.0, 1.0], pos)
-}
-
-/// Archive lookup key of a path written in a record ('objectcontainers\\ships\\...' or 'ObjectContainers/...') (ships.data_key).
-pub fn data_key(path: &str) -> String {
-    let p = path.replace('\\', "/").to_lowercase();
-    let p = p.trim_start_matches('/');
-    if p.starts_with("data/") {
-        p.to_string()
-    } else {
-        format!("data/{}", p)
-    }
 }
 
 #[derive(Debug, Clone)]
