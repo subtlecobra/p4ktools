@@ -59,6 +59,7 @@ pub mod planetbase;
 pub mod planetsky;
 pub mod planetsurface;
 pub mod planetweather;
+pub mod rings;
 pub mod scatter;
 pub mod shaders;
 pub mod shipgear;
