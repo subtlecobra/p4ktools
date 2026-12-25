@@ -211,11 +211,8 @@ impl<'a> Weapons<'a> {
             return None;
         }
         let d = self.items.datacore()?;
-        let ids = d.record_index().get(&format!("{}{}", RECORD, cls))?;
-        let data = d
-            .record_data(&d.record(*ids.first()?).ok()?, 8)
-            .ok()?
-            .to_json();
+        let id = d.records_named(&format!("{}{}", RECORD, cls)).next()?;
+        let data = d.record_data(&d.record(id).ok()?, 8).ok()?.to_json();
         for c in arr(g(&data, "Components")) {
             if !truthy(c) || struct_of(c) != "SGeometryResourceParams" {
                 continue;

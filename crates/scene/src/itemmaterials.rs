@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use p4k::P4k;
-use p4k_formats::dcb::{guid_str, Dcb, Obj, Record, Value, REC_SZ};
+use p4k_formats::dcb::{Dcb, Obj, Record, Value};
 use p4k_formats::{Error, Result};
 use serde_json::{json, Value as Json};
 
@@ -84,7 +84,6 @@ pub struct ItemMaterials {
     dcb: Option<Dcb>,
     by_geo: HashMap<String, Vec<String>>,
     class_geo: Mutex<HashMap<String, Option<String>>>,
-    guid_idx: OnceLock<HashMap<String, usize>>,
     pal_files: OnceLock<HashMap<String, usize>>,
     /// Tables of the interaction catalogue (`interact::Catalog`) that depend only on the archive and its DataCore, kept here because a
     /// catalogue lives for one zone compile while this object lives as long as the archive is open: without them every ship compile
@@ -102,6 +101,30 @@ impl ItemMaterials {
         };
         let data = p4k.read(ent).map_err(|e| Error::msg(e.to_string()))?;
         Self::from_dcb(Dcb::open(data)?)
+    }
+
+    /// Like `load`, but reads the DataCore file a few pages at a time instead of holding it: everything asked of it
+    /// goes through [`Dcb::complete`]. There is no index by geometry, which needs the whole file, and no palettes.
+    pub fn load_paged(p4k: &P4k) -> Result<ItemMaterials> {
+        let fail = |e: p4k::archive::Error| Error::msg(e.to_string());
+        let archive = Arc::new(p4k::lean::Archive::open(&p4k.path).map_err(fail)?);
+        let Some(entry) = archive.entry(DCB_PATH).map_err(fail)? else {
+            return Ok(Self::from_pairs(vec![]));
+        };
+        let len = entry.size as usize;
+        let open = move || {
+            archive
+                .clone()
+                .stream(&entry)
+                .map_err(std::io::Error::other)
+        };
+        let dcb = Dcb::open_paged(len, Box::new(open))?;
+        Ok(ItemMaterials {
+            dcb: Some(dcb),
+            // finding them reads every record's name, and only drawing in colour needs them
+            pal_files: OnceLock::from(HashMap::new()),
+            ..Self::from_pairs(vec![])
+        })
     }
 
     /// Like `load`, but keeps the DataCore file in a file of `dir` (named after the entry it came from, written when missing)
@@ -156,7 +179,6 @@ impl ItemMaterials {
             dcb: Some(d),
             by_geo,
             class_geo: Mutex::new(HashMap::new()),
-            guid_idx: OnceLock::new(),
             pal_files: OnceLock::new(),
             shared: Default::default(),
             dashboards: OnceLock::new(),
@@ -169,7 +191,6 @@ impl ItemMaterials {
             dcb: None,
             by_geo: build_index(pairs),
             class_geo: Mutex::new(HashMap::new()),
-            guid_idx: OnceLock::new(),
             pal_files: OnceLock::new(),
             shared: Default::default(),
             dashboards: OnceLock::new(),
@@ -190,16 +211,7 @@ impl ItemMaterials {
     /// Record index for a record GUID (the third element of a `Ref`; the number is an index inside a struct type, not a record index).
     /// A later record wins on a repeated GUID.
     pub fn guid_record(&self, guid: &str) -> Option<usize> {
-        let d = self.dcb.as_ref()?;
-        let idx = self.guid_idx.get_or_init(|| {
-            let mut m = HashMap::with_capacity(d.n_rec);
-            for i in 0..d.n_rec {
-                let o = d.rec_off + i * REC_SZ + 16;
-                m.insert(guid_str(&d.bytes()[o..o + 16]), i);
-            }
-            m
-        });
-        idx.get(guid).copied()
+        self.dcb.as_ref()?.record_of_guid(guid)
     }
 
     /// Entity class name of a default-loadout entry: its entityClassName, else the class its entityClassReference points to (EMPIRICAL:
@@ -254,10 +266,9 @@ impl ItemMaterials {
     /// The model file a class record names, of any kind.
     fn model_path(&self, class_name: &str) -> Option<String> {
         let d = self.dcb.as_ref()?;
-        let ids = d
-            .record_index()
-            .get(&format!("EntityClassDefinition.{}", class_name))?;
-        let rec: Record = d.record(*ids.first()?).ok()?;
+        let name = format!("EntityClassDefinition.{}", class_name);
+        let id = d.records_named(&name).next()?;
+        let rec: Record = d.record(id).ok()?;
         // only the geometry component is decoded (`Dcb::record_components`), not the whole record
         let comps = d
             .record_components(&rec, &["SGeometryResourceParams"], 8)

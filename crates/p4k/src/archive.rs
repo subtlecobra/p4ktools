@@ -126,6 +126,8 @@ pub struct P4k {
     /// `{name_ext: entry indexes in archive order}`, so that an index is built from the entries of its extension, not from a scan.
     by_ext: HashMap<String, Vec<u32>>,
     by_base: Mutex<HashMap<String, Arc<ByBase>>>,
+    /// Of an archive opened with [`P4k::open_named`], in place of everything above.
+    named: Option<Named>,
     key_candidates: OnceLock<std::result::Result<Vec<[u8; 16]>, String>>,
     key: OnceLock<[u8; 16]>,
 }
@@ -217,6 +219,118 @@ pub(crate) fn central_directory(m: &[u8]) -> Result<(usize, &[u8])> {
     Ok((from, &m[from..cd_end]))
 }
 
+/// Where the record of each name is, by a hash of the name, and the entries asked for so far.
+struct Named {
+    /// Six bytes an entry: where each run of equal upper hash halves begins in the two lists below, sorted by hash,
+    /// then offset. The lists are the lower hash half and the offset of the record in the central directory.
+    starts: Vec<u32>,
+    lows: Vec<u16>,
+    offsets: Vec<u32>,
+    /// by that offset
+    found: Mutex<HashMap<u32, Box<Entry>>>,
+}
+
+impl Named {
+    fn new(m: &[u8]) -> Result<Named> {
+        let (start, cd) = central_directory(m)?;
+        let mut index = Vec::with_capacity(1 << 21);
+        let mut released = 0usize;
+        for at in records(cd) {
+            let Some(name) = record_name(cd, at) else {
+                continue;
+            };
+            let at32 = u32::try_from(at)
+                .map_err(|_| Error::Bad("central directory too large".to_string()))?;
+            index.push((name_hash(name), at32));
+            if at - released >= RELEASE_STEP {
+                release(m, start + released, at - released);
+                released = at;
+            }
+        }
+        release(m, start + released, cd.len() - released);
+        index.sort_unstable();
+        let mut starts = vec![0u32; (1 << 16) + 1];
+        for (h, _) in &index {
+            starts[(h >> 16) as usize + 1] += 1;
+        }
+        for i in 1..starts.len() {
+            starts[i] += starts[i - 1];
+        }
+        Ok(Named {
+            starts,
+            lows: index.iter().map(|(h, _)| *h as u16).collect(),
+            offsets: index.iter().map(|(_, at)| *at).collect(),
+            found: Mutex::default(),
+        })
+    }
+
+    /// The records whose name has the hash `key`, in the order of the directory.
+    fn records_of(&self, key: u32) -> &[u32] {
+        let high = (key >> 16) as usize;
+        let (from, to) = (self.starts[high] as usize, self.starts[high + 1] as usize);
+        let lows = &self.lows[from..to];
+        let low = key as u16;
+        let first = from + lows.partition_point(|l| *l < low);
+        let end = from + lows.partition_point(|l| *l <= low);
+        &self.offsets[first..end]
+    }
+}
+
+/// A hash of a name that does not tell case or the two slashes apart (FNV-1a).
+fn name_hash(name: &[u8]) -> u32 {
+    name.iter().fold(0x811c_9dc5, |h, &b| {
+        let b = if b == b'\\' {
+            b'/'
+        } else {
+            b.to_ascii_lowercase()
+        };
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    })
+}
+
+/// Mapped pages gone through are given back in steps of this.
+pub(crate) const RELEASE_STEP: usize = 4 << 20;
+
+const FAULT_AROUND: usize = 64 << 10;
+
+/// Give mapped pages back: they are read from the file again if they are needed again.
+pub(crate) fn release(m: &[u8], at: usize, len: usize) {
+    if len == 0 {
+        return;
+    }
+    // the system maps the pages round the one that is touched too: take those back with it
+    let end = at
+        .saturating_add(len)
+        .saturating_add(FAULT_AROUND)
+        .min(m.len());
+    let Some(bytes) = m.get(at.saturating_sub(FAULT_AROUND)..end) else {
+        return;
+    };
+    if bytes.is_empty() {
+        return;
+    }
+    // from the start of the first page: both systems want whole pages
+    let extra = bytes.as_ptr() as usize % 4096;
+    let (from, len) = (bytes.as_ptr().wrapping_sub(extra), len + extra);
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn madvise(addr: *const u8, len: usize, advice: i32) -> i32;
+        }
+        const DONT_NEED: i32 = 4;
+        // SAFETY: inside a read-only mapping of a file (which starts on a page), so a page given back reads as before.
+        unsafe { madvise(from, len, DONT_NEED) };
+    }
+    #[cfg(windows)]
+    {
+        extern "system" {
+            fn VirtualUnlock(addr: *const u8, len: usize) -> i32;
+        }
+        // SAFETY: of pages that are not locked this changes nothing but takes them out of the working set.
+        unsafe { VirtualUnlock(from, len) };
+    }
+}
+
 /// Maps the archive for reading.
 pub(crate) fn map(path: &Path) -> Result<memmap2::Mmap> {
     let bad = |e: std::io::Error| Error::Bad(format!("{}: {}", path.display(), e));
@@ -295,9 +409,57 @@ impl P4k {
             by_name,
             lower: Mutex::new(HashMap::new()),
             by_base: Mutex::new(HashMap::new()),
+            named: None,
             key_candidates: OnceLock::new(),
             key: OnceLock::new(),
         })
+    }
+
+    /// Open for looking files up by name only, with a small part of the memory: 8 bytes an entry, and each entry is
+    /// parsed when first asked for. [`P4k::get`], [`P4k::find_path`], [`P4k::contains`], [`P4k::raw`] and
+    /// [`P4k::read`] work as ever; everything that goes through all entries finds none. The mapped pages read are
+    /// given back to the system.
+    pub fn open_named(path: impl AsRef<Path>) -> Result<P4k> {
+        let path = path.as_ref().to_path_buf();
+        let mmap = map(&path)?;
+        let named = Named::new(&mmap)?;
+        Ok(P4k {
+            path,
+            mmap,
+            entries: Vec::new(),
+            by_name: HashMap::new(),
+            lower: Mutex::new(HashMap::new()),
+            by_ext: HashMap::new(),
+            by_base: Mutex::new(HashMap::new()),
+            named: Some(named),
+            key_candidates: OnceLock::new(),
+            key: OnceLock::new(),
+        })
+    }
+
+    /// The entry of an archive opened by name whose name `is` accepts; `name` in any case leads to it.
+    fn lookup(&self, named: &Named, name: &str, is: impl Fn(&str) -> bool) -> Option<&Entry> {
+        let (start, cd) = central_directory(&self.mmap).ok()?;
+        let key = name_hash(name.as_bytes());
+        // the last record of a repeated name wins, as in the index of every entry
+        let mut hit = None;
+        for &at in named.records_of(key) {
+            let raw = record_name(cd, at as usize)?;
+            if is(&String::from_utf8_lossy(raw).replace('\\', "/")) {
+                hit = Some(at);
+            }
+            release(&self.mmap, start + at as usize, 46 + raw.len());
+        }
+        let at = hit?;
+        let mut found = named.found.lock().unwrap();
+        let entry: *const Entry = &**found.entry(at).or_insert_with(|| {
+            let entry = Box::new(parse_record(cd, at as usize));
+            release(&self.mmap, start + at as usize, 46 + entry.name.len());
+            entry
+        });
+        // SAFETY: the entry is boxed, never changed and never removed while `self` lives, so it stays where it is
+        // after the lock is let go and whatever else is added.
+        Some(unsafe { &*entry })
     }
 
     // ---------------------------------------------------------------- index
@@ -355,11 +517,14 @@ impl P4k {
     // ---------------------------------------------------------------- lookups
     /// Entry by exact (case-sensitive) archive name.
     pub fn get(&self, name: &str) -> Option<&Entry> {
+        if let Some(named) = &self.named {
+            return self.lookup(named, name, |is| is == name);
+        }
         self.by_name.get(name).map(|&i| &self.entries[i])
     }
 
     pub fn contains(&self, name: &str) -> bool {
-        self.by_name.contains_key(name)
+        self.get(name).is_some()
     }
 
     /// Entries whose lowercase path contains `needle` (and ends with one of `suffixes`, lowercase).
@@ -480,6 +645,9 @@ impl P4k {
         } else if !(rel.starts_with("data/") || rel.starts_with("engine/")) {
             rel = format!("data/{}", rel);
         }
+        if let Some(named) = &self.named {
+            return self.lookup(named, &rel, |is| ends_with_ci(is, ext) && lower(is) == rel);
+        }
         let li = self.lower_index(ext);
         li.map.get(&rel).map(|&i| &self.entries[i])
     }
@@ -508,12 +676,28 @@ impl P4k {
             .ok_or_else(|| fail("no key candidate"))
     }
 
+    /// Give back every mapped page read so far (see [`P4k::open_named`]): they are read from the file again when
+    /// needed. For between pieces of work, as [`P4k::raw`] leaves what it hands out mapped.
+    pub fn release_pages(&self) {
+        release(&self.mmap, 0, self.mmap.len());
+    }
+
     /// The entry's stored bytes (compressed, still encrypted if flagged), straight from the memory map.
     pub fn raw(&self, entry: &Entry) -> Result<&[u8]> {
         Ok(&self.mmap[data_range(&self.mmap, entry)?])
     }
 
     pub fn read(&self, entry: &Entry) -> Result<Vec<u8>> {
+        let out = self.unpack(entry);
+        if self.named.is_some() {
+            if let Ok(range) = data_range(&self.mmap, entry) {
+                release(&self.mmap, range.start, range.len());
+            }
+        }
+        out
+    }
+
+    fn unpack(&self, entry: &Entry) -> Result<Vec<u8>> {
         let raw = self.raw(entry)?;
         let dec;
         let data: &[u8] = if entry.encrypted() {

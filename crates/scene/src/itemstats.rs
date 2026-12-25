@@ -216,8 +216,8 @@ impl<'a> ItemStats<'a> {
     /// Entity class record decoded to `maxdepth` levels as a JSON dict, or None.
     pub fn record(&self, cls: &str, depth: usize) -> Option<Value> {
         let d = self.items.datacore()?;
-        let ids = d.record_index().get(&format!("{}{}", RECORD, cls))?;
-        let rec = d.record(*ids.first()?).ok()?;
+        let id = d.records_named(&format!("{}{}", RECORD, cls)).next()?;
+        let rec = d.record(id).ok()?;
         d.record_data(&rec, depth).ok().map(|v| v.to_json())
     }
 
@@ -225,8 +225,8 @@ impl<'a> ItemStats<'a> {
     /// that asks many records about one or two of them.
     pub fn record_of(&self, cls: &str, names: &[&str], depth: usize) -> Option<Value> {
         let d = self.items.datacore()?;
-        let ids = d.record_index().get(&format!("{}{}", RECORD, cls))?;
-        let rec = d.record(*ids.first()?).ok()?;
+        let id = d.records_named(&format!("{}{}", RECORD, cls)).next()?;
+        let rec = d.record(id).ok()?;
         let components = d.record_components(&rec, names, depth).ok()?;
         let components: Vec<Value> = components.iter().map(|c| c.to_json()).collect();
         Some(json!({ "Components": components }))

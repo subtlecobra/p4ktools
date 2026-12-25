@@ -12,12 +12,12 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::ops::Deref;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::json;
 
 use crate::error::*;
+use crate::pages::{Pages, Source};
 
 /// The steps to read one struct: per wanted field its kind, offset and size.
 type Plan = Vec<(WalkKind, usize, usize)>;
@@ -323,19 +323,43 @@ pub enum WalkKind {
     Classes,
 }
 
-/// The bytes of a DataCore file: owned, or shared with a holder that keeps them elsewhere (a mapped file, whose pages the
-/// system can take back and read again).
+fn hash(bytes: &[u8]) -> u32 {
+    bytes.iter().fold(0x811c_9dc5, |h, &b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    })
+}
+
+/// The records of `index` (sorted) under the hash of `key`, in order.
+fn hashed<'a>(index: &'a [(u32, u32)], key: &[u8]) -> impl Iterator<Item = usize> + 'a {
+    let key = hash(key);
+    index[index.partition_point(|(h, _)| *h < key)..]
+        .iter()
+        .take_while(move |(h, _)| *h == key)
+        .map(|&(_, i)| i as usize)
+}
+
+/// The bytes of a DataCore file, or those of them at hand.
 enum Backing {
     Owned(Vec<u8>),
     Shared(Arc<dyn AsRef<[u8]> + Send + Sync>),
+    /// Only the pages asked for, see [`Dcb::open_paged`].
+    Paged(Mutex<Pages>),
 }
 
-impl Deref for Backing {
-    type Target = [u8];
-    fn deref(&self) -> &[u8] {
+impl Backing {
+    /// The whole file, unless it is read by pages.
+    fn whole(&self) -> Option<&[u8]> {
         match self {
-            Backing::Owned(v) => v,
-            Backing::Shared(a) => (**a).as_ref(),
+            Backing::Owned(v) => Some(v),
+            Backing::Shared(a) => Some((**a).as_ref()),
+            Backing::Paged(_) => None,
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Backing::Paged(p) => p.lock().unwrap().len(),
+            _ => self.whole().map_or(0, <[u8]>::len),
         }
     }
 }
@@ -363,8 +387,8 @@ pub struct Dcb {
     sdefs: Vec<StructDef>,
     pdefs: Vec<PropDef>,
     /// all properties of each struct in data order: base struct's first, then own
-    props: Vec<Vec<PropDef>>,
-    layouts: Vec<Vec<Layout>>,
+    props: Vec<OnceLock<Vec<PropDef>>>,
+    layouts: Vec<OnceLock<Vec<Layout>>>,
     sizes: Vec<Option<usize>>,
     /// struct index -> (first instance offset, instance count)
     bases: HashMap<u32, (usize, usize)>,
@@ -374,12 +398,178 @@ pub struct Dcb {
     plans: Mutex<HashMap<usize, Plan>>,
     /// cache slot for `itemwear::floor_paths` (computed once per reader)
     pub floor_paths: OnceLock<HashSet<String>>,
+    /// (hash of the name, record) and (hash of the GUID text, record), each sorted
+    by_name: OnceLock<Vec<(u32, u32)>>,
+    by_guid: OnceLock<Vec<(u32, u32)>>,
 }
 
 impl Dcb {
     /// Parse the header and the definition tables of a version 8 DataCore file.
     pub fn open(buf: Vec<u8>) -> Result<Dcb> {
         Self::open_backing(Backing::Owned(buf))
+    }
+
+    /// Read the file a few pages at a time instead of holding it: `open` gives its `len` bytes from the start. The
+    /// definition tables, the record table and the names are read now. Anything else reads as empty until it was
+    /// fetched, so read values through [`Dcb::complete`].
+    pub fn open_paged(len: usize, open: Source) -> Result<Dcb> {
+        let mut pages = Pages::new(len, open);
+        let fetch = |pages: &mut Pages| {
+            pages
+                .fetch()
+                .map_err(|e| Error::msg(format!("reading the DataCore file: {}", e)))
+        };
+        pages.want(0..HDR);
+        fetch(&mut pages)?;
+        let mut h = [0u32; 30];
+        for (i, v) in h.iter_mut().enumerate() {
+            let mut b = [0; 4];
+            pages
+                .read(4 * i, &mut b)
+                .ok_or_else(|| Error::msg("ValueError: DataCore file is truncated"))?;
+            *v = u32::from_le_bytes(b);
+        }
+        let n = |i: usize| h[i] as usize;
+        let tables = HDR
+            + n(4) * STRUCT_SZ
+            + n(5) * PROP_SZ
+            + n(6) * ENUM_SZ
+            + n(7) * MAP_SZ
+            + n(8) * REC_SZ;
+        let values: usize = VALUE_ORDER.iter().map(|(_, hi, sz)| n(9 + hi) * sz).sum();
+        let names = tables + values + n(28);
+        pages.want(0..tables);
+        pages.want(names..names.saturating_add(n(29)));
+        fetch(&mut pages)?;
+        let dcb = Self::open_backing(Backing::Paged(Mutex::new(pages)))?;
+        // the record table and the names are done with once records can be found: a few of their pages are read
+        // again when a record is read
+        dcb.by_name();
+        dcb.by_guid();
+        if let Backing::Paged(pages) = &dcb.m {
+            let mut pages = pages.lock().unwrap();
+            pages.forget(dcb.rec_off..dcb.rec_off + dcb.n_rec * REC_SZ);
+            pages.forget(dcb.blob_off..dcb.data_off);
+        }
+        Ok(dcb)
+    }
+
+    fn by_name(&self) -> &[(u32, u32)] {
+        self.by_name.get_or_init(|| {
+            let mut index: Vec<(u32, u32)> = (0..self.n_rec)
+                .filter_map(|i| Some((hash(self.record_name(i).ok()?.as_bytes()), i as u32)))
+                .collect();
+            index.sort_unstable();
+            index
+        })
+    }
+
+    fn by_guid(&self) -> &[(u32, u32)] {
+        self.by_guid.get_or_init(|| {
+            let mut index: Vec<(u32, u32)> = (0..self.n_rec)
+                .filter_map(|i| {
+                    let guid = guid_str(&self.record_guid_array(i).ok()?);
+                    Some((hash(guid.as_bytes()), i as u32))
+                })
+                .collect();
+            index.sort_unstable();
+            index
+        })
+    }
+
+    /// The records called `name`, in order: what [`Dcb::record_index`] gives, without holding every name.
+    pub fn records_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = usize> + 'a {
+        hashed(self.by_name(), name.as_bytes())
+            .filter(move |&i| self.record_name(i).is_ok_and(|n| n == name))
+    }
+
+    /// The record with the GUID `guid` (its text); the later one when two have it.
+    pub fn record_of_guid(&self, guid: &str) -> Option<usize> {
+        hashed(self.by_guid(), guid.as_bytes())
+            .filter(|&i| {
+                self.record_guid_array(i)
+                    .is_ok_and(|g| guid_str(&g) == guid)
+            })
+            .last()
+    }
+
+    /// Run `read` until everything it asked of a paged file was at hand, fetching what was missing between runs, and
+    /// give the last run's result. `read` must not keep anything from one run to the next. With a file held whole it
+    /// runs once.
+    pub fn complete<T>(&self, mut read: impl FnMut() -> T) -> Result<T> {
+        // each pass follows the pointers one step further than the one before
+        for _ in 0..256 {
+            let out = read();
+            let Backing::Paged(pages) = &self.m else {
+                return Ok(out);
+            };
+            let mut pages = pages.lock().unwrap();
+            if !pages.missed() {
+                return Ok(out);
+            }
+            pages
+                .fetch()
+                .map_err(|e| Error::msg(format!("reading the DataCore file: {}", e)))?;
+        }
+        Err(Error::msg("DataCore file: too many passes"))
+    }
+
+    /// `len` bytes at `at`. Of a paged file, bytes not fetched yet read as zeroes and are noted.
+    fn get(&self, at: usize, len: usize) -> Result<Cow<'_, [u8]>> {
+        let end = at
+            .checked_add(len)
+            .filter(|end| *end <= self.m.len())
+            .ok_or_else(|| Error::msg(format!("offset {} out of range", at)))?;
+        Ok(match &self.m {
+            Backing::Paged(pages) => {
+                let mut out = vec![0; len];
+                pages.lock().unwrap().read(at, &mut out);
+                Cow::Owned(out)
+            }
+            whole => Cow::Borrowed(&whole.whole().unwrap_or_default()[at..end]),
+        })
+    }
+
+    fn array<const N: usize>(&self, at: usize) -> Result<[u8; N]> {
+        let mut out = [0; N];
+        match &self.m {
+            Backing::Paged(pages) => {
+                if at.checked_add(N).is_none_or(|end| end > self.m.len()) {
+                    return Err(Error::msg(format!("offset {} out of range", at)));
+                }
+                pages.lock().unwrap().read(at, &mut out);
+            }
+            whole => out.copy_from_slice(self.get_whole(whole, at, N)?),
+        }
+        Ok(out)
+    }
+
+    fn get_whole<'a>(&self, whole: &'a Backing, at: usize, len: usize) -> Result<&'a [u8]> {
+        at.checked_add(len)
+            .and_then(|end| whole.whole()?.get(at..end))
+            .ok_or_else(|| Error::msg(format!("offset {} out of range", at)))
+    }
+
+    fn u8(&self, at: usize) -> Result<u8> {
+        Ok(self.array::<1>(at)?[0])
+    }
+
+    fn u16(&self, at: usize) -> Result<u16> {
+        Ok(u16::from_le_bytes(self.array(at)?))
+    }
+
+    fn u32(&self, at: usize) -> Result<u32> {
+        Ok(u32::from_le_bytes(self.array(at)?))
+    }
+
+    fn u64(&self, at: usize) -> Result<u64> {
+        Ok(u64::from_le_bytes(self.array(at)?))
+    }
+
+    /// Whether the value of `len` bytes at `at` has still to be fetched.
+    fn pending(&self, at: usize, len: usize) -> bool {
+        matches!(&self.m, Backing::Paged(p) if at.saturating_add(len) <= self.m.len()
+            && !p.lock().unwrap().want(at..at + len))
     }
 
     /// Like `open`, over bytes that stay with their holder (for example a mapped file): the reader keeps none of its own.
@@ -389,7 +579,18 @@ impl Dcb {
 
     fn open_backing(buf: Backing) -> Result<Dcb> {
         let h: Vec<u32> = (0..30)
-            .map(|i| u32_at(&buf, 4 * i))
+            .map(|i| match &buf {
+                Backing::Paged(pages) => {
+                    let mut b = [0; 4];
+                    pages
+                        .lock()
+                        .unwrap()
+                        .read(4 * i, &mut b)
+                        .ok_or_else(|| Error::msg("ValueError: DataCore file is truncated"))?;
+                    Ok(u32::from_le_bytes(b))
+                }
+                whole => u32_at(whole.whole().unwrap_or_default(), 4 * i),
+            })
             .collect::<Result<_>>()?;
         if h[1] != 8 {
             return Err(Error::msg(format!(
@@ -462,6 +663,8 @@ impl Dcb {
             rec_index: OnceLock::new(),
             plans: Mutex::new(HashMap::new()),
             floor_paths: OnceLock::new(),
+            by_name: OnceLock::new(),
+            by_guid: OnceLock::new(),
         };
         d.load_defs()?;
         Ok(d)
@@ -471,45 +674,77 @@ impl Dcb {
         let mut sdefs = Vec::with_capacity(self.n_struct);
         for i in 0..self.n_struct {
             let o = self.struct_off + i * STRUCT_SZ;
-            let n = u32_at(&self.m, o)?;
+            let n = self.u32(o)?;
             sdefs.push(StructDef {
                 name: self.blob(n)?.into_owned(),
-                parent: u32_at(&self.m, o + 4)? as i32,
-                count: u16_at(&self.m, o + 8)?,
-                first: u16_at(&self.m, o + 10)?,
-                node_type: u32_at(&self.m, o + 12)?,
+                parent: self.u32(o + 4)? as i32,
+                count: self.u16(o + 8)?,
+                first: self.u16(o + 10)?,
+                node_type: self.u32(o + 12)?,
             });
         }
         let mut pdefs = Vec::with_capacity(self.n_prop);
         for i in 0..self.n_prop {
             let o = self.prop_off + i * PROP_SZ;
-            let n = u32_at(&self.m, o)?;
+            let n = self.u32(o)?;
             pdefs.push(PropDef {
                 name: self.blob(n)?.into_owned(),
-                s: u16_at(&self.m, o + 4)?,
-                t: u16_at(&self.m, o + 6)?,
-                c: u16_at(&self.m, o + 8)?,
+                s: self.u16(o + 4)?,
+                t: self.u16(o + 6)?,
+                c: self.u16(o + 8)?,
             });
         }
         self.sdefs = sdefs;
         self.pdefs = pdefs;
-        // properties in data order (base first); memoised, parents resolved on demand
-        let mut props: Vec<Option<Vec<PropDef>>> = vec![None; self.n_struct];
-        for si in 0..self.n_struct {
-            self.resolve_props(si, &mut props, 0);
-        }
-        self.props = props.into_iter().map(|p| p.unwrap_or_default()).collect();
+        // the properties and layout of a struct are put together when first asked for: all of them are tens of MB
+        self.props = (0..self.n_struct).map(|_| OnceLock::new()).collect();
+        self.layouts = (0..self.n_struct).map(|_| OnceLock::new()).collect();
         // sizes (memoised recursion over inline classes)
         let mut sizes: Vec<Option<Option<usize>>> = vec![None; self.n_struct];
         for si in 0..self.n_struct {
             self.resolve_size(si, &mut sizes, 0);
         }
         self.sizes = sizes.into_iter().map(|s| s.flatten()).collect();
-        let mut layouts = Vec::with_capacity(self.n_struct);
-        for si in 0..self.n_struct {
+        // instance bases, in mapping order
+        let mut b = self.data_off;
+        for k in 0..self.n_map {
+            let cnt = self.u32(self.map_off + k * MAP_SZ)? as usize;
+            let si = self.u32(self.map_off + k * MAP_SZ + 4)?;
+            self.bases.insert(si, (b, cnt));
+            b += cnt * self.struct_size(si as usize).unwrap_or(0);
+        }
+        self.data_end = b;
+        Ok(())
+    }
+
+    /// The properties struct `si` adds to its base's.
+    fn declared(&self, si: usize) -> impl Iterator<Item = &PropDef> {
+        let d = &self.sdefs[si];
+        (0..d.count as usize).filter_map(move |k| self.pdefs.get(d.first as usize + k))
+    }
+
+    /// `si` and its bases, the outermost base first.
+    fn lineage(&self, si: usize) -> Vec<usize> {
+        let mut out = vec![si];
+        let mut at = si;
+        while let Ok(parent) = usize::try_from(self.sdefs[at].parent) {
+            if parent >= self.n_struct || out.len() > 64 {
+                break;
+            }
+            out.push(parent);
+            at = parent;
+        }
+        out.reverse();
+        out
+    }
+
+    fn layout(&self, si: usize) -> Option<&[Layout]> {
+        let cell = self.layouts.get(si)?;
+        Some(cell.get_or_init(|| {
             let mut off = 0usize;
-            let mut lay = Vec::with_capacity(self.props[si].len());
-            for p in &self.props[si] {
+            let props = self.props(si).unwrap_or_default();
+            let mut lay = Vec::with_capacity(props.len());
+            for p in props {
                 lay.push(Layout {
                     name: p.name.clone(),
                     s: p.s,
@@ -525,37 +760,8 @@ impl Dcb {
                     inline_size(p.t).unwrap_or(0)
                 };
             }
-            layouts.push(lay);
-        }
-        self.layouts = layouts;
-        // instance bases, in mapping order
-        let mut b = self.data_off;
-        for k in 0..self.n_map {
-            let cnt = u32_at(&self.m, self.map_off + k * MAP_SZ)? as usize;
-            let si = u32_at(&self.m, self.map_off + k * MAP_SZ + 4)?;
-            self.bases.insert(si, (b, cnt));
-            b += cnt * self.struct_size(si as usize).unwrap_or(0);
-        }
-        self.data_end = b;
-        Ok(())
-    }
-
-    fn resolve_props(&self, si: usize, memo: &mut Vec<Option<Vec<PropDef>>>, depth: usize) {
-        if memo[si].is_some() || depth > 64 {
-            return;
-        }
-        let d = &self.sdefs[si];
-        let mut p = vec![];
-        if d.parent >= 0 && (d.parent as usize) < self.n_struct {
-            self.resolve_props(d.parent as usize, memo, depth + 1);
-            p = memo[d.parent as usize].clone().unwrap_or_default();
-        }
-        for k in 0..d.count as usize {
-            if let Some(pd) = self.pdefs.get(d.first as usize + k) {
-                p.push(pd.clone());
-            }
-        }
-        memo[si] = Some(p);
+            lay
+        }))
     }
 
     fn resolve_size(
@@ -571,17 +777,22 @@ impl Dcb {
             return None;
         }
         let mut z = Some(0usize);
-        for p in &self.props[si] {
-            let add = if p.c != CONV_SINGLE {
+        let props: Vec<(u16, u16, u16)> = self
+            .lineage(si)
+            .into_iter()
+            .flat_map(|s| self.declared(s).map(|p| (p.s, p.t, p.c)))
+            .collect();
+        for (s, t, c) in props {
+            let add = if c != CONV_SINGLE {
                 Some(8)
-            } else if p.t == T_CLASS {
-                if (p.s as usize) < self.n_struct {
-                    self.resolve_size(p.s as usize, memo, depth + 1)
+            } else if t == T_CLASS {
+                if (s as usize) < self.n_struct {
+                    self.resolve_size(s as usize, memo, depth + 1)
                 } else {
                     None
                 }
             } else {
-                inline_size(p.t)
+                inline_size(t)
             };
             z = match (z, add) {
                 (Some(a), Some(b)) => Some(a + b),
@@ -592,23 +803,32 @@ impl Dcb {
         z
     }
 
-    /// The whole file.
+    /// The whole file; empty when it is read by pages.
     pub fn bytes(&self) -> &[u8] {
-        &self.m
+        self.m.whole().unwrap_or_default()
     }
 
     // ---- strings ------------------------------------------------------------------------------
     fn cstr(&self, base: usize, len: usize, off: u32) -> Result<Cow<'_, str>> {
         let start = base + off as usize;
         let limit = (base + len).min(self.m.len());
-        let hay = self
-            .m
-            .get(start..limit)
-            .ok_or_else(|| Error::msg("string offset out of range"))?;
-        let end = hay
-            .iter()
-            .position(|&b| b == 0)
-            .ok_or_else(|| Error::msg("unterminated string"))?;
+        let unterminated = || Error::msg("unterminated string");
+        if start > limit {
+            return Err(Error::msg("string offset out of range"));
+        }
+        let whole = match &self.m {
+            Backing::Paged(pages) => {
+                let pages = pages.lock().unwrap();
+                return Ok(match pages.until_zero(start, limit) {
+                    Some(text) => Cow::Owned(String::from_utf8_lossy(&text).into_owned()),
+                    None if pages.missed() => Cow::Borrowed(""),
+                    None => return Err(unterminated()),
+                });
+            }
+            whole => whole.whole().unwrap_or_default(),
+        };
+        let hay = &whole[start..limit];
+        let end = hay.iter().position(|&b| b == 0).ok_or_else(unterminated)?;
         Ok(String::from_utf8_lossy(&hay[..end]))
     }
 
@@ -646,10 +866,16 @@ impl Dcb {
 
     /// All properties of struct `si` in data order: base struct's first, then own.
     pub fn props(&self, si: usize) -> Result<&[PropDef]> {
-        self.props
+        let cell = self
+            .props
             .get(si)
-            .map(|v| v.as_slice())
-            .ok_or_else(|| Error::msg(format!("IndexError: struct {}", si)))
+            .ok_or_else(|| Error::msg(format!("IndexError: struct {}", si)))?;
+        Ok(cell.get_or_init(|| {
+            self.lineage(si)
+                .into_iter()
+                .flat_map(|s| self.declared(s).cloned())
+                .collect()
+        }))
     }
 
     pub fn struct_size(&self, si: usize) -> Result<usize> {
@@ -666,12 +892,12 @@ impl Dcb {
             return Err(Error::msg(format!("IndexError: enum {}", i)));
         }
         let o = self.enum_off + i * ENUM_SZ;
-        let n = u32_at(&self.m, o)?;
-        let cnt = u16_at(&self.m, o + 4)? as usize;
-        let first = u16_at(&self.m, o + 6)? as usize;
+        let n = self.u32(o)?;
+        let cnt = self.u16(o + 4)? as usize;
+        let first = self.u16(o + 6)? as usize;
         let mut opts = vec![];
         for k in 0..cnt {
-            let so = u32_at(&self.m, self.arr_off[ENUMOPT] + 4 * (first + k))?;
+            let so = self.u32(self.arr_off[ENUMOPT] + 4 * (first + k))?;
             opts.push(self.blob(so)?.into_owned());
         }
         Ok((self.blob(n)?.into_owned(), opts))
@@ -706,30 +932,33 @@ impl Dcb {
 
     pub fn record(&self, i: usize) -> Result<Record> {
         let o = self.rec_at(i)?;
-        let si = u32_at(&self.m, o + 12)?;
+        if self.pending(o, REC_SZ) {
+            return Err(Error::msg(format!("record {} is not read yet", i)));
+        }
+        let si = self.u32(o + 12)?;
         Ok(Record {
             index: i,
-            name: self.blob(u32_at(&self.m, o)?)?.into_owned(),
-            file: self.text(u32_at(&self.m, o + 4)?)?.into_owned(),
-            tag: self.blob(u32_at(&self.m, o + 8)?)?.into_owned(),
+            name: self.blob(self.u32(o)?)?.into_owned(),
+            file: self.text(self.u32(o + 4)?)?.into_owned(),
+            tag: self.blob(self.u32(o + 8)?)?.into_owned(),
             struct_idx: si,
             struct_name: self.struct_name(si as usize)?.to_string(),
-            guid: guid_str(&self.m[o + 16..o + 32]),
-            instance: u16_at(&self.m, o + 32)?,
-            size_field: u16_at(&self.m, o + 34)?,
+            guid: guid_str(&self.get(o + 16, 16)?),
+            instance: self.u16(o + 32)?,
+            size_field: self.u16(o + 34)?,
         })
     }
 
     /// Record name (blob string) of record `i`.
     pub fn record_name(&self, i: usize) -> Result<Cow<'_, str>> {
         let o = self.rec_at(i)?;
-        self.blob(u32_at(&self.m, o)?)
+        self.blob(self.u32(o)?)
     }
 
     /// Record file path (text string) of record `i`.
     pub fn record_file(&self, i: usize) -> Result<Cow<'_, str>> {
         let o = self.rec_at(i)?;
-        self.text(u32_at(&self.m, o + 4)?)
+        self.text(self.u32(o + 4)?)
     }
 
     /// `{record name: [record index]}` for every record (one pass over the record table), cached.
@@ -761,18 +990,25 @@ impl Dcb {
     }
 
     /// The 16 stored GUID bytes of record `i` (compare with the bytes of a reference; `guid_str` makes the text).
+    /// Empty for a file read by pages: use [`Dcb::record_guid_array`].
     pub fn record_guid_bytes(&self, i: usize) -> Result<&[u8]> {
         let o = self.rec_at(i)?;
-        Ok(&self.m[o + 16..o + 32])
+        self.m
+            .whole()
+            .map(|m| &m[o + 16..o + 32])
+            .ok_or_else(|| Error::msg("the DataCore file is read by pages"))
+    }
+
+    /// The same bytes, however the file is read.
+    pub fn record_guid_array(&self, i: usize) -> Result<[u8; 16]> {
+        let o = self.rec_at(i)?;
+        self.array(o + 16)
     }
 
     /// (struct index, instance index) of record `i`'s main instance.
     pub fn record_root(&self, i: usize) -> Result<(usize, usize)> {
         let o = self.rec_at(i)?;
-        Ok((
-            u32_at(&self.m, o + 12)? as usize,
-            u16_at(&self.m, o + 32)? as usize,
-        ))
+        Ok((self.u32(o + 12)? as usize, self.u16(o + 32)? as usize))
     }
 
     // ---- value decoding -----------------------------------------------------------------------
@@ -787,33 +1023,31 @@ impl Dcb {
     /// Decode one inline non-class value of data type `t` at absolute offset `off`.  Strong / weak / reference values stay tuples
     /// (`Strong(struct, instance)`, `Ref(n, guid)`), enums and strings are text.
     pub fn value_at(&self, t: u16, off: usize) -> Result<Value> {
-        let m = &self.m;
+        let size = match t {
+            T_REF => 20,
+            T_GUID => 16,
+            _ => inline_size(t).unwrap_or(0),
+        };
+        if self.pending(off, size) {
+            return Ok(Value::Null);
+        }
         Ok(match t {
-            T_BOOL => Value::Bool(u8_at(m, off)? != 0),
-            T_I8 => Value::Int(u8_at(m, off)? as i8 as i64),
-            T_I16 => Value::Int(i16_at(m, off)? as i64),
-            T_I32 => Value::Int(u32_at(m, off)? as i32 as i64),
-            T_I64 => Value::Int(i64_at(m, off)?),
-            T_U8 => Value::UInt(u8_at(m, off)? as u64),
-            T_U16 => Value::UInt(u16_at(m, off)? as u64),
-            T_U32 => Value::UInt(u32_at(m, off)? as u64),
-            T_U64 => Value::UInt(u64_at(m, off)?),
-            T_F32 => Value::Float(f32_at(m, off)?),
-            T_F64 => Value::Float(f64_at(m, off)?),
-            T_STRING | T_LOCALE | T_ENUM => Value::Str(self.text(u32_at(m, off)?)?.into_owned()),
-            T_GUID => Value::Guid(guid_str(
-                m.get(off..off + 16)
-                    .ok_or_else(|| Error::msg("guid out of range"))?,
-            )),
-            T_STRONG => Value::Strong(u32_at(m, off)?, u32_at(m, off + 4)?),
-            T_WEAK => Value::Weak(u32_at(m, off)?, u32_at(m, off + 4)?),
-            T_REF => Value::Ref(
-                u32_at(m, off)?,
-                guid_str(
-                    m.get(off + 4..off + 20)
-                        .ok_or_else(|| Error::msg("guid out of range"))?,
-                ),
-            ),
+            T_BOOL => Value::Bool(self.u8(off)? != 0),
+            T_I8 => Value::Int(self.u8(off)? as i8 as i64),
+            T_I16 => Value::Int(self.u16(off)? as i16 as i64),
+            T_I32 => Value::Int(self.u32(off)? as i32 as i64),
+            T_I64 => Value::Int(self.u64(off)? as i64),
+            T_U8 => Value::UInt(self.u8(off)? as u64),
+            T_U16 => Value::UInt(self.u16(off)? as u64),
+            T_U32 => Value::UInt(self.u32(off)? as u64),
+            T_U64 => Value::UInt(self.u64(off)?),
+            T_F32 => Value::Float(f64::from(f32::from_bits(self.u32(off)?))),
+            T_F64 => Value::Float(f64::from_bits(self.u64(off)?)),
+            T_STRING | T_LOCALE | T_ENUM => Value::Str(self.text(self.u32(off)?)?.into_owned()),
+            T_GUID => Value::Guid(guid_str(&self.get(off, 16)?)),
+            T_STRONG => Value::Strong(self.u32(off)?, self.u32(off + 4)?),
+            T_WEAK => Value::Weak(self.u32(off)?, self.u32(off + 4)?),
+            T_REF => Value::Ref(self.u32(off)?, guid_str(&self.get(off + 4, 16)?)),
             _ => return Err(Error::msg(format!("KeyError: inline type {:#x}", t))),
         })
     }
@@ -825,10 +1059,7 @@ impl Dcb {
 
     /// (count, first index) of an array property stored at `off`.
     pub fn array_header(&self, off: usize) -> Result<(usize, usize)> {
-        Ok((
-            u32_at(&self.m, off)? as usize,
-            u32_at(&self.m, off + 4)? as usize,
-        ))
+        Ok((self.u32(off)? as usize, self.u32(off + 4)? as usize))
     }
 
     /// Values of the simple (non-class) array elements `first .. first+count` of data type `t`.
@@ -1037,8 +1268,7 @@ impl Dcb {
             );
             return Ok(());
         }
-        let ptr =
-            |o: usize| -> Result<(u32, u32)> { Ok((u32_at(&self.m, o)?, u32_at(&self.m, o + 4)?)) };
+        let ptr = |o: usize| -> Result<(u32, u32)> { Ok((self.u32(o)?, self.u32(o + 4)?)) };
         for p in props {
             if p.c != CONV_SINGLE {
                 let (cnt, first) = self.array_header(off)?;
@@ -1178,9 +1408,7 @@ impl Dcb {
 
     /// `[(name, struct/enum index, data type, conversion, byte offset)]` of struct `si` in data order (base struct first).
     pub fn prop_layout(&self, si: usize) -> Result<&[Layout]> {
-        self.layouts
-            .get(si)
-            .map(|v| v.as_slice())
+        self.layout(si)
             .ok_or_else(|| Error::msg(format!("IndexError: struct {}", si)))
     }
 
@@ -1221,8 +1449,8 @@ impl Dcb {
             ("SGeometryResourceParams", data_in_root),
         ] {
             for (k, off) in self.iter_instance_offsets(cont)? {
-                let g = u32_at(&self.m, off + base + g_off)?;
-                let mt = u32_at(&self.m, off + base + m_off)?;
+                let g = self.u32(off + base + g_off)?;
+                let mt = self.u32(off + base + m_off)?;
                 out.push((
                     cont,
                     k,

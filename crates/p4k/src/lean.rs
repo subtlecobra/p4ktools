@@ -8,13 +8,13 @@
 use std::io::Read;
 use std::path::Path;
 
-use crate::archive::{
-    central_directory, data_range, map, parse_record, record_name, records, unpacker, Entry, Error,
-    Result,
-};
+use std::ops::Deref;
+use std::sync::Arc;
 
-/// Mapped pages are given back in steps of this.
-const STEP: usize = 4 << 20;
+use crate::archive::{
+    central_directory, data_range, map, parse_record, record_name, records, release, unpacker,
+    Entry, Error, Result, RELEASE_STEP,
+};
 
 pub struct Archive {
     mmap: memmap2::Mmap,
@@ -45,12 +45,12 @@ impl Archive {
                     found[i] = Some(parse_record(cd, at));
                 }
             }
-            if at - released >= STEP {
-                self.release(start + released, at - released);
+            if at - released >= RELEASE_STEP {
+                release(&self.mmap, start + released, at - released);
                 released = at;
             }
         }
-        self.release(start + released, cd.len() - released);
+        release(&self.mmap, start + released, cd.len() - released);
         Ok(found)
     }
 
@@ -61,20 +61,12 @@ impl Archive {
 
     /// The entry's contents, unpacked as they are read.
     pub fn reader(&self, entry: &Entry) -> Result<Box<dyn Read + '_>> {
-        if entry.encrypted() {
-            return Err(Error::Unreadable(format!("encrypted: {}", entry.name)));
-        }
-        let range = data_range(&self.mmap, entry)?;
-        if range.len() as u64 != entry.comp_size {
-            return Err(Error::Bad(format!("truncated: {}", entry.name)));
-        }
-        let packed = Packed {
-            archive: self,
-            at: range.start,
-            end: range.end,
-            released: range.start,
-        };
-        unpacker(entry, packed)
+        unpack(self, entry)
+    }
+
+    /// As [`Archive::reader`], for a reader that keeps the archive with it.
+    pub fn stream(self: Arc<Self>, entry: &Entry) -> Result<Box<dyn Read>> {
+        unpack(self, entry)
     }
 
     /// The whole of a small entry.
@@ -89,18 +81,26 @@ impl Archive {
         }
         Ok(out)
     }
+}
 
-    /// Give mapped pages back: they are read from the file again if they are needed again.
-    fn release(&self, at: usize, len: usize) {
-        #[cfg(unix)]
-        // SAFETY: the mapping is of a file and read only, so a page given back reads as before.
-        let _ = unsafe {
-            self.mmap
-                .unchecked_advise_range(memmap2::UncheckedAdvice::DontNeed, at, len)
-        };
-        #[cfg(not(unix))]
-        let _ = (at, len);
+fn unpack<'a>(
+    archive: impl Deref<Target = Archive> + 'a,
+    entry: &Entry,
+) -> Result<Box<dyn Read + 'a>> {
+    if entry.encrypted() {
+        return Err(Error::Unreadable(format!("encrypted: {}", entry.name)));
     }
+    let range = data_range(&archive.mmap, entry)?;
+    if range.len() as u64 != entry.comp_size {
+        return Err(Error::Bad(format!("truncated: {}", entry.name)));
+    }
+    let packed = Packed {
+        archive,
+        at: range.start,
+        end: range.end,
+        released: range.start,
+    };
+    unpacker(entry, packed)
 }
 
 fn folded(name: &[u8]) -> impl Iterator<Item = u8> + '_ {
@@ -114,20 +114,20 @@ fn folded(name: &[u8]) -> impl Iterator<Item = u8> + '_ {
 }
 
 /// The packed bytes of an entry, read out of the mapping.
-struct Packed<'a> {
-    archive: &'a Archive,
+struct Packed<A> {
+    archive: A,
     at: usize,
     end: usize,
     released: usize,
 }
 
-impl Read for Packed<'_> {
+impl<A: Deref<Target = Archive>> Read for Packed<A> {
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
         let n = out.len().min(self.end - self.at);
         out[..n].copy_from_slice(&self.archive.mmap[self.at..self.at + n]);
         self.at += n;
-        if self.at - self.released >= STEP || (n > 0 && self.at == self.end) {
-            self.archive.release(self.released, self.at - self.released);
+        if self.at - self.released >= RELEASE_STEP || (n > 0 && self.at == self.end) {
+            release(&self.archive.mmap, self.released, self.at - self.released);
             self.released = self.at;
         }
         Ok(n)
