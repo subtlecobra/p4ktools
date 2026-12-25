@@ -181,6 +181,41 @@ fn glass_refraction(s: &Sub) -> Option<Value> {
     )
 }
 
+/// The wear of a GlassPBR pane, which dulls (frosts, smudges) it: the wear smoothness map and {tile, base, mask, fall}, or None.
+///
+/// CONFIRMED (GlassPBR_PS): `w = clamp((clamp(base + (1-base)*amount) - COLOR0.a*mask) / fall)`, the gloss is multiplied by
+/// `lerp(1, smoothness(uv0 * tile).r, w^2)`; `amount` is the instance's wear.  EMPIRICAL: the map is TexSlot6.  None where a
+/// pane with no instance wear and a white vertex shows none (`base <= mask`).
+fn glass_wear(s: &Sub) -> Option<(&str, Value)> {
+    let map = s.texture("TexSlot6")?;
+    let p = &s.params;
+    let (base, mask) = (
+        num_param(p, "WearBlendBase", 0.0),
+        num_param(p, "WearBlendMask", 1.0),
+    );
+    (base > mask).then(|| {
+        (
+            map,
+            json!({"tile": num_param(p, "WearTiling", 1.0), "base": base, "mask": mask, "fall": num_param(p, "WearBlendFalloff", 1.0)}),
+        )
+    })
+}
+
+/// The %DECAL layer of a GlassPBR pane (labels, patterns painted on it): the decal map and {tile, smooth, f0}, or None.
+///
+/// CONFIRMED (GlassPBR_PS with %DECAL): the decal at uv0 * DecalTiling covers the pane as far as its alpha: it takes that share of
+/// what passes, is lit as a matte colour, and its reflectance and smoothness replace the pane's.  EMPIRICAL: the map is TexSlot13.
+fn glass_decal(s: &Sub) -> Option<(&str, Value)> {
+    if !gen_has(&s.gen_mask, "DECAL") {
+        return None;
+    }
+    let p = &s.params;
+    Some((
+        s.texture("TexSlot13")?,
+        json!({"tile": num_param(p, "DecalTiling", 1.0), "smooth": num_param(p, "DecalSmoothness", 1.0), "f0": num_param(p, "DecalReflectance", 0.04)}),
+    ))
+}
+
 /// A pane's own gloss (`shine`: Shininess as 0..1, which the normal map's smoothness multiplies), left out when the file says none.
 fn insert_pane_gloss(out: &mut Value, s: &Sub) {
     if s.shininess > 0.0 {
@@ -1558,8 +1593,8 @@ impl<'a> MatRegistry<'a> {
     /// %PER_VERTEX_TINT), F0 = Specular.r (grey), normal map TexSlot2 (INFERRED slot) sampled at uv * GlassTiling with v stretched
     /// by GlassVStretch; transmittance Tr = (1 - fresnel) * exp(-0.1 (1/tint - 1) L).  The blend is dual-source (INFERRED); the
     /// viewer draws a multiplicative pass for Tr and an additive pass for the reflection.  Dirt: see `glass_dirt`.  Thin film (system
-    /// texture, sc-45) and the tint palette (GL2000001 diff) are drawn.  Refraction: see `glass_refraction`.  Not drawn: emissive map / drop shadow, cracks, condensation,
-    /// frost, decal and the tint map.
+    /// texture, sc-45) and the tint palette (GL2000001 diff) are drawn.  Refraction: see `glass_refraction`.  Wear and decal: see `glass_wear`, `glass_decal`.  Not drawn: emissive map /
+    /// drop shadow, cracks and frost (their amount is per instance), condensation and the tint map.
     fn glass(&mut self, s: &Sub) -> Option<Value> {
         let p = &s.params;
         let n = s.texture("TexSlot2");
@@ -1606,6 +1641,12 @@ impl<'a> MatRegistry<'a> {
         if self.lazy_textures {
             if let Some(c) = self.glass_cracks(s) {
                 out["crack"] = c;
+            }
+            for (key, layer) in [("wear", glass_wear(s)), ("decal", glass_decal(s))] {
+                if let Some((map, mut numbers)) = layer {
+                    numbers["t"] = json!(self.texture(map, ""));
+                    out[key] = numbers;
+                }
             }
         }
         Some(out)
@@ -2914,6 +2955,36 @@ mod tests {
             Some(
                 json!({"dist": 0.5, "gloss": 1.0, "min": 0.0, "th": 0.02, "curv": 0.0, "glare": 0.0, "width": 0.0, "shine": 0.5})
             )
+        );
+    }
+
+    #[test]
+    fn a_pane_gives_its_wear_only_where_it_shows_and_its_decal_only_with_the_bit() {
+        let mut s = Sub {
+            textures: vec![
+                ("TexSlot6".into(), "w.tif".into()),
+                ("TexSlot13".into(), "d.tif".into()),
+            ],
+            params: vec![
+                ("WearBlendBase".into(), "0.5".into()),
+                ("WearBlendMask".into(), "0.25".into()),
+            ],
+            ..Sub::default()
+        };
+        assert_eq!(
+            glass_wear(&s),
+            Some((
+                "w.tif",
+                json!({"tile": 1.0, "base": 0.5, "mask": 0.25, "fall": 1.0})
+            ))
+        );
+        s.params[1].1 = "1".into();
+        assert_eq!(glass_wear(&s), None);
+        assert_eq!(glass_decal(&s), None);
+        s.gen_mask = "%DECAL".into();
+        assert_eq!(
+            glass_decal(&s),
+            Some(("d.tif", json!({"tile": 1.0, "smooth": 1.0, "f0": 0.04})))
         );
     }
 
