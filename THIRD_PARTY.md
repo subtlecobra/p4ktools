@@ -13,7 +13,8 @@ No third-party code is vendored. The following outside sources were used as refe
 * `crates/formats/src/wwise.rs` rebuilds Vorbis packets in the form described by ww2ogg (hcs64/ww2ogg); the codebooks are read
   from the user's own game executable (`crates/scene/src/wwise_codebooks.rs`), not bundled.
 * Runtime crates (crates.io): `memmap2`, `flate2` (zlib-rs backend), `zstd`, `rayon`, `serde_json`, `regex`, `base64`,
-  `indexmap`, `memchr`; see `Cargo.lock` for the full tree.
+  `indexmap`, `memchr`, `webp`; see `Cargo.lock` for the full tree. `webp` builds libwebp (Google, BSD 3-clause licence) from
+  the sources its `libwebp-sys` crate carries.
 
 ## Licence notices
 

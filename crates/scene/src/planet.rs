@@ -371,6 +371,12 @@ pub fn body_locations(p4k: &P4k, b: &BodyFiles) -> Result<Vec<Value>, String> {
 
 /// A map from `resolve_maps` as PNG at the largest level up to `max` pixels.
 pub fn map_png(p4k: &P4k, path: &str, max: usize) -> Option<Vec<u8>> {
+    let (w, h, rgba) = map_rgba(p4k, path, max)?;
+    Some(png_rgba(w as u32, h as u32, &rgba))
+}
+
+/// The pixels `map_png` encodes, as (width, height, RGBA).
+pub(crate) fn map_rgba(p4k: &P4k, path: &str, max: usize) -> Option<(usize, usize, Vec<u8>)> {
     let tex = DdsTexture::new(p4k, p4k.get(path)?, false).ok()?;
     if !dds::DECODABLE.contains(&tex.format.name) {
         return None;
@@ -380,7 +386,7 @@ pub fn map_png(p4k: &P4k, path: &str, max: usize) -> Option<Vec<u8>> {
         .or_else(|| (0..tex.dims.len()).rev().find(|&i| tex.available(i)))?;
     let (w, h) = tex.dims[i];
     let rgba = dds::decode(tex.format.name, &tex.level(i)?, w, h).ok()?;
-    Some(png_rgba(w as u32, h as u32, &rgba))
+    Some((w, h, rgba))
 }
 
 #[cfg(test)]

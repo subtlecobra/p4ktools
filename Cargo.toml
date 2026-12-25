@@ -17,6 +17,8 @@ regex = "1"
 base64 = "0.21"
 indexmap = "2"
 memchr = "2"
+# Bundles and builds libwebp: the pictures of a movie still are lossy WebP, a quarter of the size of PNG and with its transparency.
+webp = { version = "0.3.1", default-features = false }
 
 # Profiles only apply when building inside this workspace; a project that depends on these crates uses its own.
 [profile.release]

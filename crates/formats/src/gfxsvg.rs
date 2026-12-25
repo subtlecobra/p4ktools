@@ -1,6 +1,7 @@
 //! One moment of a Scaleform movie ([`crate::gfx::Movie`]) as an SVG picture: the display list the timelines have built by then,
 //! with shapes, gradients, bitmap fills (the external pictures embedded), morphs, masks, colour transforms, blend modes, static
-//! text and authored edit text.
+//! text and authored edit text.  A picture is embedded once, after the whole stage is walked, so that whoever supplies it
+//! knows how large it is shown.
 //!
 //! Not done: ActionScript (of the timeline only stop / play / goto run), filters, 9-slice scaling.
 //!
@@ -11,6 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 use std::rc::Rc;
 
+use rayon::prelude::*;
 use serde_json::Value;
 
 use crate::gfx::{b64, Movie};
@@ -31,8 +33,23 @@ const TWIPS: f64 = 20.0;
 const EM: f64 = 1024.0;
 const MORPH_END: f64 = 65535.0;
 
-/// The external picture of a movie by its file name, as PNG bytes.
-pub type PictureOf<'a> = &'a dyn Fn(&str) -> Option<Vec<u8>>;
+/// An opacity below this is written as `0.000`: the picture is not shown.
+const UNSEEN: f64 = 0.0005;
+const PNG_MIME: &str = "image/png";
+const WEBP_MIME: &str = "image/webp";
+
+/// The external picture of a movie by its file name, as PNG or WebP bytes.  The second argument is the most pixels (width,
+/// height) the picture covers where it is shown largest on the stage: more detail than that does not show.  Asked for several
+/// pictures at once.
+pub type PictureOf<'a> = &'a (dyn Fn(&str, [usize; 2]) -> Option<Vec<u8>> + Sync);
+
+fn mime(picture: &[u8]) -> &'static str {
+    if picture.starts_with(b"RIFF") {
+        WEBP_MIME
+    } else {
+        PNG_MIME
+    }
+}
 
 type Matrix = [f64; 6];
 const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
@@ -497,11 +514,10 @@ fn placeholder(words: &str) -> bool {
 
 struct Svg<'a> {
     movie: &'a Movie,
-    picture: PictureOf<'a>,
     defs: String,
     body: String,
-    /// the embedded pictures: whether each was found
-    pictures: HashMap<u16, bool>,
+    /// the pictures drawn, each with the most stage pixels it covers
+    pictures: BTreeMap<u16, [f64; 2]>,
     next: usize,
 }
 
@@ -659,37 +675,49 @@ impl Svg<'_> {
         format!("fill=\"url(#g{id})\"")
     }
 
-    /// Whether picture `id` of the movie is in the definitions (embedding it the first time).
-    fn embed(&mut self, id: u16) -> bool {
-        if let Some(found) = self.pictures.get(&id) {
-            return *found;
-        }
-        let picture = self.movie.pictures.get(&id);
-        let png = picture.and_then(|p| (self.picture)(&p.file));
-        if let (Some(p), Some(png)) = (picture, &png) {
-            let _ = write!(
-                self.defs,
-                "<image id=\"i{id}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\" href=\"data:image/png;base64,{}\"/>",
-                p.size[0],
-                p.size[1],
-                b64(png)
-            );
-        }
-        self.pictures.insert(id, png.is_some());
-        png.is_some()
+    /// The definitions of the pictures drawn.  One that is not to be had stays undefined: what refers to it draws nothing.
+    fn embed(&mut self, picture: PictureOf) {
+        let movie = self.movie;
+        let found: Vec<String> = self
+            .pictures
+            .par_iter()
+            .filter_map(|(id, shown)| {
+                let p = movie.pictures.get(id)?;
+                let bytes = picture(&p.file, shown.map(|x| x.ceil() as usize))?;
+                Some(format!(
+                    "<image id=\"i{id}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\" href=\"data:{};base64,{}\"/>",
+                    p.size[0],
+                    p.size[1],
+                    mime(&bytes),
+                    b64(&bytes)
+                ))
+            })
+            .collect();
+        self.defs.extend(found);
     }
 
     fn bitmap(&mut self, p: &Value, picture: u16, d: &str, l: &Leaf) {
-        if !self.embed(picture) {
+        let cx = &l.cx;
+        let opacity = alpha_of(cx, 1.0);
+        let Some(size) = self.movie.pictures.get(&picture).map(|p| p.size) else {
+            return;
+        };
+        if opacity < UNSEEN {
             return;
         }
         let mut m: Matrix = array(&p["m"]).unwrap_or(IDENTITY);
         for v in m.iter_mut().take(4) {
             *v /= TWIPS;
         }
+        // how long the picture's sides are on the stage
+        let on_stage = times(&l.matrix, &m);
+        let shown = self.pictures.entry(picture).or_insert([0.0; 2]);
+        for (axis, side) in shown.iter_mut().enumerate() {
+            let scale = on_stage[2 * axis].hypot(on_stage[2 * axis + 1]);
+            *side = side.max(f64::from(size[axis]) * scale);
+        }
         let id = self.id();
-        let cx = &l.cx;
-        let mut attributes = format!("opacity=\"{:.3}\"", alpha_of(cx, 1.0));
+        let mut attributes = format!("opacity=\"{opacity:.3}\"");
         if (0..3).any(|i| cx[i] != 1.0 || cx[i + 4] != 0.0) {
             let row = |i: usize| {
                 let mut r = [0.0; 5];
@@ -712,7 +740,6 @@ impl Svg<'_> {
         );
         // a tiled fill repeats the picture; a clipped one is the picture once
         if p["rep"] == true {
-            let size = self.movie.pictures.get(&picture).map_or([1, 1], |p| p.size);
             let _ = write!(
                 self.defs,
                 "<pattern id=\"p{id}\" patternUnits=\"userSpaceOnUse\" width=\"{}\" height=\"{}\" patternTransform=\"{}\"><use href=\"#i{picture}\"/></pattern>",
@@ -795,13 +822,13 @@ pub fn still_svg(movie: &Movie, picture: PictureOf) -> Option<String> {
     let nodes = Player::new(movie).still();
     let mut svg = Svg {
         movie,
-        picture,
         defs: String::new(),
         body: String::new(),
-        pictures: HashMap::new(),
+        pictures: BTreeMap::new(),
         next: 0,
     };
     svg.nodes(&nodes);
+    svg.embed(picture);
     if svg.body.is_empty() || w <= 0.0 || h <= 0.0 {
         return None;
     }
@@ -867,7 +894,7 @@ mod tests {
         ])
     }
 
-    fn no_picture(_: &str) -> Option<Vec<u8>> {
+    fn no_picture(_: &str, _: [usize; 2]) -> Option<Vec<u8>> {
         None
     }
 
@@ -917,10 +944,50 @@ mod tests {
                 file: "a.tif".into(),
             },
         );
-        let svg = still_svg(&m, &|f| (f == "a.tif").then(|| b"png".to_vec())).unwrap();
+        // the shape places the picture at its own size, so no more than its 10 pixels a side show
+        let svg = still_svg(&m, &|f, shown| {
+            (f == "a.tif" && shown == [10, 10]).then(|| b"png".to_vec())
+        })
+        .unwrap();
         assert_eq!(svg.matches("data:image/png;base64,cG5n").count(), 1);
         assert_eq!(svg.matches("<use href=\"#i7\"").count(), 2);
         assert!(svg.contains("matrix(1.00000 0.00000 0.00000 1.00000 0.00 0.00)"));
+    }
+
+    #[test]
+    fn a_picture_shown_small_or_not_at_all_says_so() {
+        let shape = json!({"t": "shape", "b": [0, 0, 10, 10], "l": [], "p": [{"bmp": 7, "m": [20, 0, 0, 20, 0, 0], "rep": false, "d": "M0 0L10 0L10 10Z"}]});
+        let halved = json!([
+            "p",
+            1,
+            1,
+            [0.5, 0, 0, 0.25, 0, 0],
+            null,
+            null,
+            null,
+            false,
+            null,
+            null,
+            null,
+            null
+        ]);
+        let mut m = movie(vec![json!({"o": [halved]})], vec![(1, shape)]);
+        m.pictures.insert(
+            7,
+            Picture {
+                size: [100, 80],
+                file: "a.tif".into(),
+            },
+        );
+        let svg = still_svg(&m, &|_, shown| {
+            (shown == [50, 20]).then(|| b"RIFF".to_vec())
+        })
+        .unwrap();
+        assert!(svg.contains("<image id=\"i7\" width=\"100\" height=\"80\""));
+        assert!(svg.contains("data:image/webp;base64,"));
+        m.root = vec![json!({"o": [place(1, 1), move_alpha(1, 0.0)]})];
+        let hidden = still_svg(&m, &|_, _| Some(b"png".to_vec())).unwrap();
+        assert!(!hidden.contains("data:"));
     }
 
     #[test]

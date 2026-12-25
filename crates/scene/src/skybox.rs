@@ -417,6 +417,12 @@ pub fn texture_png(p4k: &P4k, path: &str, max: usize) -> Option<Vec<u8>> {
     crate::planet::map_png(p4k, &name, max)
 }
 
+/// The pixels `texture_png` encodes, as (width, height, RGBA).
+pub(crate) fn texture_rgba(p4k: &P4k, path: &str, max: usize) -> Option<(usize, usize, Vec<u8>)> {
+    let name = p4k.find_path(path, TEXTURE_EXTENSION)?.name.to_string();
+    crate::planet::map_rgba(p4k, &name, max)
+}
+
 /// Smallest side of a level kept in a raw block-compressed chain: the viewer's graphics API wants whole blocks.
 pub const RAW_MIN_SIDE: usize = 4;
 /// The block formats served as they are (the GPU decodes them, so their high dynamic range and mip chain stay).
