@@ -7,6 +7,8 @@
 //!
 //! A key can end in `~` and the values of a ship (see [`Readout`]): the pages then list and count them.  INFERRED: how the
 //! values map on the variables the canvases read (the list of part types in the order given, one entry per generator face).
+//! The self status page's two fuel gauges are bound to nothing (the game's code fills them): they are given the share of the
+//! tanks' room their recorded contents take.
 
 use crate::bbcanvas::TextOf;
 use crate::bbflat::{doc_json, flatten, palette, Ctx, Var};
@@ -44,6 +46,7 @@ const SECTION_SHIELDS: char = 's';
 const SECTION_PARTS: char = 'p';
 const SECTION_CLASS: char = 'c';
 const SECTION_PIPS: char = 'w';
+const SECTION_TANKS: char = 't';
 /// The most pips of one system.
 const MAX_PIPS: u8 = 64;
 /// The widget the game draws the ship's own hologram into, while it runs.
@@ -55,6 +58,24 @@ pub const HOLOGRAM_SUFFIX: &str = ".svg";
 /// The page that draws its controls over the hologram, and how strong the hologram stays under them. VIEWER CHOICE.
 const HOLOGRAM_BEHIND: &str = "Shields";
 const HOLOGRAM_BEHIND_ALPHA: f64 = 0.4;
+/// The fuel gauges of the self status page: the widget and the attachment types of the tanks it sums.
+const FUEL_GAUGES: [(&str, &[&str]); 2] = [
+    ("progress_HydrogenFuel", &["FuelTank", "ExternalFuelTank"]),
+    ("progress_QuantumFuel", &["QuantumFuelTank"]),
+];
+/// The self status page shows its fuel gauges in this of its sub-views. INFERRED: the captures do not say which one the pilot
+/// chose, and it is chosen only where there is fuel to show.
+const VAR_SELF_STATUS_VIEW: &str = "selfstatusview";
+const SELF_STATUS_FUEL_VIEW: f64 = 3.0;
+/// The colour of a gauge. INFERRED, as for a ring the records give no colour.
+const GAUGE_COLOR: &str = "Base";
+const CONTAINER_STRUCT: &str = "ResourceContainer";
+/// The units of a capacity, each with how many of it make a hundredth of an SCU.
+const CAPACITY_UNITS: [(&str, f64); 3] = [
+    ("standardCargoUnits", 0.01),
+    ("centiSCU", 1.0),
+    ("microSCU", 10_000.0),
+];
 /// A value that was not recorded.
 const UNKNOWN: &str = "x";
 /// The most parts a readout names.
@@ -74,6 +95,30 @@ pub struct Readout {
     pub shields: Vec<Option<u32>>,
     /// The fitted parts to list: class name and health in percent.
     pub parts: Vec<(String, Option<u8>)>,
+    /// Every fitted fuel tank: class name and what it holds, in hundredths of an SCU.
+    pub tanks: Vec<(String, Option<u32>)>,
+}
+
+/// `name:value` pairs of a section, `None` when one is not of that shape or there are too many.
+fn pairs<T: std::str::FromStr>(body: &str) -> Option<Vec<(String, Option<T>)>> {
+    let out: Vec<_> = body
+        .split(',')
+        .map(|p| {
+            p.split_once(':')
+                .filter(|(c, _)| word(c))
+                .and_then(|(c, v)| Some((c.to_string(), optional(v)?)))
+        })
+        .collect::<Option<_>>()?;
+    (out.len() <= MAX_PARTS).then_some(out)
+}
+
+/// The same written.
+fn written_pairs<T: ToString>(pairs: &[(String, Option<T>)]) -> String {
+    let named = pairs.iter().filter(|(c, _)| word(c)).take(MAX_PARTS);
+    named
+        .map(|(c, v)| format!("{c}:{}", written(v)))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 fn word(s: &str) -> bool {
@@ -126,14 +171,10 @@ impl Readout {
             );
         }
         if !self.parts.is_empty() {
-            let parts = self.parts.iter().filter(|(c, _)| word(c)).take(MAX_PARTS);
-            section(
-                SECTION_PARTS,
-                parts
-                    .map(|(c, h)| format!("{c}:{}", written(h)))
-                    .collect::<Vec<_>>()
-                    .join(","),
-            );
+            section(SECTION_PARTS, written_pairs(&self.parts));
+        }
+        if !self.tanks.is_empty() {
+            section(SECTION_TANKS, written_pairs(&self.tanks));
         }
         out
     }
@@ -169,19 +210,8 @@ impl Readout {
                 SECTION_SHIELDS => {
                     r.shields = body.split(',').map(optional).collect::<Option<_>>()?
                 }
-                SECTION_PARTS => {
-                    r.parts = body
-                        .split(',')
-                        .map(|p| {
-                            p.split_once(':')
-                                .filter(|(c, _)| word(c))
-                                .and_then(|(c, h)| Some((c.to_string(), optional(h)?)))
-                        })
-                        .collect::<Option<_>>()?;
-                    if r.parts.len() > MAX_PARTS {
-                        return None;
-                    }
-                }
+                SECTION_PARTS => r.parts = pairs(body)?,
+                SECTION_TANKS => r.tanks = pairs(body)?,
                 _ => return None,
             }
         }
@@ -409,6 +439,51 @@ fn power_vars(pips: &[(String, u8)]) -> Vec<(String, Var)> {
     vars
 }
 
+/// The room of the container of the entity class `class`, in hundredths of an SCU, and its attachment type.
+fn tank_of(d: &Dcb, class: &str) -> Option<(String, f64)> {
+    let components = components_of(d, class)?;
+    let kind = attach_def(&components)?
+        .get("Type")
+        .and_then(Value::as_str)?;
+    let capacity = components
+        .iter()
+        .find(|c| {
+            c.as_obj()
+                .is_some_and(|o| o.struct_name == CONTAINER_STRUCT)
+        })?
+        .get("capacity")?;
+    let centi = CAPACITY_UNITS.iter().find_map(|(unit, each)| {
+        let amount = capacity.get(unit).and_then(Value::as_f64)?;
+        Some(amount / each)
+    })?;
+    Some((kind.to_string(), centi))
+}
+
+/// A fitted tank: its attachment type and room (`None` for an unknown class), and what it holds in the room's unit.
+type Tank = (Option<(String, f64)>, Option<u32>);
+
+/// The share of the room of the tanks of each gauge that is filled, `None` for a gauge with no tank or with one whose
+/// contents or room are not known.
+fn gauge_shares(tanks: &[Tank]) -> [Option<f64>; 2] {
+    // a tank of an unknown class could be of either kind
+    if tanks.iter().any(|(tank, _)| tank.is_none()) {
+        return [None; 2];
+    }
+    FUEL_GAUGES.map(|(_, kinds)| {
+        let mut sum = None;
+        for (tank, held) in tanks {
+            let (kind, room) = tank.as_ref()?;
+            if !kinds.contains(&kind.as_str()) {
+                continue;
+            }
+            let (all_held, all_room) = sum.unwrap_or((0.0, 0.0));
+            sum = Some((all_held + f64::from((*held)?), all_room + room));
+        }
+        sum.filter(|(_, room)| *room > 0.0)
+            .map(|(held, room)| (held / room).clamp(0.0, 1.0))
+    })
+}
+
 /// The variables of the lists and numbers a readout fills.
 fn readout_vars(d: &Dcb, r: &Readout, loc: TextOf) -> HashMap<String, Var> {
     let mut vars = HashMap::new();
@@ -514,6 +589,18 @@ pub fn mfd_json(d: &Dcb, key: &str, loc: TextOf) -> Option<Json> {
         (VAR_POWER.to_string(), Var::Num(POWERED)),
     ]);
     vars.extend(readout_vars(d, &readout, loc));
+    let tanks: Vec<_> = readout
+        .tanks
+        .iter()
+        .map(|(class, held)| (tank_of(d, class), *held))
+        .collect();
+    let gauges = gauge_shares(&tanks);
+    if gauges.iter().any(Option::is_some) {
+        vars.insert(
+            VAR_SELF_STATUS_VIEW.to_string(),
+            Var::Num(SELF_STATUS_FUEL_VIEW),
+        );
+    }
     let ctx = Ctx {
         d,
         loc,
@@ -525,6 +612,12 @@ pub fn mfd_json(d: &Dcb, key: &str, loc: TextOf) -> Option<Json> {
         inventory: false,
     };
     let mut widgets = flatten(&ctx, content);
+    for ((name, _), share) in FUEL_GAUGES.iter().zip(gauges) {
+        let Some(share) = share else { continue };
+        for w in widgets.iter_mut().filter(|w| w["name"] == *name) {
+            w["meter"] = json!({"progress": share, "color": ctx.palette.get(GAUGE_COLOR)});
+        }
+    }
     if let Some(class) = &readout.class {
         let base = ctx.palette.get("Base").copied();
         for w in widgets
@@ -605,12 +698,13 @@ mod tests {
             hull: Some(50),
             shields: vec![Some(6169), None],
             parts: vec![("COOL_X_S01".into(), Some(100)), ("RADR_Y".into(), None)],
+            tanks: vec![("HTNK_X".into(), Some(130)), ("QTNK_X".into(), None)],
         };
         let k = format!("{}{}", key("DRAK", "Shields", 1.0), r.suffix());
         assert_eq!(parse_key(&k), Some(("DRAK", "Shields", 100)));
         assert_eq!(
             k,
-            "mfd.DRAK.Shields.100~cAEGS_X~wengines:4~h50~s6169,x~pCOOL_X_S01:100,RADR_Y:x"
+            "mfd.DRAK.Shields.100~cAEGS_X~wengines:4~h50~s6169,x~pCOOL_X_S01:100,RADR_Y:x~tHTNK_X:130,QTNK_X:x"
         );
         assert_eq!(
             Readout::parse(k.split_once(VALUES_MARK).unwrap().1),
@@ -620,6 +714,22 @@ mod tests {
         for bad in ["", "q1", "h", "s1,b", "pa b:1", "pA"] {
             assert_eq!(Readout::parse(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_fuel_gauge_needs_every_tank_of_its_kind() {
+        let tank = |kind: &str, room: f64| Some((kind.to_string(), room));
+        let full = [
+            (tank("FuelTank", 130.0), Some(65)),
+            (tank("ExternalFuelTank", 70.0), Some(70)),
+            (tank("QuantumFuelTank", 460.0), None),
+        ];
+        assert_eq!(gauge_shares(&full), [Some(0.675), None]);
+        assert_eq!(gauge_shares(&[]), [None, None]);
+        assert_eq!(
+            gauge_shares(&[(tank("FuelTank", 1.0), Some(1)), (None, Some(1))]),
+            [None, None]
+        );
     }
 
     #[test]
