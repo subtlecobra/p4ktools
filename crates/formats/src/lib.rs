@@ -13,6 +13,7 @@ pub mod dds;
 pub mod dxbc;
 pub mod error;
 pub mod gfx;
+pub mod gfxsvg;
 pub mod ivo;
 pub mod mtl;
 pub mod plainxml;

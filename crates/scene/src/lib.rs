@@ -29,6 +29,7 @@ pub mod gear;
 pub mod gearmodel;
 pub mod gearstats;
 pub mod geometry;
+pub mod gfxpicture;
 pub mod heldskin;
 pub mod hull;
 pub mod interact;

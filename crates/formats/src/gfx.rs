@@ -3,9 +3,10 @@
 //! EVIDENCE.  EMPIRICAL on the live archive (`Data/UI`, mobiGlas / Kiosk / Frontend / HUD_*): the files are `CFX` (zlib GFX, version 10) or `CWS`
 //! (zlib SWF, version 9); the top level holds DefineShape 1-4 (tags 2, 22, 32, 83), DefineSprite (39), DefineEditText (37), DefineButton2 (34),
 //! DefineMorphShape (46), ExportAssets (56), DoInitAction (59, AS2), DefineScalingGrid (78); there are NO embedded bitmaps (the pictures are the
-//! external `TIF/` files).  The layouts follow the public SWF file format specification (version 19); GFx's own tags (1000+) are skipped.
-//! Not done: ActionScript (only the timeline actions stop / play / gotoFrame / gotoLabel of DoAction are kept; DoInitAction and clip actions are skipped), morph
-//! shapes, filters (parsed to skip them), blend modes, 9-slice scaling, bitmap fills (reported as `{"bmp": id}`), line caps and joins.
+//! external `TIF/` files, named by GFx's DefineExternalImage2 tag, which is kept).  The layouts follow the public SWF file format specification (version 19); GFx's other tags (1000+) are skipped.
+//! `gfxsvg` draws one moment of a movie as an SVG picture.
+//! Not done: ActionScript (only the timeline actions stop / play / gotoFrame / gotoLabel of DoAction are kept; DoInitAction and clip actions are skipped),
+//! filters (parsed to skip them), 9-slice scaling, line caps and joins.  Bitmap fills are reported as `{"bmp": id, "m", "rep"}`.
 //!
 //! `parse(data)` takes the whole file and returns a [`Movie`]; `Movie::to_json` is what the browser draws (twips are converted to pixels).
 
@@ -210,7 +211,11 @@ enum Fill {
         m: [f64; 6],
         stops: Vec<(f64, String)>,
     },
-    Bitmap(u16),
+    Bitmap {
+        id: u16,
+        m: [f64; 6],
+        repeat: bool,
+    },
 }
 
 impl Fill {
@@ -220,7 +225,7 @@ impl Fill {
             Fill::Grad { radial, m, stops } => {
                 json!({"g": if *radial { "rad" } else { "lin" }, "m": m, "s": stops.iter().map(|(r, c)| json!([r, c])).collect::<Vec<_>>()})
             }
-            Fill::Bitmap(id) => json!({ "bmp": id }),
+            Fill::Bitmap { id, m, repeat } => json!({"bmp": id, "m": m, "rep": repeat}),
         }
     }
 }
@@ -259,8 +264,11 @@ fn fill_styles(c: &mut Cur, ver: u8) -> Result<Vec<Fill>> {
             }
             0x40..=0x43 => {
                 let id = c.u16()?;
-                c.matrix()?;
-                Fill::Bitmap(id)
+                Fill::Bitmap {
+                    id,
+                    m: c.matrix()?,
+                    repeat: t & 1 == 0,
+                }
             }
             _ => return Err(Error::msg(format!("gfx: fill style type {:#x}", t))),
         });
@@ -573,9 +581,8 @@ fn morph_fill(c: &mut Cur) -> Result<Value> {
         }
         0x40..=0x43 => {
             let id = c.u16()?;
-            c.matrix()?;
-            c.matrix()?;
-            json!({ "bmp": id })
+            let (m, m1) = (c.matrix()?, c.matrix()?);
+            json!({"bmp": id, "m": m, "m1": m1, "rep": t & 1 == 0})
         }
         _ => return Err(Error::msg(format!("gfx: morph fill style type {:#x}", t))),
     })
@@ -841,7 +848,8 @@ fn skip_filters(c: &mut Cur) -> Result<()> {
     Ok(())
 }
 
-/// PlaceObject2 / 3 -> `["p", depth, char|null, matrix|null, cxform|null, name|null, clipDepth|null, move]`.
+/// PlaceObject2 / 3 -> `["p", depth, char|null, matrix|null, cxform|null, name|null, clipDepth|null, move, clipActions|null, ratio|null,
+/// blendMode|null, visible|null]`.
 fn place(body: &[u8], v3: bool) -> Result<Value> {
     let mut c = Cur { b: body, p: 0 };
     let f = c.u8()?;
@@ -869,12 +877,24 @@ fn place(body: &[u8], v3: bool) -> Result<Value> {
         ok = skip_filters(&mut c).is_ok();
     }
     let mut v = json!(["p", depth, ch, m, cx, name, clip, f & 1 != 0, null, ratio]);
+    let (mut blend, mut visible) = (None, None);
     if v3 && ok {
-        for (bit, n) in [(0x02u8, 1usize), (0x04, 1), (0x20, 1), (0x40, 4)] {
-            if f3 & bit != 0 {
-                let _ = c.skip(n);
-            }
+        if f3 & 0x02 != 0 {
+            blend = c.u8().ok();
         }
+        if f3 & 0x04 != 0 {
+            let _ = c.skip(1);
+        }
+        if f3 & 0x20 != 0 {
+            visible = c.u8().ok().map(|b| b != 0);
+            let _ = c.skip(4); // opaque background
+        } else if f3 & 0x40 != 0 {
+            let _ = c.skip(4);
+        }
+    }
+    if let Some(a) = v.as_array_mut() {
+        a.push(json!(blend));
+        a.push(json!(visible));
     }
     if f & 0x80 != 0 && ok {
         // CLIPACTIONS: reserved u16, all-events u32, then records {flags u32, size u32, [key code u8], actions} until flags == 0
@@ -1220,6 +1240,33 @@ fn button2(body: &[u8]) -> Result<(u16, Value)> {
     Ok((id, v))
 }
 
+/// A picture kept outside the movie (GFx DefineExternalImage2, tag 1009): bitmap fills name it by its id.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Picture {
+    /// The size the fills' matrices count in, pixels.
+    pub size: [u16; 2],
+    /// The file, relative to the movie's folder.
+    pub file: String,
+}
+
+/// DefineExternalImage2: character id (32 bit), format, width, height, export name and file name (each a length byte and the text).
+/// EMPIRICAL on the kiosk and sign movies of the archive.
+fn external_picture(body: &[u8]) -> Result<(u16, Picture)> {
+    let mut c = Cur { b: body, p: 0 };
+    let id = c.u32()?;
+    c.u16()?; // bitmap format
+    let size = [c.u16()?, c.u16()?];
+    let name = c.u8()? as usize;
+    c.skip(name)?;
+    let n = c.u8()? as usize;
+    let file = body
+        .get(c.p..c.p + n)
+        .ok_or_else(|| Error::msg("gfx: file name past the tag"))?;
+    let id = u16::try_from(id).map_err(|_| Error::msg("gfx: picture id"))?;
+    let file = String::from_utf8_lossy(file).into_owned();
+    Ok((id, Picture { size, file }))
+}
+
 /// A parsed movie.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Movie {
@@ -1229,6 +1276,8 @@ pub struct Movie {
     pub bg: Option<String>,
     pub root: Vec<Value>,
     pub chars: BTreeMap<u16, Value>,
+    /// The external pictures bitmap fills draw, by id.
+    pub pictures: BTreeMap<u16, Picture>,
     pub exports: Vec<(String, u16)>,
     /// Imported symbols `(source movie, name)` (ImportAssets): drawn as empty.
     pub imports: Vec<String>,
@@ -1275,6 +1324,7 @@ pub fn parse(data: &[u8]) -> Result<Movie> {
         bg: None,
         root: vec![],
         chars: BTreeMap::new(),
+        pictures: BTreeMap::new(),
         exports: vec![],
         imports: vec![],
         imap: vec![],
@@ -1355,6 +1405,10 @@ pub fn parse(data: &[u8]) -> Result<Movie> {
                     }
                     m.imports.push(url);
                 }
+                1009 => {
+                    let (id, v) = external_picture(b)?;
+                    m.pictures.insert(id, v);
+                }
                 59 if b.len() > 2 => m.init.push((u16_at(b, 0)?, b[2..].to_vec())),
                 9 => {
                     let mut c = Cur { b, p: 0 };
@@ -1389,7 +1443,13 @@ impl Movie {
             .iter()
             .map(|(n, id)| (n.clone(), json!(id)))
             .collect();
+        let pictures: Map<String, Value> = self
+            .pictures
+            .iter()
+            .map(|(k, p)| (k.to_string(), json!({"size": p.size, "file": p.file})))
+            .collect();
         json!({
+            "pictures": pictures,
             "version": self.version, "size": self.size, "fps": self.fps, "bg": self.bg,
             "root": self.root, "chars": chars, "exports": exports, "imports": self.imports, "imap": self.imap.iter().map(|(u, i, n)| json!([u, i, n])).collect::<Vec<_>>(), "init": self.init.iter().map(|(i, b)| json!([i, b64(b)])).collect::<Vec<_>>(),
             "skipped": self.skipped.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<Map<String, Value>>(), "errors": self.errors, "failed": self.failed.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<Map<String, Value>>(),

@@ -12,7 +12,7 @@ executable, where they are located by their structure. Nothing extracted from th
 | Crate | Directory | What it does |
 |---|---|---|
 | `p4k` | `crates/p4k` | `Data.p4k` reader: zip64 central directory, stored / deflate / zstd entries, AES-CBC for the encrypted entries (key read from the executable), case-insensitive lookups, folder listings and substring search. |
-| `p4k-formats` | `crates/formats` | File-format parsers that take bytes and never touch the archive: `#ivo` geometry (CGF / CGA / skin), CryXmlB, DDS (BC1..BC7, BC6H), PNG writer, MTL materials, socpak object containers, DataCore (`.dcb`) records and their XML form, skeletons, animation databases (`.dba` / `.caf`), mannequin `.adb`, `.cdf`, Wwise banks and streams, SPIR-V / DXBC shader disassembly, surface types, fonts, transit data. |
+| `p4k-formats` | `crates/formats` | File-format parsers that take bytes and never touch the archive: `#ivo` geometry (CGF / CGA / skin), CryXmlB, DDS (BC1..BC7, BC6H), PNG writer, MTL materials, socpak object containers, DataCore (`.dcb`) records and their XML form, skeletons, animation databases (`.dba` / `.caf`), mannequin `.adb`, `.cdf`, Wwise banks and streams, SPIR-V / DXBC shader disassembly, surface types, fonts, Flash UI movies (and a still SVG of one), transit data. |
 | `p4k-scene` | `crates/scene` | Builds renderable scenes and catalogues from the archive with the two crates above: single models and object containers, materials and textures, streamed zones, ships, items, weapons, gear, loot, shops, contracts, planets, sounds. |
 
 Dependencies point one way: `scene -> formats / p4k`. `formats` has no archive access.
