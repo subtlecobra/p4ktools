@@ -64,9 +64,23 @@ fn index_pair(gw: Option<&Element>) -> Option<(i64, i64)> {
     Some((a, b))
 }
 
+/// `[[position, quaternion]]` of the exterior call panels of a `Gateway` element.
+fn exterior_panels(gateway: &Element) -> Vec<Value> {
+    gateway
+        .children
+        .iter()
+        .filter(|c| c.tag == "Peripheral" && c.get("eType") == Some("0"))
+        .filter_map(|p| {
+            let at = floats(p.get("peripheralPos"), 3)?;
+            let quat = floats(p.get("peripheralQuat"), 4).unwrap_or(vec![1.0, 0.0, 0.0, 0.0]);
+            Some(json!([at, quat]))
+        })
+        .collect()
+}
+
 /// Description of a `TransitManager` entity, or None for other classes:
 /// `{'kind': 'manager', 'interior', 'accel', 'pos_tags', 'neg_tags', 'tags', 'dests': [{'name', 'enabled', 'pos', 'quat', 'gate', 'gate_quat', 'limbo',
-/// 'spline': bool, 'spline_at': [spline, point] or None, 'panels': [[pos, quat]], 'chain': [guid]}], 'splines': [{'pos', 'quat', 'pts'}],
+/// 'spline': bool, 'spline_at': [spline, point] or None, 'panels': [[pos, quat]], 'chain': [guid], 'gateways': [{'gate', 'panels'}] (every gateway of the stop)}], 'splines': [{'pos', 'quat', 'pts'}],
 /// 'spawn': destination index, 'spawn_spec': raw SpawnLocation attributes or None, 'speed': travel speed from the spline control points or None}`.
 pub fn manager_info(root: &Element) -> Option<Value> {
     if root.get("EntityClass") != Some("TransitManager") {
@@ -120,20 +134,14 @@ pub fn manager_info(root: &Element) -> Option<Value> {
             };
             let quat = floats(d.get("destinationQuat"), 4).unwrap_or(vec![1.0, 0.0, 0.0, 0.0]);
             let gw = d.find("Gateway");
-            let mut panels: Vec<Value> = vec![];
-            if let Some(gw) = gw {
-                for pr in gw.children.iter().filter(|c| c.tag == "Peripheral") {
-                    if pr.get("eType") == Some("0") {
-                        if let Some(pp) = floats(pr.get("peripheralPos"), 3) {
-                            panels.push(json!([
-                                pp,
-                                floats(pr.get("peripheralQuat"), 4)
-                                    .unwrap_or(vec![1.0, 0.0, 0.0, 0.0])
-                            ]));
-                        }
-                    }
-                }
-            }
+            let panels = gw.map(exterior_panels).unwrap_or_default();
+            // one destination may have several shaft doors (the lobby of a station): all of them, the first included
+            let gateways: Vec<Value> = d
+                .children
+                .iter()
+                .filter(|c| c.tag == "Gateway")
+                .filter_map(|g| Some(json!({"gate": floats(g.get("gatewayPos"), 3)?, "panels": exterior_panels(g)})))
+                .collect();
             let gate = gw.and_then(|g| floats(g.get("gatewayPos"), 3));
             let gate_quat =
                 gw.map(|g| floats(g.get("gatewayQuat"), 4).unwrap_or(vec![1.0, 0.0, 0.0, 0.0]));
@@ -153,7 +161,7 @@ pub fn manager_info(root: &Element) -> Option<Value> {
                 "pos": pos, "quat": quat, "gate": gate, "gate_quat": gate_quat, "limbo": limbo,
                 "spline_at": index_pair(gw).map(|(a, b)| json!([a, b])),
                 "spline": gw.is_some_and(|g| !matches!(g.get("splineIndex"), None | Some(NO_SPLINE))),
-                "panels": panels, "chain": chain,
+                "panels": panels, "chain": chain, "gateways": gateways,
             }));
         }
         if let Some(sl) = iter(sc, "SpawnLocation").first() {
@@ -238,4 +246,29 @@ pub fn fraction(tau: f64, fa: f64) -> f64 {
         return vp * (tau - fa / 2.0);
     }
     1.0 - vp * (1.0 - tau).powi(2) / (2.0 * fa)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_gateway_of_a_destination_is_read() {
+        let door = |x: u32| {
+            format!(r#"<Gateway gatewayPos="{x},0,0"><Peripheral eType="0" peripheralPos="{x},1,0"/><Peripheral eType="2" peripheralPos="0,0,0"/></Gateway>"#)
+        };
+        let xml = format!(
+            r#"<Entity EntityClass="TransitManager"><SCTransitManager><Destination nameIdentifier="a" destinationPos="0,0,0">{}{}</Destination></SCTransitManager></Entity>"#,
+            door(2),
+            door(5)
+        );
+        let info = manager_info(&crate::plainxml::parse(xml.as_bytes()).unwrap()).unwrap();
+        let dest = &info["dests"][0];
+        // the car is still placed by the first gateway
+        assert_eq!(dest["gate"], json!([2.0, 0.0, 0.0]));
+        assert_eq!(dest["panels"].as_array().unwrap().len(), 1);
+        let gates: Vec<&Value> = dest["gateways"].as_array().unwrap().iter().map(|g| &g["gate"]).collect();
+        assert_eq!(gates, [&json!([2.0, 0.0, 0.0]), &json!([5.0, 0.0, 0.0])]);
+        assert_eq!(dest["gateways"][1]["panels"][0][0], json!([5.0, 1.0, 0.0]));
+    }
 }

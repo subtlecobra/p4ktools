@@ -393,10 +393,78 @@ pub fn collect_instances(
     )
 }
 
+/// Only what the elevators are planned from (`Stats::transit`, `transit_ents` and `transit_doors`) of a container and all it places:
+/// the walk of `collect_instances` without the geometry, the lights and the rest.
+pub fn collect_transit(p4k: &P4k, entry: &Entry) -> Stats {
+    let mut stats = Stats::default();
+    prefetch_containers(p4k, &[entry], None, &mut stats);
+    walk_transit(p4k, entry, &socpak::IDENT, 0, &mut stats, &HashSet::new());
+    stats
+}
+
+fn walk_transit(
+    p4k: &P4k,
+    entry: &Entry,
+    world: &[f64; 12],
+    depth: usize,
+    stats: &mut Stats,
+    seen: &HashSet<String>,
+) {
+    let key = (entry.name.to_string(), None);
+    if !stats.ent_cache.contains_key(&key) {
+        let (read, _) = stats
+            .pre
+            .remove(&key)
+            .unwrap_or_else(|| read_container(p4k, entry, None));
+        let ents = read.map(|(ents, _)| ents).unwrap_or_default();
+        stats.ent_cache.insert(key.clone(), Arc::new(ents));
+    }
+    let ents = stats.ent_cache[&key].clone();
+    stats.scopes += 1;
+    let scope = stats.scopes;
+    let mut seen = seen.clone();
+    seen.insert(entry.name.to_string());
+    for en in ents.iter() {
+        let m = compose(world, &en.matrix);
+        stats.note_transit(en, m, scope);
+        let child = en
+            .container
+            .as_deref()
+            .filter(|c| !c.is_empty())
+            .and_then(|c| p4k.find_path(&data_path(c), ".socpak"));
+        if let Some(child) = child {
+            if depth < MAX_CONTAINER_DEPTH && !seen.contains(child.name.as_ref()) {
+                walk_transit(p4k, child, &m, depth + 1, stats, &seen);
+            }
+        }
+    }
+}
+
 /// How far apart (metres, on each axis) two placements of one container may be and still be the same one.
 const SAME_PLACE_M: f64 = 0.5;
 
 impl Stats {
+    /// Records what an entity placed at `m` says of an elevator (see `elevator::plan`).
+    fn note_transit(&mut self, en: &Entity, m: [f64; 12], scope: usize) {
+        if let Some(info) = &en.transit {
+            self.transit.push(TransitRec {
+                info: info.clone(),
+                m,
+                scope,
+                name: Some(en.name.clone()),
+                guid: en.guid.clone(),
+            });
+        }
+        let Some(c) = en.cls.as_deref() else { return };
+        if c == "TransitGateway" || c.starts_with("TransitInteractionUIPanel") {
+            self.transit_ents
+                .push((c.to_string(), [m[3], m[7], m[11]]));
+        }
+        if c.starts_with("ElevatorDoor") && en.geometry.as_deref().is_some_and(|g| !g.is_empty()) {
+            self.transit_doors.push(m);
+        }
+    }
+
     /// Whether the walk has placed this container at this spot.
     pub fn has_container(&self, name: &str, at: [f64; 3]) -> bool {
         self.containers
@@ -458,27 +526,7 @@ pub fn collect_instances_cat(
         if let (false, Some(g)) = (en.links.is_empty(), guid) {
             stats.links.insert((scope, g.to_string()), en.links.clone());
         }
-        if let Some(info) = &en.transit {
-            stats.transit.push(TransitRec {
-                info: info.clone(),
-                m,
-                scope,
-                name: Some(en.name.clone()),
-                guid: en.guid.clone(),
-            });
-        }
-        if let Some(c) = cls {
-            if c == "TransitGateway" || c.starts_with("TransitInteractionUIPanel") {
-                stats
-                    .transit_ents
-                    .push((c.to_string(), [m[3], m[7], m[11]]));
-            }
-            if c.starts_with("ElevatorDoor")
-                && en.geometry.as_deref().is_some_and(|g| !g.is_empty())
-            {
-                stats.transit_doors.push(m);
-            }
-        }
+        stats.note_transit(en, m, scope);
         if let Some(container) = en.container.as_deref().filter(|c| !c.is_empty()) {
             match p4k.find_path(&data_path(container), ".socpak") {
                 None => stats.missing_containers += 1,

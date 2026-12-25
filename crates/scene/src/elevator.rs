@@ -151,6 +151,17 @@ impl Dest<'_> {
     fn spline(&self) -> bool {
         self.0["spline"].as_bool().unwrap_or(false)
     }
+    /// Its shaft doors as those of the stop `stop`, in the world of a manager at `manager_m`.
+    fn doors(&self, manager_m: &Mat, stop: usize) -> Vec<Door> {
+        let gateways = self.0["gateways"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        gateways
+            .iter()
+            .filter_map(|g| {
+                let calls = g["panels"].as_array().map(|a| a.iter().filter_map(|p| arr3(&p[0])).map(|p| xf(manager_m, p)).collect()).unwrap_or_default();
+                Some(Door { stop, gate: xf(manager_m, arr3(&g["gate"])?), calls })
+            })
+            .collect()
+    }
     fn spline_at(&self) -> Option<(i64, i64)> {
         let a = self.0["spline_at"].as_array()?;
         Some((a.first()?.as_i64()?, a.get(1)?.as_i64()?))
@@ -269,6 +280,14 @@ impl Stop {
     }
 }
 
+/// A shaft door of a stop and the call panels beside it, in the zone's frame (a stop of a station's lobby has several).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Door {
+    pub stop: usize,
+    pub gate: V3,
+    pub calls: Vec<V3>,
+}
+
 /// One elevator: `{'name', 'cab': container path, 'accel', 'speed', 'source': 'manager' | 'tags', 'at': spawn stop, 'stops', 'slide', 'legs'}`.
 #[derive(Debug, Clone)]
 pub struct Plan {
@@ -279,6 +298,8 @@ pub struct Plan {
     pub source: &'static str,
     pub at: usize,
     pub stops: Vec<Stop>,
+    /// Every shaft door of the stops (not part of the feed).
+    pub doors: Vec<Door>,
     pub slide: bool,
     /// n x n table of (seconds, ramp fraction) between the stops (straight line), rounded 3 / 4
     pub legs: Vec<Vec<(f64, f64)>>,
@@ -497,6 +518,15 @@ pub fn match_external<'a>(
 }
 
 // ---------------------------------------------------------------- planning
+/// The elevators of a container and all it places, without compiling it (empty when the archive has no such container).
+pub fn plans_of(p4k: &P4k, container: &str) -> Vec<Plan> {
+    let Some(entry) = p4k.find_path(&container.replace('\\', "/").to_lowercase(), ".socpak") else {
+        return vec![];
+    };
+    let found = crate::socpak_scene::collect_transit(p4k, entry);
+    plan(&found.transit, &found.transit_ents, &found.transit_doors, Some(p4k), None)
+}
+
 fn strs_of(v: &Value) -> Vec<String> {
     v.as_array()
         .map(|a| {
@@ -531,6 +561,7 @@ pub fn plan(
             .unwrap_or_default();
         let spawn = info["spawn"].as_i64().unwrap_or(0).max(0) as usize;
         let mut stops = vec![];
+        let mut shafts = vec![];
         for (di, d) in dests.iter().enumerate() {
             if !d.enabled() {
                 continue;
@@ -539,6 +570,7 @@ pub fn plan(
                 covered.insert(n.to_string());
             }
             let at_gate = d.gate().is_some();
+            shafts.extend(d.doors(&rec.m, stops.len()));
             stops.push(Stop {
                 name: d.name().map(str::to_string),
                 label: transit::label(d.name().unwrap_or("")),
@@ -575,6 +607,7 @@ pub fn plan(
             speed,
             source: "manager",
             at,
+            doors: shafts,
             slide: dests.iter().filter(|d| d.enabled()).all(|d| d.spline()),
             stops,
             legs: vec![],
@@ -651,7 +684,13 @@ pub fn plan(
                     spawn: false,
                 });
             }
+            let doors = stops
+                .iter()
+                .enumerate()
+                .filter_map(|(stop, s)| Some(Door { stop, gate: s.gate?, calls: s.calls.clone() }))
+                .collect();
             out.push(Plan {
+                doors,
                 name: format!(
                     "{} (manager in {})",
                     mg.name.clone().unwrap_or_else(|| "None".into()),
@@ -813,6 +852,20 @@ mod tests {
         assert_eq!(wrap_index(-1, 3), Some(2));
         assert_eq!(wrap_index(3, 3), None);
         assert_eq!(wrap_index(-4, 3), None);
+    }
+
+    #[test]
+    fn a_stop_has_all_its_shaft_doors() {
+        let manager = json!({"kind": "manager", "interior": "cab", "dests": [
+            {"name": "a", "pos": [0.0, 0.0, 0.0], "quat": [1.0, 0.0, 0.0, 0.0],
+             "gateways": [{"gate": [1.0, 0.0, 0.0], "panels": [[[1.0, 1.0, 0.0], [1.0, 0.0, 0.0, 0.0]]]}, {"gate": [2.0, 0.0, 0.0], "panels": []}]},
+            {"name": "b", "pos": [0.0, 0.0, 9.0], "quat": [1.0, 0.0, 0.0, 0.0], "gateways": [{"gate": [1.0, 0.0, 9.0], "panels": []}]},
+        ]});
+        let m = [1.0, 0.0, 0.0, 10.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let found = [TransitRec { info: manager, m, scope: 1, name: None, guid: None }];
+        let plans = plan(&found, &[], &[], None, None);
+        assert_eq!(plans[0].doors.iter().map(|d| (d.stop, d.gate[0])).collect::<Vec<_>>(), [(0, 11.0), (0, 12.0), (1, 11.0)]);
+        assert_eq!(plans[0].doors[0].calls, [[11.0, 1.0, 0.0]]);
     }
 
     #[test]
