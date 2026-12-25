@@ -535,6 +535,28 @@ pub fn hairpbr_albedo(h: &Hair, card_id: f64, strand: f64) -> [f64; 3] {
     ]
 }
 
+/// Gives every hair material of a materials answer the colour `rgb` (linear): no melanin of its own, so that the tint is the
+/// colour, the strand variation kept, the dye off and the multiplier white.
+pub fn recolor_hair(materials: &mut Value, rgb: [f64; 3]) {
+    let Some(list) = materials.get_mut("materials").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for material in list {
+        let Some(hair) = material.get_mut("hair").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        let variation = hair
+            .get("mel")
+            .and_then(|m| m[1].as_f64())
+            .unwrap_or_default();
+        hair.insert("mel".into(), json!([0.0, variation, 0.0]));
+        hair.insert("dye".into(), json!([0.0, 0.0, 0.0, 0.0]));
+        hair.insert("tint".into(), json!(rgb));
+        hair.insert("mul".into(), json!([1.0, 1.0, 1.0]));
+        material["color"] = g4(&rgb);
+    }
+}
+
 /// Whether the HardSurface Secondary layer whose layer file is `f` is drawn: whenever the layer file resolves.  Its blend map
 /// (TexSlot8: R = height, G = softness) may be missing (~27% of unique HardSurface layer .mtl have no TexSlot8): the engine then
 /// binds a default texture, INFERRED black (the default-texture name is not traced), so the viewer samples (0, 0) there
@@ -1299,6 +1321,10 @@ impl<'a> MatRegistry<'a> {
             );
         } else if !["LayerBlend_V2", "HardSurface", "Illum"].contains(&sh) {
             mat.insert("emissive".into(), g4(&s.emissive)); // Hologram, Monitor, ...: the Emissive colour as before
+        }
+        // the cap under the hair cards: a density map the engine blends over the skin, for a viewer that cannot to leave out
+        if sh == "HairPBR" && gen_has(&s.gen_mask, "HAIR_CAP") {
+            mat.insert("hair_cap".into(), json!(true));
         }
         if let Some(h) = &hair {
             // card id 0.5: the colour for viewers that cannot draw the hair shader
@@ -3045,6 +3071,32 @@ mod tests {
                 && is_translucent("Illum", 0.5, 0.0)
                 && !is_translucent("Illum", 0.5, 0.4)
         );
+    }
+
+    #[test]
+    fn a_recoloured_hair_material_has_that_colour() {
+        let mut materials = json!({"materials": [
+            {"color": [0.0, 0.0, 0.0], "hair": {"mel": [0.6, 0.3, 1.0], "tint": [1.0, 1.0, 1.0], "mul": [0.0, 0.0, 0.0], "dye": [1.0, 0.0, 0.0, 0.0], "dcol": [1.0, 0.0, 0.0]}},
+            {"color": [0.5, 0.5, 0.5]},
+        ]});
+        let rgb = [0.25, 0.125, 0.0625];
+        recolor_hair(&mut materials, rgb);
+        let hair = &materials["materials"][0]["hair"];
+        let read = |k: &str| [0, 1, 2].map(|i| hair[k][i].as_f64().unwrap());
+        let shaded = Hair {
+            mel: read("mel"),
+            tint: read("tint"),
+            mul: read("mul"),
+            dye: [0.0; 4],
+            dcol: read("dcol"),
+            cards: true,
+        };
+        let got = hairpbr_albedo(&shaded, 0.5, 1.0);
+        for i in 0..3 {
+            assert!((got[i] - rgb[i]).abs() < 1e-9, "{got:?}");
+        }
+        assert_eq!(read("mel")[1], 0.3, "the strands still vary");
+        assert_eq!(materials["materials"][1]["color"], json!([0.5, 0.5, 0.5]));
     }
 
     #[test]

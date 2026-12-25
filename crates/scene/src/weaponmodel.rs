@@ -941,6 +941,9 @@ pub fn slot_materials_worn(
         if base.get("nodraw") == Some(&Value::Bool(true)) || is_empty_hud(&base) {
             m.insert("opacity".into(), json!(0.0));
         }
+        if base.get("hair_cap") == Some(&Value::Bool(true)) {
+            m.insert("hair_cap".into(), json!(true));
+        }
         if lazy {
             m.insert("tex".into(), base["tex"].clone());
             if let Some(h) = base.get("hair").filter(|h| truthy(Some(h))) {

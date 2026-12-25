@@ -427,7 +427,11 @@ pub fn build_scene(
     worn: bool,
     material: Option<&str>,
 ) -> Result<Scene, String> {
-    let lk = if g(entry, "loose").as_bool() == Some(true) {
+    // `variant`: a tagged variant of the worn model instead (see `gear::variant_node`)
+    let variant = s(g(entry, "variant"));
+    let lk = if !variant.is_empty() {
+        gear::look_variant(stats, p4k, s(g(entry, "cls")), sex, variant)
+    } else if g(entry, "loose").as_bool() == Some(true) {
         gear::look_loose(items, stats, weapons, p4k, s(g(entry, "cls")), sex)
     } else {
         gear::look(items, stats, weapons, p4k, s(g(entry, "cls")), sex, true)

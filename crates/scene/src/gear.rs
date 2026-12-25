@@ -157,6 +157,48 @@ pub fn worn_model(nodes: &[(String, WornNode)], sex: &str) -> (String, String, V
     (String::new(), String::new(), Value::Null, String::new())
 }
 
+/// The node tagged `tag` under the node of `sex` in an `SGeometryNodeParams` dict: a variant of a worn model, such as the hair
+/// as it is under a hat.  `None` when the sex has no node of its own or that node no such variant.
+pub fn variant_node(geometry: &Value, sex: &str, tag: &str) -> Option<WornNode> {
+    let tagged = |node: &Value, tag: &str| -> Option<Value> {
+        arr(g(node, "SubGeometry"))
+            .iter()
+            .find(|sub| {
+                s(g(sub, "Tags"))
+                    .split_whitespace()
+                    .any(|t| t.eq_ignore_ascii_case(tag))
+            })
+            .cloned()
+    };
+    let node = node_info(&tagged(&tagged(geometry, sex)?, tag)?);
+    (!node.path.is_empty()).then_some(node)
+}
+
+/// `look` for the variant tagged `tag` of the worn model (see [`variant_node`]).  A variant that names no material has the one the
+/// naming convention gives for its own model (see [`convention_material`]).  `None` when the class has no such variant, or no
+/// material is found for it (it would be a blank shell).
+pub fn look_variant(
+    stats: &ItemStats,
+    p4k: &P4k,
+    cls: &str,
+    sex: &str,
+    tag: &str,
+) -> Option<Value> {
+    let data = stats.record_of(cls, &["SGeometryResourceParams"], 12)?;
+    let geometry = arr(g(&data, "Components"))
+        .iter()
+        .find(|c| struct_of(c) == "SGeometryResourceParams")
+        .map(|c| g(c, "Geometry"))?;
+    let node = variant_node(geometry, sex, tag)?;
+    let material = if node.material.is_empty() {
+        convention_material(p4k, &node.path, cls)
+    } else {
+        node.material
+    };
+    (!material.is_empty())
+        .then(|| json!({"model": node.path, "material": material, "palette": Value::Null}))
+}
+
 /// Set family key of a class name: the name without its trailing `_<variant>_<colour>` and without the slot word.  Names that do not follow
 /// the pattern keep the whole lower-case class name.
 pub fn stem_of(cls: &str, slot_words: &[String]) -> String {
@@ -692,3 +734,21 @@ pub fn skins(
 
 #[allow(dead_code)]
 fn unused(_: Map<String, Value>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_variant_is_the_tagged_node_under_the_sex() {
+        let node = |tag: &str, path: &str, sub: Value| serde_json::json!({"Tags": tag, "Geometry": {"Geometry": {"path": path}}, "SubGeometry": sub});
+        let geometry = serde_json::json!({"SubGeometry": [
+            node("Female", "f.skin", serde_json::json!([node("hat", "f_hat.skin", Value::Null)])),
+            node("Male", "m.skin", serde_json::json!([node("hat", "m_hat.skin", Value::Null)])),
+        ]});
+        let path = |sex, tag| variant_node(&geometry, sex, tag).map(|n| n.path);
+        assert_eq!(path("male", "hat").as_deref(), Some("m_hat.skin"));
+        assert_eq!(path("female", "HAT").as_deref(), Some("f_hat.skin"));
+        assert_eq!(path("male", "cap"), None);
+    }
+}

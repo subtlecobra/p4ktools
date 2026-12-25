@@ -80,6 +80,16 @@ pub fn covered_by(stats: &ItemStats, cls: &str) -> Covered {
         .unwrap_or_default()
 }
 
+/// What the hair under `cls` turns into while it is worn: the tag of the hair's variant to draw (`Type.HairTag` of the
+/// clothing data).
+pub fn hair_tag(stats: &ItemStats, cls: &str) -> Option<String> {
+    let record = stats.record_of(cls, &[CLOTHING], CHUNK_DEPTH)?;
+    comp(&record, CLOTHING)["Type"]["HairTag"]
+        .as_str()
+        .filter(|tag| !tag.is_empty())
+        .map(str::to_owned)
+}
+
 /// The item type (`AttachDef.Type`) of `cls`: what port it goes into.
 pub fn attach_type(stats: &ItemStats, cls: &str) -> Option<String> {
     let record = stats.record_of(cls, &[ATTACHABLE], CHUNK_DEPTH)?;
