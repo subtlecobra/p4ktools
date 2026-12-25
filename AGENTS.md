@@ -3,6 +3,8 @@
 Rust workspace that reads Star Citizen's `Data.p4k` archive and the file formats inside it. Split out of EditorSC so
 other projects can depend on it by path. See `README.md` for the overview and `THIRD_PARTY.md` for attributions.
 
+[CLAUDE.md](CLAUDE.md) holds the versioning rule: read it before choosing a version.
+
 ## Layout
 
 - `crates/p4k`: archive reader (zip64, stored/deflate/zstd, AES-CBC entries, lookups). Contains the `unsafe` code (mmap, crypto).
