@@ -181,6 +181,13 @@ fn glass_refraction(s: &Sub) -> Option<Value> {
     )
 }
 
+/// A pane's own gloss (`shine`: Shininess as 0..1, which the normal map's smoothness multiplies), left out when the file says none.
+fn insert_pane_gloss(out: &mut Value, s: &Sub) {
+    if s.shininess > 0.0 {
+        out["shine"] = json!(rnd(cl(s.shininess / SHININESS_MAX, 0.0, 1.0), 4));
+    }
+}
+
 /// (crack mask path, crack ddna path) of a GlassPBR sub-material, found by file name (a slot whose path has `crack` in it and ends in
 /// `_mask` / `_ddna`); None without a mask.
 fn crack_maps(s: &Sub) -> Option<(String, Option<String>)> {
@@ -1494,6 +1501,17 @@ impl<'a> MatRegistry<'a> {
                 out["film"] = json!({"t": t, "str": num_param(p, "ThinFilmStrength", 1.0), "th": num_param(p, "ThinFilmThickness", 1.0)});
             }
         }
+        insert_pane_gloss(&mut out, s);
+        if let Some(n) = n.filter(|_| norm >= 0) {
+            // a normal map with no gloss companion has no smoothness for the pane's gloss to be multiplied by
+            if self
+                .p4k
+                .find_path(&format!("{}.dds.a", textures::texture_base(n)), ".a")
+                .is_none()
+            {
+                out["smooth"] = json!(false);
+            }
+        }
         if let Some(r) = glass_refraction(s) {
             out["rf"] = r;
         }
@@ -2750,6 +2768,22 @@ fn slot_is_missing(subs: usize, sub_idx: i64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pane_gives_its_own_gloss_when_the_file_says_one() {
+        let mut out = json!({});
+        insert_pane_gloss(
+            &mut out,
+            &Sub {
+                shininess: 127.5,
+                ..Sub::default()
+            },
+        );
+        assert_eq!(out, json!({"shine": 0.5}));
+        let mut none = json!({});
+        insert_pane_gloss(&mut none, &Sub::default());
+        assert_eq!(none, json!({}));
+    }
 
     #[test]
     fn only_a_file_of_several_materials_lacks_a_slot() {
