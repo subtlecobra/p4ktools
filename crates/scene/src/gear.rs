@@ -69,7 +69,10 @@ pub fn classify(att_type: &str, att_subtype: &str) -> Option<(&'static str, Stri
         ("armor", r.to_lowercase())
     } else if let Some(r) = att_type.strip_prefix("Char_Clothing_") {
         let l = r.to_lowercase();
-        ("clothing", if l == "legs" { "pants".to_string() } else { l })
+        (
+            "clothing",
+            if l == "legs" { "pants".to_string() } else { l },
+        )
     } else if att_type == "Char_Accessory_Eyes" {
         ("clothing", "eyes".to_string())
     } else if att_type == "Char_Flair" {
@@ -121,17 +124,29 @@ pub fn worn_nodes(geometry: &Value) -> Vec<(String, WornNode)> {
 pub fn worn_model(nodes: &[(String, WornNode)], sex: &str) -> (String, String, Value, String) {
     let other = if sex == "male" { "female" } else { "male" };
     for tag in [sex, other, "main"] {
-        let Some((_, n)) = nodes.iter().find(|(k, _)| k == tag) else { continue };
+        let Some((_, n)) = nodes.iter().find(|(k, _)| k == tag) else {
+            continue;
+        };
         if !n.path.is_empty() && !(tag == "main" && carry_box().is_match(&n.path)) {
             let mat = if !n.material.is_empty() {
                 n.material.clone()
             } else {
-                let a = nodes.iter().find(|(k, x)| !x.material.is_empty() && k != "heldentity" && x.path.to_lowercase() == n.path.to_lowercase()).map(|(_, x)| x.material.clone());
+                let a = nodes
+                    .iter()
+                    .find(|(k, x)| {
+                        !x.material.is_empty()
+                            && k != "heldentity"
+                            && x.path.to_lowercase() == n.path.to_lowercase()
+                    })
+                    .map(|(_, x)| x.material.clone());
                 match a {
                     Some(m) if !m.is_empty() => m,
                     _ => nodes
                         .iter()
-                        .find(|(k, x)| !x.material.is_empty() && ["female", "male", "hanging"].contains(&k.as_str()))
+                        .find(|(k, x)| {
+                            !x.material.is_empty()
+                                && ["female", "male", "hanging"].contains(&k.as_str())
+                        })
                         .map(|(_, x)| x.material.clone())
                         .unwrap_or_default(),
                 }
@@ -149,20 +164,32 @@ pub fn stem_of(cls: &str, slot_words: &[String]) -> String {
     static B: OnceLock<Regex> = OnceLock::new();
     static C: OnceLock<Regex> = OnceLock::new();
     let low = cls.to_lowercase();
-    let parts: Vec<String> = if let Some(m) = re(r"^(.*?)_(\d+)_(\d+)_[^_]+$", &A).captures(&low).or_else(|| re(r"^(.*?)_(\d+)_\d+$", &B).captures(&low)) {
+    let parts: Vec<String> = if let Some(m) = re(r"^(.*?)_(\d+)_(\d+)_[^_]+$", &A)
+        .captures(&low)
+        .or_else(|| re(r"^(.*?)_(\d+)_\d+$", &B).captures(&low))
+    {
         let mut p: Vec<String> = m[1].split('_').map(str::to_string).collect();
         p.push(m[2].to_string());
         p
     } else {
-        let base = re(r"^(.*?_\d+)(?:_[^_]+)?$", &C).captures(&low).map(|m| m[1].to_string()).unwrap_or_else(|| low.clone());
+        let base = re(r"^(.*?_\d+)(?:_[^_]+)?$", &C)
+            .captures(&low)
+            .map(|m| m[1].to_string())
+            .unwrap_or_else(|| low.clone());
         base.split('_').map(str::to_string).collect()
     };
-    parts.into_iter().filter(|p| !slot_words.contains(p)).collect::<Vec<_>>().join("_")
+    parts
+        .into_iter()
+        .filter(|p| !slot_words.contains(p))
+        .collect::<Vec<_>>()
+        .join("_")
 }
 
 /// {slot id: words} the stem rule drops: for each slot the word that precedes the first number in most of its class names, when it is shared
 /// by at least a quarter of the slot's classes (EMPIRICAL).
-pub fn slot_words_by_data(classes_by_slot: &BTreeMap<String, Vec<String>>) -> HashMap<String, Vec<String>> {
+pub fn slot_words_by_data(
+    classes_by_slot: &BTreeMap<String, Vec<String>>,
+) -> HashMap<String, Vec<String>> {
     let mut out = HashMap::new();
     for (slot, classes) in classes_by_slot {
         let mut count: HashMap<String, usize> = HashMap::new();
@@ -178,7 +205,14 @@ pub fn slot_words_by_data(classes_by_slot: &BTreeMap<String, Vec<String>>) -> Ha
             }
         }
         let need = classes.len().max(1);
-        out.insert(slot.clone(), count.into_iter().filter(|(_, n)| n * 4 >= need).map(|(w, _)| w).collect());
+        out.insert(
+            slot.clone(),
+            count
+                .into_iter()
+                .filter(|(_, n)| n * 4 >= need)
+                .map(|(w, _)| w)
+                .collect(),
+        );
     }
     out
 }
@@ -190,7 +224,9 @@ fn exists(p4k: &P4k, path: &str) -> bool {
     let dot = path.rfind('.').unwrap_or(0);
     let ext = path[dot..].to_lowercase();
     if ext == ".skin" {
-        return p4k.find_path(&format!("{}.skinm", &path[..dot]), ".skinm").is_some();
+        return p4k
+            .find_path(&format!("{}.skinm", &path[..dot]), ".skinm")
+            .is_some();
     }
     p4k.find_path(path, &ext).is_some()
 }
@@ -199,10 +235,16 @@ fn exists(p4k: &P4k, path: &str) -> bool {
 /// Entries `{cls, kind, slot, type, subtype, size, grade, name, manufacturer, named, short, model, model_ok, material, palette, hold, tags,
 /// file, facts}` of every wearable.
 pub fn scan(items: &ItemMaterials, stats: &ItemStats, weapons: &Weapons, p4k: &P4k) -> Vec<Value> {
-    let Some(d) = items.datacore() else { return vec![] };
+    let Some(d) = items.datacore() else {
+        return vec![];
+    };
     let names: Vec<(String, usize)> = ordered_names(items, RECORD)
         .into_iter()
-        .filter(|(_, i)| d.record_file(*i).map(|f| f.to_lowercase().contains("/scitem/characters/")).unwrap_or(false))
+        .filter(|(_, i)| {
+            d.record_file(*i)
+                .map(|f| f.to_lowercase().contains("/scitem/characters/"))
+                .unwrap_or(false)
+        })
         .collect();
     // The records are independent and decoding them dominates (malloc-bound): one task per record, results kept in record order.
     use rayon::prelude::*;
@@ -247,7 +289,10 @@ pub fn common_words(names: &[String]) -> String {
     if names.len() < 2 {
         return String::new();
     }
-    let words: Vec<Vec<&str>> = names.iter().map(|n| n.split_whitespace().collect()).collect();
+    let words: Vec<Vec<&str>> = names
+        .iter()
+        .map(|n| n.split_whitespace().collect())
+        .collect();
     let n = words.iter().map(Vec::len).min().unwrap_or(0);
     let mut out = vec![];
     for i in 0..n {
@@ -287,7 +332,11 @@ pub fn link_variants(entries: &mut [Value]) {
         e["set_name"] = json!("");
         if truthy(g(e, "model")) {
             let facts = g(e, "facts").as_object().cloned().unwrap_or_default();
-            let key = (s(g(e, "type")).to_string(), s(g(e, "model")).to_lowercase(), gearstats::signature_key(&facts));
+            let key = (
+                s(g(e, "type")).to_string(),
+                s(g(e, "model")).to_lowercase(),
+                gearstats::signature_key(&facts),
+            );
             let at = *gidx.entry(key.clone()).or_insert_with(|| {
                 groups.push((key, vec![]));
                 groups.len() - 1
@@ -298,8 +347,16 @@ pub fn link_variants(entries: &mut [Value]) {
     for (_, grp) in groups.iter_mut() {
         grp.sort_by(|&a, &b| {
             let (ea, eb) = (&entries[a], &entries[b]);
-            let ka = (g(ea, "named").as_bool() != Some(true), s(g(ea, "cls")).chars().count(), s(g(ea, "cls")).to_string());
-            let kb = (g(eb, "named").as_bool() != Some(true), s(g(eb, "cls")).chars().count(), s(g(eb, "cls")).to_string());
+            let ka = (
+                g(ea, "named").as_bool() != Some(true),
+                s(g(ea, "cls")).chars().count(),
+                s(g(ea, "cls")).to_string(),
+            );
+            let kb = (
+                g(eb, "named").as_bool() != Some(true),
+                s(g(eb, "cls")).chars().count(),
+                s(g(eb, "cls")).to_string(),
+            );
             ka.cmp(&kb)
         });
         let base_cls = s(g(&entries[grp[0]], "cls")).to_string();
@@ -312,14 +369,27 @@ pub fn link_variants(entries: &mut [Value]) {
     }
     let mut by_slot: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for e in entries.iter() {
-        by_slot.entry(s(g(e, "slot")).to_string()).or_default().push(s(g(e, "cls")).to_string());
+        by_slot
+            .entry(s(g(e, "slot")).to_string())
+            .or_default()
+            .push(s(g(e, "cls")).to_string());
     }
     let words = slot_words_by_data(&by_slot);
     let mut fam: Vec<(String, Vec<usize>)> = vec![];
     let mut fidx: HashMap<String, usize> = HashMap::new();
     for (i, entry) in entries.iter_mut().enumerate().take(n) {
         let armor = s(g(entry, "kind")) == "armor";
-        let set = if armor { Some(stem_of(s(g(entry, "cls")), words.get(s(g(entry, "slot"))).map(Vec::as_slice).unwrap_or(&[]))) } else { None };
+        let set = if armor {
+            Some(stem_of(
+                s(g(entry, "cls")),
+                words
+                    .get(s(g(entry, "slot")))
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]),
+            ))
+        } else {
+            None
+        };
         match set {
             Some(k) if !k.is_empty() => {
                 entry["set"] = json!(k);
@@ -334,7 +404,11 @@ pub fn link_variants(entries: &mut [Value]) {
     }
     for (_, members) in &fam {
         // a record without a manufacturer takes its set's (most common one among the members that have it)
-        let known: Vec<String> = members.iter().map(|&m| s(g(&entries[m], "manufacturer")).to_string()).filter(|x| !x.is_empty()).collect();
+        let known: Vec<String> = members
+            .iter()
+            .map(|&m| s(g(&entries[m], "manufacturer")).to_string())
+            .filter(|x| !x.is_empty())
+            .collect();
         if !known.is_empty() {
             let top = mode_of(&known);
             for &m in members {
@@ -346,19 +420,37 @@ pub fn link_variants(entries: &mut [Value]) {
         }
     }
     for (key, members) in &fam {
-        let slots: std::collections::BTreeSet<String> = members.iter().filter(|&&m| g(&entries[m], "base").is_null()).map(|&m| s(g(&entries[m], "slot")).to_string()).collect();
-        let names: Vec<String> = members.iter().map(|&m| s(g(&entries[m], "short")).to_string()).filter(|x| !x.is_empty()).collect();
+        let slots: std::collections::BTreeSet<String> = members
+            .iter()
+            .filter(|&&m| g(&entries[m], "base").is_null())
+            .map(|&m| s(g(&entries[m], "slot")).to_string())
+            .collect();
+        let names: Vec<String> = members
+            .iter()
+            .map(|&m| s(g(&entries[m], "short")).to_string())
+            .filter(|x| !x.is_empty())
+            .collect();
         let name = if !names.is_empty() {
             mode_of(&names)
         } else {
-            common_words(&members.iter().filter(|&&m| g(&entries[m], "named").as_bool() == Some(true)).map(|&m| s(g(&entries[m], "name")).to_string()).collect::<Vec<_>>())
+            common_words(
+                &members
+                    .iter()
+                    .filter(|&&m| g(&entries[m], "named").as_bool() == Some(true))
+                    .map(|&m| s(g(&entries[m], "name")).to_string())
+                    .collect::<Vec<_>>(),
+            )
         };
         for &m in members {
             if slots.len() < 2 {
                 entries[m]["set"] = Value::Null;
                 entries[m]["set_name"] = json!("");
             } else {
-                entries[m]["set_name"] = json!(if name.is_empty() { key.replace('_', " ") } else { name.clone() });
+                entries[m]["set_name"] = json!(if name.is_empty() {
+                    key.replace('_', " ")
+                } else {
+                    name.clone()
+                });
             }
         }
     }
@@ -383,7 +475,11 @@ pub struct GearList {
 
 impl GearList {
     pub fn new(data: Vec<Value>) -> Self {
-        let by_cls = data.iter().enumerate().map(|(i, e)| (s(g(e, "cls")).to_string(), i)).collect();
+        let by_cls = data
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (s(g(e, "cls")).to_string(), i))
+            .collect();
         GearList { data, by_cls }
     }
 
@@ -403,17 +499,33 @@ impl GearList {
     }
 
     pub fn variants(&self, base: &str) -> Vec<&Value> {
-        self.data.iter().filter(|e| s(g(e, "base")) == base && !g(e, "base").is_null()).collect()
+        self.data
+            .iter()
+            .filter(|e| s(g(e, "base")) == base && !g(e, "base").is_null())
+            .collect()
     }
 
     pub fn family(&self, key: &str) -> Vec<&Value> {
-        self.data.iter().filter(|e| !key.is_empty() && g(e, "set").as_str() == Some(key) && g(e, "base").is_null()).collect()
+        self.data
+            .iter()
+            .filter(|e| {
+                !key.is_empty() && g(e, "set").as_str() == Some(key) && g(e, "base").is_null()
+            })
+            .collect()
     }
 }
 
 // ---------------------------------------------------------------------------------------------------------------- skins
 /// `{model, material, palette}` of the worn model of `cls` (the node rule of `worn_model`) or None.
-pub fn look(items: &ItemMaterials, stats: &ItemStats, weapons: &Weapons, p4k: &P4k, cls: &str, sex: &str, convention: bool) -> Option<Value> {
+pub fn look(
+    items: &ItemMaterials,
+    stats: &ItemStats,
+    weapons: &Weapons,
+    p4k: &P4k,
+    cls: &str,
+    sex: &str,
+    convention: bool,
+) -> Option<Value> {
     let data = stats.record(cls, 9)?;
     let mut geo = None;
     for c in arr(g(&data, "Components")) {
@@ -427,20 +539,36 @@ pub fn look(items: &ItemMaterials, stats: &ItemStats, weapons: &Weapons, p4k: &P
         mat = convention_material(p4k, &path, cls);
     }
     let _ = items;
-    Some(json!({"model": path, "material": if mat.is_empty() { Value::Null } else { json!(mat) }, "palette": weapons.palette_key(&pal)}))
+    Some(
+        json!({"model": path, "material": if mat.is_empty() { Value::Null } else { json!(mat) }, "palette": weapons.palette_key(&pal)}),
+    )
 }
 
 /// `look` for a thing lying on its own, not worn: where no worn model is found the record's own (main) node is taken, a crate or box path included.
 /// A wearable's crate is its stand-in while carried, but a loot container or a cargo box is that crate.
-pub fn look_loose(items: &ItemMaterials, stats: &ItemStats, weapons: &Weapons, p4k: &P4k, cls: &str, sex: &str) -> Option<Value> {
+pub fn look_loose(
+    items: &ItemMaterials,
+    stats: &ItemStats,
+    weapons: &Weapons,
+    p4k: &P4k,
+    cls: &str,
+    sex: &str,
+) -> Option<Value> {
     let found = look(items, stats, weapons, p4k, cls, sex, true)?;
     if !s(&found["model"]).is_empty() {
         return Some(found);
     }
     let data = stats.record(cls, 9)?;
-    let geo = arr(g(&data, "Components")).iter().filter(|c| struct_of(c) == "SGeometryResourceParams").map(|c| g(c, "Geometry")).next_back().filter(|x| truthy(x))?;
+    let geo = arr(g(&data, "Components"))
+        .iter()
+        .filter(|c| struct_of(c) == "SGeometryResourceParams")
+        .map(|c| g(c, "Geometry"))
+        .next_back()
+        .filter(|x| truthy(x))?;
     let main = node_info(geo);
-    Some(json!({"model": main.path, "material": if main.material.is_empty() { Value::Null } else { json!(main.material) }, "palette": weapons.palette_key(&main.palette_ref)}))
+    Some(
+        json!({"model": main.path, "material": if main.material.is_empty() { Value::Null } else { json!(main.material) }, "palette": weapons.palette_key(&main.palette_ref)}),
+    )
 }
 
 /// Material file (path with extension, "" = none) of a `.skin` whose record names no material, by the naming of the archive.
@@ -458,10 +586,18 @@ pub fn convention_material(p4k: &P4k, path: &str, cls: &str) -> String {
         None => ("", path),
     };
     let stem = &f[..f.len() - 5];
-    let pre = if f.chars().nth(1) == Some('_') { &f[..2] } else { "" };
+    let pre = if f.chars().nth(1) == Some('_') {
+        &f[..2]
+    } else {
+        ""
+    };
     let lc = cls.to_lowercase();
     let toks: Vec<&str> = lc.split('_').collect();
-    let nums: Vec<&str> = toks[toks.len().saturating_sub(2)..].iter().copied().filter(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_digit())).collect();
+    let nums: Vec<&str> = toks[toks.len().saturating_sub(2)..]
+        .iter()
+        .copied()
+        .filter(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_digit()))
+        .collect();
     let mut cands = vec![stem.to_string(), format!("{}{}", pre, cls)];
     if nums.len() == 2 {
         cands.push(format!("{}_{}_{}", stem, nums[0], nums[1]));
@@ -480,7 +616,10 @@ pub fn convention_material(p4k: &P4k, path: &str, cls: &str) -> String {
 /// prefix, prettified.
 pub fn skin_name(base_name: &str, name: &str, cls: &str, base_cls: &str) -> String {
     let bw: std::collections::HashSet<&str> = base_name.split_whitespace().collect();
-    let extra: Vec<&str> = name.split_whitespace().filter(|w| !bw.contains(w)).collect();
+    let extra: Vec<&str> = name
+        .split_whitespace()
+        .filter(|w| !bw.contains(w))
+        .collect();
     if !extra.is_empty() {
         return extra.join(" ");
     }
@@ -489,28 +628,59 @@ pub fn skin_name(base_name: &str, name: &str, cls: &str, base_cls: &str) -> Stri
     // whole words: 'rsi_pack_01_01_04' against '..._01_01_01' gives '04', not '4'
     let chars: Vec<char> = cls.chars().collect();
     let al: Vec<char> = a.chars().collect();
-    let cut = al[..n.min(al.len())].iter().rposition(|c| *c == '_').map_or(0, |i| i + 1);
+    let cut = al[..n.min(al.len())]
+        .iter()
+        .rposition(|c| *c == '_')
+        .map_or(0, |i| i + 1);
     let tail: String = chars[cut.min(chars.len())..].iter().collect();
     let tail = tail.trim_matches('_').to_string();
-    let tail = if tail.is_empty() { cls.to_string() } else { tail };
+    let tail = if tail.is_empty() {
+        cls.to_string()
+    } else {
+        tail
+    };
     static R: OnceLock<Regex> = OnceLock::new();
     re(r"_+", &R).replace_all(&tail, " ").to_string()
 }
 
 /// `[{id, name, material, palette, cls, default}]` of an item: the default look first, then one entry per variant class whose look differs from
 /// those before.  `id` is the lower-case class name ("" for the default).
-pub fn skins(items: &ItemMaterials, stats: &ItemStats, weapons: &Weapons, p4k: &P4k, cls: &str, variants: &[&Value]) -> Vec<Value> {
-    let Some(base) = look(items, stats, weapons, p4k, cls, "male", true) else { return vec![] };
-    let mut out = vec![json!({"id": "", "name": "Default", "material": base["material"], "palette": base["palette"], "cls": cls, "default": true})];
+pub fn skins(
+    items: &ItemMaterials,
+    stats: &ItemStats,
+    weapons: &Weapons,
+    p4k: &P4k,
+    cls: &str,
+    variants: &[&Value],
+) -> Vec<Value> {
+    let Some(base) = look(items, stats, weapons, p4k, cls, "male", true) else {
+        return vec![];
+    };
+    let mut out = vec![
+        json!({"id": "", "name": "Default", "material": base["material"], "palette": base["palette"], "cls": cls, "default": true}),
+    ];
     let mut seen: Vec<(Value, Value)> = vec![(base["material"].clone(), base["palette"].clone())];
-    let bname = stats.identity(cls)["name"].as_str().unwrap_or("").to_string();
+    let bname = stats.identity(cls)["name"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
     let mut vs: Vec<&&Value> = variants.iter().collect();
     vs.sort_by(|a, b| s(g(a, "cls")).cmp(s(g(b, "cls"))));
     for v in vs {
         let vcls = s(g(v, "cls"));
-        let Some(lk) = look(items, stats, weapons, p4k, vcls, "male", true) else { continue };
-        let mat = if truthy(&lk["material"]) { lk["material"].clone() } else { base["material"].clone() };
-        let pal = if truthy(&lk["palette"]) { lk["palette"].clone() } else { base["palette"].clone() };
+        let Some(lk) = look(items, stats, weapons, p4k, vcls, "male", true) else {
+            continue;
+        };
+        let mat = if truthy(&lk["material"]) {
+            lk["material"].clone()
+        } else {
+            base["material"].clone()
+        };
+        let pal = if truthy(&lk["palette"]) {
+            lk["palette"].clone()
+        } else {
+            base["palette"].clone()
+        };
         if seen.contains(&(mat.clone(), pal.clone())) {
             continue;
         }

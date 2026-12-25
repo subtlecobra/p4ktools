@@ -44,14 +44,20 @@ pub const ABBREV: &[(&str, &str)] = &[
 
 fn cap(t: &str) -> String {
     let mut c = t.chars();
-    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
 }
 
 /// The derived readable form of a container name (INFERRED rule, see the module docs): `ctplr_sfce_mid_med_int_vb` becomes
 /// `Ctplr Surface Mid Medium Interior Vb`; single letters are upper-cased, longer variants (`va`, `vb`) only capitalised.
 pub fn derive(raw: &str) -> String {
     let base = raw.rsplit('/').next().unwrap_or(raw);
-    let base = base.strip_suffix(".socpak").or_else(|| base.strip_suffix(".SOCPAK")).unwrap_or(base).to_lowercase();
+    let base = base
+        .strip_suffix(".socpak")
+        .or_else(|| base.strip_suffix(".SOCPAK"))
+        .unwrap_or(base)
+        .to_lowercase();
     let mut out: Vec<String> = vec![];
     for (i, t) in base.split('_').filter(|t| !t.is_empty()).enumerate() {
         if i == 0 && t == "pu" {
@@ -63,7 +69,11 @@ pub fn derive(raw: &str) -> String {
             out.push(t.to_uppercase());
         } else if t.chars().all(|c| c.is_ascii_digit()) {
             let n = t.trim_start_matches('0');
-            out.push(if n.is_empty() { "0".to_string() } else { n.to_string() });
+            out.push(if n.is_empty() {
+                "0".to_string()
+            } else {
+                n.to_string()
+            });
         } else {
             out.push(cap(t));
         }
@@ -80,7 +90,13 @@ pub fn derive(raw: &str) -> String {
 pub fn readable(raw: &str, loc: impl Fn(&str) -> Option<String>) -> (String, bool) {
     let base = raw.rsplit('/').next().unwrap_or(raw);
     let base = base.strip_suffix(".socpak").unwrap_or(base).to_lowercase();
-    for k in [base.clone(), format!("{base}_name"), format!("{base}_nme"), format!("loc_{base}"), format!("pu_{base}")] {
+    for k in [
+        base.clone(),
+        format!("{base}_name"),
+        format!("{base}_nme"),
+        format!("loc_{base}"),
+        format!("pu_{base}"),
+    ] {
         if let Some(v) = loc(&k).filter(|v| !v.trim().is_empty()) {
             return (v, true);
         }
@@ -94,9 +110,18 @@ mod tests {
 
     #[test]
     fn derive_expands_and_cleans() {
-        assert_eq!(derive("ctplr_sfce_mid_med_int_vb"), "Ctplr Surface Mid Medium Interior Vb");
-        assert_eq!(derive("pu_drlct_habs_sm_int_15_a"), "Derelict Habs Sm Interior 15 A");
-        assert_eq!(derive("Data/ObjectContainers/x/hab_a_int_ovrly_indy_a.socpak"), "Hab A Interior Overlay Independent A");
+        assert_eq!(
+            derive("ctplr_sfce_mid_med_int_vb"),
+            "Ctplr Surface Mid Medium Interior Vb"
+        );
+        assert_eq!(
+            derive("pu_drlct_habs_sm_int_15_a"),
+            "Derelict Habs Sm Interior 15 A"
+        );
+        assert_eq!(
+            derive("Data/ObjectContainers/x/hab_a_int_ovrly_indy_a.socpak"),
+            "Hab A Interior Overlay Independent A"
+        );
         assert_eq!(derive("orison_hab_platform_014"), "Orison Hab Platform 14");
         assert_eq!(derive("siege_instance_000"), "Siege Instance 0");
     }
@@ -110,8 +135,14 @@ mod tests {
     #[test]
     fn readable_prefers_localised_text() {
         let loc = |k: &str| (k == "kareah_name").then(|| "Security Post Kareah".to_string());
-        assert_eq!(readable("EA/x/kareah.socpak", loc), ("Security Post Kareah".to_string(), true));
-        assert_eq!(readable("securitypostkareah_int", |_| None), ("Securitypostkareah Interior".to_string(), false));
+        assert_eq!(
+            readable("EA/x/kareah.socpak", loc),
+            ("Security Post Kareah".to_string(), true)
+        );
+        assert_eq!(
+            readable("securitypostkareah_int", |_| None),
+            ("Securitypostkareah Interior".to_string(), false)
+        );
         // an empty text does not count
         assert!(!readable("a_int", |_| Some(" ".into())).1);
     }

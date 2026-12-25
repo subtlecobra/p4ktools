@@ -48,14 +48,25 @@ pub fn parse_bones(data: &[u8]) -> Result<Vec<Bone>> {
     let ch = f.get(CH_BONES).ok_or_else(|| Error::msg("no bone chunk"))?;
     let n = u32_at(data, ch.offset)? as usize;
     let end = ch.offset + ch.size;
-    let names = split_nul(ivo::slice(data, ch.offset + 4 + RECORD * n, end), usize::MAX - 1);
+    let names = split_nul(
+        ivo::slice(data, ch.offset + 4 + RECORD * n, end),
+        usize::MAX - 1,
+    );
     let mut out = Vec::with_capacity(n.min(1 << 16));
     for i in 0..n {
         let o = ch.offset + 4 + RECORD * i;
         let crc = u32_at(data, o)?;
         let par = u32_at(data, o + 8)? as i32;
         let name = names.get(i).map(|b| latin1(b)).unwrap_or_default();
-        out.push(Bone { name, crc, parent: par, rq: f32s::<4>(data, o + 12)?, rp: f32s::<3>(data, o + 28)?, aq: f32s::<4>(data, o + 40)?, ap: f32s::<3>(data, o + 56)? });
+        out.push(Bone {
+            name,
+            crc,
+            parent: par,
+            rq: f32s::<4>(data, o + 12)?,
+            rp: f32s::<3>(data, o + 28)?,
+            aq: f32s::<4>(data, o + 40)?,
+            ap: f32s::<3>(data, o + 56)?,
+        });
     }
     Ok(out)
 }
@@ -69,7 +80,9 @@ pub fn crc_of(name: &str) -> u32 {
 /// (8 bone indices per vertex, 8 weights 0..255 per vertex) of a parsed mesh, or empty vectors without a skin stream.  A `STREAM_SKIN4` mesh fills the
 /// first four slots.
 pub fn mesh_skin(m: &Mesh) -> Result<Skin> {
-    let Some(s) = m.streams.get(&STREAM_SKIN) else { return mesh_skin4(m) };
+    let Some(s) = m.streams.get(&STREAM_SKIN) else {
+        return mesh_skin4(m);
+    };
     let (mut idx, mut wt) = (Vec::with_capacity(s.cnt), Vec::with_capacity(s.cnt));
     for i in 0..s.cnt {
         let o = s.off + s.stride * i;
@@ -86,7 +99,9 @@ pub fn mesh_skin(m: &Mesh) -> Result<Skin> {
 }
 
 fn mesh_skin4(m: &Mesh) -> Result<Skin> {
-    let Some(s) = m.streams.get(&STREAM_SKIN4).filter(|s| s.stride == 12) else { return Ok((vec![], vec![])) };
+    let Some(s) = m.streams.get(&STREAM_SKIN4).filter(|s| s.stride == 12) else {
+        return Ok((vec![], vec![]));
+    };
     let (mut idx, mut wt) = (Vec::with_capacity(s.cnt), Vec::with_capacity(s.cnt));
     for i in 0..s.cnt {
         let o = s.off + 12 * i;
@@ -116,8 +131,16 @@ pub fn qmul(a: Q, b: Q) -> Q {
 /// Rotate vector v by the unit quaternion q.
 pub fn qrot(q: Q, v: V) -> V {
     let (x, y, z, w) = (q[0], q[1], q[2], q[3]);
-    let (tx, ty, tz) = (2.0 * (y * v[2] - z * v[1]), 2.0 * (z * v[0] - x * v[2]), 2.0 * (x * v[1] - y * v[0]));
-    [v[0] + w * tx + (y * tz - z * ty), v[1] + w * ty + (z * tx - x * tz), v[2] + w * tz + (x * ty - y * tx)]
+    let (tx, ty, tz) = (
+        2.0 * (y * v[2] - z * v[1]),
+        2.0 * (z * v[0] - x * v[2]),
+        2.0 * (x * v[1] - y * v[0]),
+    );
+    [
+        v[0] + w * tx + (y * tz - z * ty),
+        v[1] + w * ty + (z * tx - x * tz),
+        v[2] + w * tz + (x * ty - y * tx),
+    ]
 }
 
 pub fn qconj(q: Q) -> Q {
@@ -135,10 +158,22 @@ pub fn qnorm(q: Q) -> Q {
 pub fn q_to_mat(q: Q, p: V) -> [f64; 16] {
     let (x, y, z, w) = (q[0], q[1], q[2], q[3]);
     [
-        1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + z * w), 2.0 * (x * z - y * w), 0.0,
-        2.0 * (x * y - z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z + x * w), 0.0,
-        2.0 * (x * z + y * w), 2.0 * (y * z - x * w), 1.0 - 2.0 * (x * x + y * y), 0.0,
-        p[0], p[1], p[2], 1.0,
+        1.0 - 2.0 * (y * y + z * z),
+        2.0 * (x * y + z * w),
+        2.0 * (x * z - y * w),
+        0.0,
+        2.0 * (x * y - z * w),
+        1.0 - 2.0 * (x * x + z * z),
+        2.0 * (y * z + x * w),
+        0.0,
+        2.0 * (x * z + y * w),
+        2.0 * (y * z - x * w),
+        1.0 - 2.0 * (x * x + y * y),
+        0.0,
+        p[0],
+        p[1],
+        p[2],
+        1.0,
     ]
 }
 
@@ -151,7 +186,10 @@ pub fn world_poses(bones: &[Bone], local: &[(Q, V)]) -> Vec<(Q, V)> {
         } else {
             let (pq, pp) = out[b.parent as usize];
             let r = qrot(pq, p);
-            out.push((qnorm(qmul(pq, q)), [pp[0] + r[0], pp[1] + r[1], pp[2] + r[2]]));
+            out.push((
+                qnorm(qmul(pq, q)),
+                [pp[0] + r[0], pp[1] + r[1], pp[2] + r[2]],
+            ));
         }
     }
     out
@@ -166,7 +204,10 @@ pub fn skin_matrices(world: &[(Q, V)], bind: &[(Q, V)]) -> Vec<(Q, V)> {
             let iq = qconj(bq);
             let ip = qrot(iq, [-bp[0], -bp[1], -bp[2]]);
             let r = qrot(wq, ip);
-            (qnorm(qmul(wq, iq)), [wp[0] + r[0], wp[1] + r[1], wp[2] + r[2]])
+            (
+                qnorm(qmul(wq, iq)),
+                [wp[0] + r[0], wp[1] + r[1], wp[2] + r[2]],
+            )
         })
         .collect()
 }
@@ -187,7 +228,16 @@ mod tests {
             vbox_max: [0.0; 3],
             vertex_format: 2,
             subsets: vec![],
-            streams: [(id, ivo::Stream { stride, off: 0, cnt })].into_iter().collect(),
+            streams: [(
+                id,
+                ivo::Stream {
+                    stride,
+                    off: 0,
+                    cnt,
+                },
+            )]
+            .into_iter()
+            .collect(),
         }
     }
 

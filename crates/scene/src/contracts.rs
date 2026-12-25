@@ -81,13 +81,34 @@ type Memo = HashMap<(usize, usize), Option<Arc<Value>>>;
 /// The contracts of one generator record and the named values it adds.
 type Generated = (Vec<Value>, Vec<(String, Value)>);
 /// Row of each id; rows and their kind by blueprint; rows by resource.
-type Lookups = (HashMap<String, usize>, HashMap<String, Vec<(String, &'static str)>>, HashMap<String, Vec<String>>);
+type Lookups = (
+    HashMap<String, usize>,
+    HashMap<String, Vec<(String, &'static str)>>,
+    HashMap<String, Vec<String>>,
+);
 
 pub const CONTRACT_STRUCTS: [&str; 3] = ["Contract", "CareerContract", "ContractLegacy"];
-pub const STRING_PARAMS: [&str; 5] = ["Title", "TitleHUD", "Description", "Contractor", "CommsChannelName"]; // enum ContractStringParamType (EMPIRICAL order)
-pub const RESULT_NAMES: [&str; 5] = ["completed", "in progress", "failed", "abandoned", "withdrawn"];
+pub const STRING_PARAMS: [&str; 5] = [
+    "Title",
+    "TitleHUD",
+    "Description",
+    "Contractor",
+    "CommsChannelName",
+]; // enum ContractStringParamType (EMPIRICAL order)
+pub const RESULT_NAMES: [&str; 5] = [
+    "completed",
+    "in progress",
+    "failed",
+    "abandoned",
+    "withdrawn",
+];
 pub const NO_TEXT: [&str; 4] = ["@LOC_EMPTY", "@LOC_UNINITIALIZED", "@LOC_PLACEHOLDER", ""];
-pub const DIFFICULTY_KEYS: [&str; 4] = ["mechanicalSkill", "mentalLoad", "riskOfLoss", "gameKnowledge"];
+pub const DIFFICULTY_KEYS: [&str; 4] = [
+    "mechanicalSkill",
+    "mentalLoad",
+    "riskOfLoss",
+    "gameKnowledge",
+];
 pub const DEPTH: usize = 24; // read depth of contract records; deeper parts are read on demand (Reader::o)
 
 /// 'FactionReputation_Lawful_RedWindLinehaul' -> 'Red Wind Linehaul' style label from a record short name.
@@ -100,14 +121,20 @@ pub fn pretty(name: &str) -> String {
         if i > 0 {
             let (a, b) = (cs[i - 1], cs[i]);
             let c1 = a.is_ascii_lowercase() && (b.is_ascii_uppercase() || b.is_ascii_digit());
-            let c2 = a.is_ascii_uppercase() && b.is_ascii_uppercase() && cs.get(i + 1).is_some_and(|c| c.is_ascii_lowercase());
+            let c2 = a.is_ascii_uppercase()
+                && b.is_ascii_uppercase()
+                && cs.get(i + 1).is_some_and(|c| c.is_ascii_lowercase());
             if c1 || c2 {
                 sp.push(' ');
             }
         }
         sp.push(cs[i]);
     }
-    Regex::new(r"\s+").unwrap().replace_all(&sp, " ").trim().to_string()
+    Regex::new(r"\s+")
+        .unwrap()
+        .replace_all(&sp, " ")
+        .trim()
+        .to_string()
 }
 
 /// Weighted mean of the four 1..8 difficulty levels (the trailing number of each enum value) with the profile's weights; None when
@@ -139,7 +166,11 @@ pub fn fill_tokens(text: &str, tokens: &[(String, String)]) -> String {
     let re = Regex::new(r"~mission\(([^)]*)\)").unwrap();
     re.replace_all(text, |c: &regex::Captures| {
         let k = c[1].split('|').next().unwrap().trim().to_string();
-        let v = tokens.iter().rev().find(|(t, _)| t.to_lowercase() == k.to_lowercase()).map(|x| x.1.clone());
+        let v = tokens
+            .iter()
+            .rev()
+            .find(|(t, _)| t.to_lowercase() == k.to_lowercase())
+            .map(|x| x.1.clone());
         match v {
             Some(v) if !v.is_empty() => v,
             _ => format!("[{}]", k),
@@ -158,7 +189,11 @@ fn push(v: &mut Value, key: &str, item: Value) {
 
 /// GUIDs of the tag references in a `TagList` (`{tags: [ref]}`).
 pub fn tag_guids(list: &Value) -> Vec<String> {
-    arr(g(list, "tags")).iter().filter(|r| is_ref(r)).filter_map(|r| r[2].as_str().map(String::from)).collect()
+    arr(g(list, "tags"))
+        .iter()
+        .filter(|r| is_ref(r))
+        .filter_map(|r| r[2].as_str().map(String::from))
+        .collect()
 }
 
 fn contains_str(v: &Value, key: &str, x: &str) -> bool {
@@ -209,10 +244,19 @@ impl ShipPool {
     /// carries (the crew and cargo manifests and the mission use them) are set aside, as the query mixes the vocabularies of several
     /// databases (EMPIRICAL: with them required 631 of 693 queries matched nothing).
     pub fn resolve(&self, pos: &[String], neg: &[String]) -> Resolved {
-        let (matched, extra): (Vec<String>, Vec<String>) = pos.iter().cloned().partition(|t| self.vocab.contains(t));
+        let (matched, extra): (Vec<String>, Vec<String>) =
+            pos.iter().cloned().partition(|t| self.vocab.contains(t));
         let score = |tags: &HashSet<String>| matched.iter().filter(|t| tags.contains(*t)).count();
-        let allowed: Vec<&(String, HashSet<String>)> = self.ents.iter().filter(|(_, tags)| !neg.iter().any(|t| tags.contains(t))).collect();
-        let best = allowed.iter().map(|(_, tags)| score(tags)).max().unwrap_or(0);
+        let allowed: Vec<&(String, HashSet<String>)> = self
+            .ents
+            .iter()
+            .filter(|(_, tags)| !neg.iter().any(|t| tags.contains(t)))
+            .collect();
+        let best = allowed
+            .iter()
+            .map(|(_, tags)| score(tags))
+            .max()
+            .unwrap_or(0);
         let (fit, want) = if matched.is_empty() || best == 0 {
             ("none", usize::MAX)
         } else if best == matched.len() {
@@ -220,8 +264,18 @@ impl ShipPool {
         } else {
             ("partial", best)
         };
-        let cands = allowed.iter().filter(|(_, tags)| score(tags) == want).map(|(c, _)| c.clone()).take(MAX_CANDIDATES).collect();
-        Resolved { fit, matched, extra, cands }
+        let cands = allowed
+            .iter()
+            .filter(|(_, tags)| score(tags) == want)
+            .map(|(c, _)| c.clone())
+            .take(MAX_CANDIDATES)
+            .collect();
+        Resolved {
+            fit,
+            matched,
+            extra,
+            cands,
+        }
     }
 }
 
@@ -244,7 +298,9 @@ pub trait SpawnSource {
 /// options `{q, weight, count, markup, entity_tags, name_prop, damage}`.  `layer` says where the property was declared (template, handler,
 /// contract, locality variant, broker entry).  Empty descriptions give no group.
 pub fn ship_groups(src: &dyn SpawnSource, p: &Value, layer: &str) -> Vec<Value> {
-    let Some(v) = src.dicts(g(p, "value")).into_iter().next() else { return vec![] };
+    let Some(v) = src.dicts(g(p, "value")).into_iter().next() else {
+        return vec![];
+    };
     if struct_of(&v) != "MissionPropertyValue_ShipSpawnDescriptions" {
         return vec![];
     }
@@ -283,7 +339,10 @@ impl SpawnSource for Reader<'_> {
     fn dicts(&self, v: &Value) -> Vec<Value> {
         match self.o(v) {
             Some(one) => vec![one.into_owned()], // a struct, or a depth-limit tuple read now
-            None => Reader::dicts(self, v).into_iter().map(|c| c.into_owned()).collect(),
+            None => Reader::dicts(self, v)
+                .into_iter()
+                .map(|c| c.into_owned())
+                .collect(),
         }
     }
     fn tag(&self, guid: &str) -> String {
@@ -302,8 +361,16 @@ impl SpawnSource for Reader<'_> {
 
 impl<'a> Reader<'a> {
     pub fn new(items: &'a ItemMaterials, stats: &'a ItemStats<'a>) -> Self {
-        Reader { items, stats, by_struct: crate::crafting::records_by_struct(items), memo: Mutex::new(HashMap::new()), memo2: Mutex::new(HashMap::new()),
-                 pool: OnceLock::new(), tag_names: Mutex::new(HashMap::new()), queries: Mutex::new(BTreeMap::new()) }
+        Reader {
+            items,
+            stats,
+            by_struct: crate::crafting::records_by_struct(items),
+            memo: Mutex::new(HashMap::new()),
+            memo2: Mutex::new(HashMap::new()),
+            pool: OnceLock::new(),
+            tag_names: Mutex::new(HashMap::new()),
+            queries: Mutex::new(BTreeMap::new()),
+        }
     }
 
     fn d(&self) -> &p4k_formats::dcb::Dcb {
@@ -318,9 +385,16 @@ impl<'a> Reader<'a> {
             return Some(Cow::Borrowed(v));
         }
         if let Value::Array(a) = v {
-            if a.len() == 3 && matches!(a[0].as_str(), Some("class") | Some("strong")) && a[1].as_u64() != Some(0xFFFF_FFFF) {
+            if a.len() == 3
+                && matches!(a[0].as_str(), Some("class") | Some("strong"))
+                && a[1].as_u64() != Some(0xFFFF_FFFF)
+            {
                 let (si, idx) = (a[1].as_u64()? as usize, a[2].as_u64()? as usize);
-                return self.d().read_instance(si, idx, 0, 12).ok().map(|x| Cow::Owned(x.to_json()));
+                return self
+                    .d()
+                    .read_instance(si, idx, 0, 12)
+                    .ok()
+                    .map(|x| Cow::Owned(x.to_json()));
             }
         }
         None
@@ -351,7 +425,8 @@ impl<'a> Reader<'a> {
     }
 
     pub fn short(&self, r: &Value) -> Option<String> {
-        self.rname(r).map(|n| n.split_once('.').map_or(n.clone(), |x| x.1.to_string()))
+        self.rname(r)
+            .map(|n| n.split_once('.').map_or(n.clone(), |x| x.1.to_string()))
     }
 
     fn jshort(&self, r: &Value) -> Value {
@@ -366,13 +441,18 @@ impl<'a> Reader<'a> {
             return v.clone();
         }
         let d = self.d();
-        let v = d.record(i).ok().and_then(|rc| d.record_data(&rc, depth).ok()).map(|v| Arc::new(v.to_json()));
+        let v = d
+            .record(i)
+            .ok()
+            .and_then(|rc| d.record_data(&rc, depth).ok())
+            .map(|v| Arc::new(v.to_json()));
         self.memo.lock().unwrap().insert(key, v.clone());
         v
     }
 
     fn rd(&self, r: &Value, depth: usize) -> Arc<Value> {
-        self.rdata(r, depth).unwrap_or_else(|| Arc::new(Value::Null))
+        self.rdata(r, depth)
+            .unwrap_or_else(|| Arc::new(Value::Null))
     }
 
     pub fn text(&self, key: &Value) -> Option<String> {
@@ -383,7 +463,9 @@ impl<'a> Reader<'a> {
         if !k.starts_with('@') {
             return Some(k.to_string());
         }
-        self.stats.localise_str(k).filter(|t| !t.is_empty() && !t.contains("PLACEHOLDER"))
+        self.stats
+            .localise_str(k)
+            .filter(|t| !t.is_empty() && !t.contains("PLACEHOLDER"))
     }
 
     fn jtext(&self, key: &Value) -> Value {
@@ -393,22 +475,34 @@ impl<'a> Reader<'a> {
     // ---- labelled records
     /// `{id, label}` of a record with a localised name field; the label falls back to the prettified record name.
     pub fn labelled(&self, r: &Value, field: &str) -> Value {
-        let Some(sh) = self.short(r) else { return Value::Null };
+        let Some(sh) = self.short(r) else {
+            return Value::Null;
+        };
         let rec = self.rd(r, 1);
         json!({"id": sh, "label": self.text(g(&rec, field)).unwrap_or_else(|| pretty(&sh))})
     }
 
     pub fn standing(&self, r: &Value) -> Value {
-        let Some(sh) = self.short(r) else { return Value::Null };
+        let Some(sh) = self.short(r) else {
+            return Value::Null;
+        };
         let rec = self.rd(r, 1);
-        let label = self.text(g(&rec, "displayName")).or_else(|| Some(s(g(&rec, "name")).to_string()).filter(|x| !x.is_empty())).unwrap_or_else(|| sh.clone());
+        let label = self
+            .text(g(&rec, "displayName"))
+            .or_else(|| Some(s(g(&rec, "name")).to_string()).filter(|x| !x.is_empty()))
+            .unwrap_or_else(|| sh.clone());
         json!({"id": sh, "label": label, "min": g(&rec, "minReputation")})
     }
 
     pub fn scope(&self, r: &Value) -> Value {
-        let Some(sh) = self.short(r) else { return Value::Null };
+        let Some(sh) = self.short(r) else {
+            return Value::Null;
+        };
         let rec = self.rd(r, 1);
-        let label = self.text(g(&rec, "displayName")).or_else(|| Some(s(g(&rec, "scopeName")).to_string()).filter(|x| !x.is_empty())).unwrap_or_else(|| sh.clone());
+        let label = self
+            .text(g(&rec, "displayName"))
+            .or_else(|| Some(s(g(&rec, "scopeName")).to_string()).filter(|x| !x.is_empty()))
+            .unwrap_or_else(|| sh.clone());
         json!({"id": sh, "label": label})
     }
 
@@ -438,9 +532,21 @@ impl<'a> Reader<'a> {
             cur = self.rd(&parent, 1);
             seen += 1;
         }
-        let from_chain = if truthy(&cur) { self.text(g(&cur, "name")) } else { None };
-        let system = from_chain.filter(|x| !x.is_empty()).unwrap_or_else(|| Regex::new(r"(Star|SolarSystem)$").unwrap().replace(&root, "").to_string());
-        let system = Regex::new(r"\s+System$").unwrap().replace(system.trim(), "").to_string(); // EMPIRICAL: some star names read "Stanton System", the fallback "Stanton"
+        let from_chain = if truthy(&cur) {
+            self.text(g(&cur, "name"))
+        } else {
+            None
+        };
+        let system = from_chain.filter(|x| !x.is_empty()).unwrap_or_else(|| {
+            Regex::new(r"(Star|SolarSystem)$")
+                .unwrap()
+                .replace(&root, "")
+                .to_string()
+        });
+        let system = Regex::new(r"\s+System$")
+            .unwrap()
+            .replace(system.trim(), "")
+            .to_string(); // EMPIRICAL: some star names read "Stanton System", the fallback "Stanton"
         let label = self.text(g(&rec, "name")).unwrap_or_else(|| pretty(&sh));
         let v = json!({"id": sh, "label": label.trim(), "system": system});
         self.memo2.lock().unwrap().insert(key, Arc::new(v.clone()));
@@ -449,7 +555,10 @@ impl<'a> Reader<'a> {
 
     pub fn locality(&self, r: &Value) -> Vec<Value> {
         let rec = self.rd(r, 1);
-        arr(g(&rec, "availableLocations")).iter().filter_map(|x| self.place(x)).collect()
+        arr(g(&rec, "availableLocations"))
+            .iter()
+            .filter_map(|x| self.place(x))
+            .collect()
     }
 
     /// `{tag record name: [place]}` for every StarMapObject.locationHierarchyTag (EMPIRICAL: how location tags name places).
@@ -461,17 +570,26 @@ impl<'a> Reader<'a> {
         let mut out = Map::new();
         for &i in self.records("StarMapObject") {
             let Ok(rec) = d.record(i) else { continue };
-            let Ok(data) = d.record_data(&rec, 1) else { continue };
+            let Ok(data) = d.record_data(&rec, 1) else {
+                continue;
+            };
             let data = data.to_json();
             let t = g(&data, "locationHierarchyTag");
             if let Some(tn) = self.rname(t) {
                 if let Some(p) = self.place(&json!(["ref", 0, rec.guid])) {
-                    out.entry(tn).or_insert_with(|| json!([])).as_array_mut().unwrap().push(p);
+                    out.entry(tn)
+                        .or_insert_with(|| json!([]))
+                        .as_array_mut()
+                        .unwrap()
+                        .push(p);
                 }
             }
         }
         let v = Arc::new(Value::Object(out));
-        self.memo2.lock().unwrap().insert("tagplaces".into(), v.clone());
+        self.memo2
+            .lock()
+            .unwrap()
+            .insert("tagplaces".into(), v.clone());
         v
     }
 
@@ -512,8 +630,13 @@ impl<'a> Reader<'a> {
         if let Some(n) = self.tag_names.lock().unwrap().get(guid) {
             return n.clone();
         }
-        let n = self.tag_name(&json!(["ref", 0, guid])).unwrap_or_else(|| guid.to_string());
-        self.tag_names.lock().unwrap().insert(guid.to_string(), n.clone());
+        let n = self
+            .tag_name(&json!(["ref", 0, guid]))
+            .unwrap_or_else(|| guid.to_string());
+        self.tag_names
+            .lock()
+            .unwrap()
+            .insert(guid.to_string(), n.clone());
         n
     }
 
@@ -523,15 +646,27 @@ impl<'a> Reader<'a> {
             let (mut ents, mut vocab) = (vec![], HashSet::new());
             for &i in self.records("EntityClassDefinition") {
                 let Ok(rec) = d.record(i) else { continue };
-                let Ok(data) = d.record_data(&rec, 1) else { continue };
+                let Ok(data) = d.record_data(&rec, 1) else {
+                    continue;
+                };
                 let data = data.to_json();
-                let guids: HashSet<String> = tag_guids(&json!({"tags": g(&data, "tags")})).into_iter().collect();
-                if !guids.iter().any(|t| matches!(self.tag_by_guid(t).as_str(), "Ship" | "Vehicle")) {
+                let guids: HashSet<String> = tag_guids(&json!({"tags": g(&data, "tags")}))
+                    .into_iter()
+                    .collect();
+                if !guids
+                    .iter()
+                    .any(|t| matches!(self.tag_by_guid(t).as_str(), "Ship" | "Vehicle"))
+                {
                     continue;
                 }
                 vocab.extend(guids.iter().cloned());
                 if guids.iter().any(|t| self.tag_by_guid(t) == GAME_MODE_TAG) {
-                    ents.push((rec.name.split_once('.').map_or(rec.name.clone(), |x| x.1.to_string()), guids));
+                    ents.push((
+                        rec.name
+                            .split_once('.')
+                            .map_or(rec.name.clone(), |x| x.1.to_string()),
+                        guids,
+                    ));
                 }
             }
             ents.sort_by(|a, b| a.0.cmp(&b.0));
@@ -575,8 +710,17 @@ impl<'a> Reader<'a> {
         for r in self.dicts(results) {
             let st = struct_of(&r).to_string();
             let flags_v = g(&r, "missionResults");
-            let flags: Vec<Value> = if truthy(flags_v) { arr(flags_v).to_vec() } else { vec![json!(true)] };
-            let on: Vec<&str> = flags.iter().enumerate().filter(|(i, fl)| truthy(fl) && *i < RESULT_NAMES.len()).map(|(i, _)| RESULT_NAMES[i]).collect();
+            let flags: Vec<Value> = if truthy(flags_v) {
+                arr(flags_v).to_vec()
+            } else {
+                vec![json!(true)]
+            };
+            let on: Vec<&str> = flags
+                .iter()
+                .enumerate()
+                .filter(|(i, fl)| truthy(fl) && *i < RESULT_NAMES.len())
+                .map(|(i, _)| RESULT_NAMES[i])
+                .collect();
             let kind = st.replace("ContractResult_", "");
             if flags.is_empty() || !truthy(&flags[0]) {
                 push(out, "other", json!({"kind": kind, "on": on}));
@@ -585,43 +729,87 @@ impl<'a> Reader<'a> {
             match st.as_str() {
                 "ContractResult_CalculatedReward" => out["uec_calc"] = json!(true),
                 "ContractResult_Reward" => self.money(g(&r, "contractReward"), out),
-                "ContractResult_LegacyReputation" => self.rep_amounts(&json!([g(&r, "contractResultReputationAmounts")]), out),
+                "ContractResult_LegacyReputation" => {
+                    self.rep_amounts(&json!([g(&r, "contractResultReputationAmounts")]), out)
+                }
                 "ContractResult_CalculatedReputation" => {
                     let f_ = self.labelled(g(&r, "factionReputation"), "displayName");
                     if truthy(&f_) {
-                        push(out, "rep", json!({"faction": f_, "scope": self.scope(g(&r, "reputationScope")), "amount": null}));
+                        push(
+                            out,
+                            "rep",
+                            json!({"faction": f_, "scope": self.scope(g(&r, "reputationScope")), "amount": null}),
+                        );
                     }
                 }
                 "BlueprintRewards" => {
                     if let Some(pool) = self.short(g(&r, "blueprintPool")) {
-                        push(out, "blueprints", json!({"pool": pool, "chance": if r.get("chance").is_some() { g(&r, "chance").clone() } else { json!(1.0) }, "bps": self.blueprint_pool(g(&r, "blueprintPool"))}));
+                        push(
+                            out,
+                            "blueprints",
+                            json!({"pool": pool, "chance": if r.get("chance").is_some() { g(&r, "chance").clone() } else { json!(1.0) }, "bps": self.blueprint_pool(g(&r, "blueprintPool"))}),
+                        );
                     }
                 }
                 "ContractResult_Item" => {
                     if let Some(cls) = self.short(g(&r, "entityClass")) {
-                        push(out, "items", self.item(&cls, if r.get("amount").is_some() { g(&r, "amount").clone() } else { json!(1) }));
+                        push(
+                            out,
+                            "items",
+                            self.item(
+                                &cls,
+                                if r.get("amount").is_some() {
+                                    g(&r, "amount").clone()
+                                } else {
+                                    json!(1)
+                                },
+                            ),
+                        );
                     }
                 }
                 "ContractResult_ItemsWeighting" => {
                     for w in self.dicts(g(&r, "itemAwardStructure")) {
-                        let mut awards: Vec<Cow<Value>> = self.dicts(g(&w, "awards")).into_iter().map(|c| Cow::Owned(c.into_owned())).collect();
-                        let rec = if is_ref(g(&w, "awardsRecord")) { self.rdata(g(&w, "awardsRecord"), 6) } else { None };
+                        let mut awards: Vec<Cow<Value>> = self
+                            .dicts(g(&w, "awards"))
+                            .into_iter()
+                            .map(|c| Cow::Owned(c.into_owned()))
+                            .collect();
+                        let rec = if is_ref(g(&w, "awardsRecord")) {
+                            self.rdata(g(&w, "awardsRecord"), 6)
+                        } else {
+                            None
+                        };
                         if let Some(rec) = rec.filter(|r| truthy(r)) {
                             let a = g(&rec, "itemAwardStructure");
                             let wl = if truthy(a) { a } else { g(&rec, "weightings") };
                             for ww in self.dicts(wl) {
-                                awards.extend(self.dicts(g(&ww, "awards")).into_iter().map(|c| Cow::Owned(c.into_owned())));
+                                awards.extend(
+                                    self.dicts(g(&ww, "awards"))
+                                        .into_iter()
+                                        .map(|c| Cow::Owned(c.into_owned())),
+                                );
                             }
                         }
                         let its: Vec<Value> = awards
                             .iter()
                             .filter_map(|a| {
                                 let c = self.short(g(a, "entityClass"))?;
-                                Some(self.item(&c, if a.get("amountToAward").is_some() { g(a, "amountToAward").clone() } else { json!(1) }))
+                                Some(self.item(
+                                    &c,
+                                    if a.get("amountToAward").is_some() {
+                                        g(a, "amountToAward").clone()
+                                    } else {
+                                        json!(1)
+                                    },
+                                ))
                             })
                             .collect();
                         if !its.is_empty() {
-                            push(out, "item_sets", json!({"weight": if w.get("weighting").is_some() { g(&w, "weighting").clone() } else { json!(1.0) }, "items": its}));
+                            push(
+                                out,
+                                "item_sets",
+                                json!({"weight": if w.get("weighting").is_some() { g(&w, "weighting").clone() } else { json!(1.0) }, "items": its}),
+                            );
                         }
                     }
                 }
@@ -629,7 +817,11 @@ impl<'a> Reader<'a> {
                 "ContractResult_ScenarioProgress" => {
                     let pl = g(&r, "scenarioProgressPlugin");
                     if let Some(sp) = self.short(g(pl, "scenarioProgressRecord")) {
-                        push(out, "scenario", json!({"record": sp, "points": g(&r, "PointsToAward"), "pools": self.scenario_pools(g(pl, "scenarioProgressRecord"))}));
+                        push(
+                            out,
+                            "scenario",
+                            json!({"record": sp, "points": g(&r, "PointsToAward"), "pools": self.scenario_pools(g(pl, "scenarioProgressRecord"))}),
+                        );
                     }
                 }
                 "ContractResult_CompletionTags" => {
@@ -660,8 +852,16 @@ impl<'a> Reader<'a> {
     }
 
     pub fn money(&self, mr: &Value, out: &mut Value) {
-        let amt = if truthy(g(mr, "reward")) { g(mr, "reward").clone() } else { json!(0) };
-        let mx = if truthy(g(mr, "max")) { g(mr, "max").clone() } else { json!(0) };
+        let amt = if truthy(g(mr, "reward")) {
+            g(mr, "reward").clone()
+        } else {
+            json!(0)
+        };
+        let mx = if truthy(g(mr, "max")) {
+            g(mr, "max").clone()
+        } else {
+            json!(0)
+        };
         if truthy(&amt) || truthy(&mx) {
             out["uec"] = json!({"min": amt, "max": if f(&mx) > f(&amt) { mx.clone() } else { amt.clone() },
                                 "currency": if truthy(g(mr, "currencyType")) { g(mr, "currencyType").clone() } else { json!("UEC") }, "bonus": truthy(g(mr, "plusBonuses"))});
@@ -674,14 +874,24 @@ impl<'a> Reader<'a> {
             if !truthy(&f_) {
                 continue;
             }
-            let amt = self.rdata(g(&a, "reward"), 1).map_or(Value::Null, |r| g(&r, "reputationAmount").clone());
-            push(out, "rep", json!({"faction": f_, "scope": self.scope(g(&a, "reputationScope")), "amount": amt}));
+            let amt = self
+                .rdata(g(&a, "reward"), 1)
+                .map_or(Value::Null, |r| g(&r, "reputationAmount").clone());
+            push(
+                out,
+                "rep",
+                json!({"faction": f_, "scope": self.scope(g(&a, "reputationScope")), "amount": amt}),
+            );
         }
     }
 
     pub fn item(&self, cls: &str, amount: Value) -> Value {
         let e = self.stats.identity(cls);
-        let name = if truthy(&e["name"]) { e["name"].clone() } else { json!(cls) };
+        let name = if truthy(&e["name"]) {
+            e["name"].clone()
+        } else {
+            json!(cls)
+        };
         json!({"cls": cls, "name": name, "type": if truthy(&e["type"]) { e["type"].clone() } else { json!("") }, "amount": amount})
     }
 
@@ -695,20 +905,37 @@ impl<'a> Reader<'a> {
         for p in self.dicts(lst) {
             let st = struct_of(&p);
             match st {
-                "ContractPrerequisite_CrimeStat" => row["crime"] = json!({"min": g(&p, "minCrimeStat"), "max": g(&p, "maxCrimeStat")}),
+                "ContractPrerequisite_CrimeStat" => {
+                    row["crime"] =
+                        json!({"min": g(&p, "minCrimeStat"), "max": g(&p, "maxCrimeStat")})
+                }
                 "ContractPrerequisite_Reputation" => {
                     let f_ = self.labelled(g(&p, "factionReputation"), "displayName");
                     if truthy(&f_) {
-                        push(row, "rep_req", json!({"faction": f_, "scope": self.scope(g(&p, "scope")), "min": self.standing(g(&p, "minStanding")),
-                                                    "max": self.standing(g(&p, "maxStanding")), "exclude": truthy(g(&p, "exclude"))}));
+                        push(
+                            row,
+                            "rep_req",
+                            json!({"faction": f_, "scope": self.scope(g(&p, "scope")), "min": self.standing(g(&p, "minStanding")),
+                                                    "max": self.standing(g(&p, "maxStanding")), "exclude": truthy(g(&p, "exclude"))}),
+                        );
                     }
                 }
                 "ContractPrerequisite_CompletedContractTags" => {
-                    let req: Vec<String> = arr(g(g(&p, "requiredCompletedContractTags"), "tags")).iter().filter_map(|t| self.rname(t)).collect();
-                    let exc: Vec<String> = arr(g(g(&p, "excludedCompletedContractTags"), "tags")).iter().filter_map(|t| self.rname(t)).collect();
+                    let req: Vec<String> = arr(g(g(&p, "requiredCompletedContractTags"), "tags"))
+                        .iter()
+                        .filter_map(|t| self.rname(t))
+                        .collect();
+                    let exc: Vec<String> = arr(g(g(&p, "excludedCompletedContractTags"), "tags"))
+                        .iter()
+                        .filter_map(|t| self.rname(t))
+                        .collect();
                     if !req.is_empty() || !exc.is_empty() {
-                        push(row, "tag_req", json!({"tags": req, "count": if p.get("requiredCountValue").is_some() { g(&p, "requiredCountValue").clone() } else { json!(1) },
-                                                    "exclude": exc, "exclude_count": if p.get("excludedCountValue").is_some() { g(&p, "excludedCountValue").clone() } else { json!(1) }}));
+                        push(
+                            row,
+                            "tag_req",
+                            json!({"tags": req, "count": if p.get("requiredCountValue").is_some() { g(&p, "requiredCountValue").clone() } else { json!(1) },
+                                                    "exclude": exc, "exclude_count": if p.get("excludedCountValue").is_some() { g(&p, "excludedCountValue").clone() } else { json!(1) }}),
+                        );
                     }
                 }
                 "ContractPrerequisite_Locality" => {
@@ -726,7 +953,11 @@ impl<'a> Reader<'a> {
                     }
                 }
                 "" => {}
-                other => push(row, "other_req", json!(other.replace("ContractPrerequisite_", ""))),
+                other => push(
+                    row,
+                    "other_req",
+                    json!(other.replace("ContractPrerequisite_", "")),
+                ),
             }
         }
     }
@@ -747,7 +978,9 @@ impl<'a> Reader<'a> {
     pub fn properties(&self, props: &Value, row: &mut Value, tokens: &mut Vec<(String, String)>) {
         let tp = self.tag_places();
         for p in self.dicts(props) {
-            let Some(v) = self.o(g(&p, "value")) else { continue };
+            let Some(v) = self.o(g(&p, "value")) else {
+                continue;
+            };
             let st = struct_of(&v);
             let tok = s(g(&p, "extendedTextToken")).to_string();
             match st {
@@ -765,7 +998,11 @@ impl<'a> Reader<'a> {
                     }
                 }
                 "MissionPropertyValue_Integer" if !tok.is_empty() => {
-                    let vals: Vec<Value> = self.dicts(g(&v, "options")).iter().map(|o| g(o, "value").clone()).collect();
+                    let vals: Vec<Value> = self
+                        .dicts(g(&v, "options"))
+                        .iter()
+                        .map(|o| g(o, "value").clone())
+                        .collect();
                     if !vals.is_empty() {
                         let mut uniq: Vec<&Value> = vec![];
                         for x in &vals {
@@ -773,7 +1010,14 @@ impl<'a> Reader<'a> {
                                 uniq.push(x);
                             }
                         }
-                        set_token(tokens, &tok, uniq.iter().map(|x| label_text(x)).collect::<Vec<_>>().join(" / "));
+                        set_token(
+                            tokens,
+                            &tok,
+                            uniq.iter()
+                                .map(|x| label_text(x))
+                                .collect::<Vec<_>>()
+                                .join(" / "),
+                        );
                         if tok == "ScripAmount" {
                             row["scrip"] = vals[0].clone();
                         }
@@ -809,7 +1053,9 @@ impl<'a> Reader<'a> {
                         }
                     }
                 }
-                "MissionPropertyValue_HaulingOrders" => self.hauling(g(&v, "haulingOrderContent"), row),
+                "MissionPropertyValue_HaulingOrders" => {
+                    self.hauling(g(&v, "haulingOrderContent"), row)
+                }
                 "MissionPropertyValue_MissionItem" => {
                     for m in self.dicts(g(&v, "matchConditions")) {
                         for it in arr(g(&m, "items")) {
@@ -832,7 +1078,11 @@ impl<'a> Reader<'a> {
             if st == "HaulingOrderContent_Resource" || st == "HaulingOrder_Resource" {
                 if let Some(n) = self.short(g(&h, "resource")) {
                     let lab = self.labelled(g(&h, "resource"), "displayName");
-                    push(row, "haul", json!({"kind": "resource", "ref": n, "name": if truthy(&lab) { lab["label"].clone() } else { json!(n) }, "min": g(&h, "minSCU"), "max": g(&h, "maxSCU")}));
+                    push(
+                        row,
+                        "haul",
+                        json!({"kind": "resource", "ref": n, "name": if truthy(&lab) { lab["label"].clone() } else { json!(n) }, "min": g(&h, "minSCU"), "max": g(&h, "maxSCU")}),
+                    );
                 }
             } else if st == "HaulingOrderContent_EntityClass" || st == "HaulingOrder_EntityClass" {
                 if let Some(n) = self.short(g(&h, "entityClass")) {
@@ -861,7 +1111,14 @@ impl<'a> Reader<'a> {
 
     // ---- generator contracts
     fn template(&self, r: &Value) -> Arc<Value> {
-        let key = format!("tpl:{}", if is_ref(r) { r[2].as_str().unwrap_or("") } else { "" });
+        let key = format!(
+            "tpl:{}",
+            if is_ref(r) {
+                r[2].as_str().unwrap_or("")
+            } else {
+                ""
+            }
+        );
         if let Some(v) = self.memo2.lock().unwrap().get(&key) {
             return v.clone();
         }
@@ -889,7 +1146,10 @@ impl<'a> Reader<'a> {
     pub fn generator(&self, i: usize) -> (Vec<Value>, Vec<(String, Value)>) {
         let d = self.d();
         let rec = d.record(i).expect("record");
-        let gdata = d.record_data(&rec, DEPTH).map(|v| v.to_json()).unwrap_or(Value::Null);
+        let gdata = d
+            .record_data(&rec, DEPTH)
+            .map(|v| v.to_json())
+            .unwrap_or(Value::Null);
         let (mut rows, mut legacy) = (vec![], vec![]);
         for h in self.dicts(g(&gdata, "generators")) {
             for (key, val) in h.as_object().unwrap() {
@@ -916,16 +1176,34 @@ impl<'a> Reader<'a> {
 
     fn contract(&self, c: &Value, h: &Value, rec: &p4k_formats::dcb::Record, key: &str) -> Value {
         let tpl = self.template(g(c, "template"));
-        let cid = if truthy(g(c, "id")) { g(c, "id").clone() } else { json!(format!("{}/{}", rec.name, label_text(g(c, "debugName")))) };
+        let cid = if truthy(g(c, "id")) {
+            g(c, "id").clone()
+        } else {
+            json!(format!("{}/{}", rec.name, label_text(g(c, "debugName"))))
+        };
         let mut row = Self::new_row(cid, "generator", &rec.name);
         row["generator"] = json!(rec.name.split_once('.').map_or(rec.name.as_str(), |x| x.1));
         row["handler"] = g(h, "debugName").clone();
-        row["debug"] = if truthy(g(c, "debugName")) { g(c, "debugName").clone() } else { json!("") };
+        row["debug"] = if truthy(g(c, "debugName")) {
+            g(c, "debugName").clone()
+        } else {
+            json!("")
+        };
         row["list"] = json!(key);
         row["template"] = tpl["name"].clone();
-        row["dev"] = json!(truthy(g(h, "notForRelease")) || truthy(g(c, "notForRelease")) || truthy(g(c, "workInProgress")) || truthy(g(h, "workInProgress")));
+        row["dev"] = json!(
+            truthy(g(h, "notForRelease"))
+                || truthy(g(c, "notForRelease"))
+                || truthy(g(c, "workInProgress"))
+                || truthy(g(h, "workInProgress"))
+        );
         let (hp, cp) = (g(h, "contractParams"), g(c, "paramOverrides"));
-        let mut strings: Vec<(String, Value)> = tpl["strings"].as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let mut strings: Vec<(String, Value)> = tpl["strings"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         for layer in [hp, cp] {
             for sp in self.dicts(g(layer, "stringParamOverrides")) {
                 let k = s(g(&sp, "param")).to_string();
@@ -935,14 +1213,32 @@ impl<'a> Reader<'a> {
                 }
             }
         }
-        let sget = |k: &str| strings.iter().find(|(n, _)| n == k).map_or(Value::Null, |x| x.1.clone());
+        let sget = |k: &str| {
+            strings
+                .iter()
+                .find(|(n, _)| n == k)
+                .map_or(Value::Null, |x| x.1.clone())
+        };
         let av = g(h, "defaultAvailability");
-        let mut flags: Vec<(String, Value)> = vec![("illegal".into(), tpl["illegal"].clone()), ("canBeShared".into(), tpl["shareable"].clone())];
-        let setf = |flags: &mut Vec<(String, Value)>, k: &str, v: Value| match flags.iter_mut().find(|(n, _)| n == k) {
+        let mut flags: Vec<(String, Value)> = vec![
+            ("illegal".into(), tpl["illegal"].clone()),
+            ("canBeShared".into(), tpl["shareable"].clone()),
+        ];
+        let setf = |flags: &mut Vec<(String, Value)>, k: &str, v: Value| match flags
+            .iter_mut()
+            .find(|(n, _)| n == k)
+        {
             Some(slot) => slot.1 = v,
             None => flags.push((k.to_string(), v)),
         };
-        for k in ["onceOnly", "maxPlayersPerInstance", "hasPersonalCooldown", "personalCooldownTime", "availableInPrison", "hideInMobiGlas"] {
+        for k in [
+            "onceOnly",
+            "maxPlayersPerInstance",
+            "hasPersonalCooldown",
+            "personalCooldownTime",
+            "availableInPrison",
+            "hideInMobiGlas",
+        ] {
             if av.get(k).is_some() {
                 setf(&mut flags, k, g(av, k).clone());
             }
@@ -960,12 +1256,21 @@ impl<'a> Reader<'a> {
                 }
             }
         }
-        let fl = |k: &str| flags.iter().find(|(n, _)| n == k).map_or(Value::Null, |x| x.1.clone());
+        let fl = |k: &str| {
+            flags
+                .iter()
+                .find(|(n, _)| n == k)
+                .map_or(Value::Null, |x| x.1.clone())
+        };
         row["illegal"] = json!(truthy(&fl("illegal")));
         row["shareable"] = json!(truthy(&fl("canBeShared")));
         row["once"] = json!(truthy(&fl("onceOnly")));
         row["max_players"] = fl("maxPlayersPerInstance");
-        row["cooldown"] = if truthy(&fl("hasPersonalCooldown")) { fl("personalCooldownTime") } else { Value::Null };
+        row["cooldown"] = if truthy(&fl("hasPersonalCooldown")) {
+            fl("personalCooldownTime")
+        } else {
+            Value::Null
+        };
         let mt = if is_ref(g(cp, "missionTypeOverride")) {
             g(cp, "missionTypeOverride")
         } else if is_ref(g(hp, "missionTypeOverride")) {
@@ -979,19 +1284,34 @@ impl<'a> Reader<'a> {
         self.prereqs(g(av, "prerequisites"), &mut row);
         self.prereqs(g(c, "additionalPrerequisites"), &mut row);
         if struct_of(c) == "CareerContract" && truthy(&row["faction"]) {
-            let (mn, mx) = (self.standing(g(c, "minStanding")), self.standing(g(c, "maxStanding")));
+            let (mn, mx) = (
+                self.standing(g(c, "minStanding")),
+                self.standing(g(c, "maxStanding")),
+            );
             if truthy(&mn) || truthy(&mx) {
                 let e = json!({"faction": row["faction"], "scope": self.scope(g(h, "reputationScope")), "min": mn, "max": mx, "exclude": false});
                 row["rep_req"].as_array_mut().unwrap().insert(0, e);
             }
         }
-        let scen: Vec<Value> = arr(g(h, "required_active_scenarios")).iter().chain(arr(g(c, "required_active_scenarios")).iter()).filter_map(|x| self.short(x)).map(|x| json!(x)).collect();
+        let scen: Vec<Value> = arr(g(h, "required_active_scenarios"))
+            .iter()
+            .chain(arr(g(c, "required_active_scenarios")).iter())
+            .filter_map(|x| self.short(x))
+            .map(|x| json!(x))
+            .collect();
         row["scenarios"] = Value::Array(scen);
         // properties (template, handler, contract; later ones replace earlier ones with the same variable / token)
         let mut merged: Vec<((String, String), Value, &str)> = vec![];
-        for (name, layer) in [("template", &tpl["props"]), ("handler", g(hp, "propertyOverrides")), ("contract", g(cp, "propertyOverrides"))] {
+        for (name, layer) in [
+            ("template", &tpl["props"]),
+            ("handler", g(hp, "propertyOverrides")),
+            ("contract", g(cp, "propertyOverrides")),
+        ] {
             for p in self.dicts(layer) {
-                let k = (label_text(g(&p, "missionVariableName")), label_text(g(&p, "extendedTextToken")));
+                let k = (
+                    label_text(g(&p, "missionVariableName")),
+                    label_text(g(&p, "extendedTextToken")),
+                );
                 match merged.iter_mut().find(|(n, _, _)| *n == k) {
                     Some(slot) => {
                         slot.1 = p.into_owned();
@@ -1020,8 +1340,16 @@ impl<'a> Reader<'a> {
         let mut rw = row["rewards"].take();
         self.rewards(g(cr, "contractResults"), &mut rw);
         row["rewards"] = rw;
-        row["buy_in"] = if truthy(g(cr, "contractBuyInAmount")) { g(cr, "contractBuyInAmount").clone() } else { json!(0) };
-        row["time"] = if truthy(g(cr, "timeToComplete")) { g(cr, "timeToComplete").clone() } else { Value::Null };
+        row["buy_in"] = if truthy(g(cr, "contractBuyInAmount")) {
+            g(cr, "contractBuyInAmount").clone()
+        } else {
+            json!(0)
+        };
+        row["time"] = if truthy(g(cr, "timeToComplete")) {
+            g(cr, "timeToComplete").clone()
+        } else {
+            Value::Null
+        };
         let diff = g(cr, "difficulty");
         if diff.is_object() {
             let prof = self.rd(g(diff, "difficultyProfile"), 1);
@@ -1041,7 +1369,11 @@ impl<'a> Reader<'a> {
                 if let Some(pool) = self.short(g(&m, "blueprintPool")) {
                     let bps = self.blueprint_pool(g(&m, "blueprintPool"));
                     let mut rw = row["rewards"].take();
-                    push(&mut rw, "temp_blueprints", json!({"pool": pool, "bps": bps}));
+                    push(
+                        &mut rw,
+                        "temp_blueprints",
+                        json!({"pool": pool, "bps": bps}),
+                    );
                     row["rewards"] = rw;
                 }
             }
@@ -1053,8 +1385,15 @@ impl<'a> Reader<'a> {
         row["contractor"] = json!(contractor);
         row["title_key"] = sget("Title");
         let title = fill_tokens(&self.text(&sget("Title")).unwrap_or_default(), &tokens);
-        row["title"] = if title.is_empty() { row["debug"].clone() } else { json!(title) };
-        row["desc"] = json!(fill_tokens(&self.text(&sget("Description")).unwrap_or_default(), &tokens));
+        row["title"] = if title.is_empty() {
+            row["debug"].clone()
+        } else {
+            json!(title)
+        };
+        row["desc"] = json!(fill_tokens(
+            &self.text(&sget("Description")).unwrap_or_default(),
+            &tokens
+        ));
         row
     }
 
@@ -1062,19 +1401,48 @@ impl<'a> Reader<'a> {
     pub fn broker(&self, i: usize) -> Value {
         let d = self.d();
         let rec = d.record(i).expect("record");
-        let b = d.record_data(&rec, DEPTH).map(|v| v.to_json()).unwrap_or(Value::Null);
-        let mut row = Self::new_row(if truthy(&json!(rec.guid)) { json!(rec.guid) } else { json!(rec.name) }, "broker", &rec.name);
+        let b = d
+            .record_data(&rec, DEPTH)
+            .map(|v| v.to_json())
+            .unwrap_or(Value::Null);
+        let mut row = Self::new_row(
+            if truthy(&json!(rec.guid)) {
+                json!(rec.guid)
+            } else {
+                json!(rec.name)
+            },
+            "broker",
+            &rec.name,
+        );
         row["debug"] = json!(rec.name.split_once('.').map_or(rec.name.as_str(), |x| x.1));
         row["dev"] = json!(truthy(g(&b, "notForRelease")));
         row["type"] = self.mission_type(g(&b, "type"));
-        row["illegal"] = json!(!(if b.get("lawfulMission").is_some() { truthy(g(&b, "lawfulMission")) } else { true }));
+        row["illegal"] = json!(
+            !(if b.get("lawfulMission").is_some() {
+                truthy(g(&b, "lawfulMission"))
+            } else {
+                true
+            })
+        );
         row["shareable"] = json!(truthy(g(&b, "canBeShared")));
         row["once"] = json!(truthy(g(&b, "onceOnly")));
         row["max_players"] = g(&b, "maxPlayersPerInstance").clone();
-        row["cooldown"] = if truthy(g(&b, "hasPersonalCooldown")) { g(&b, "personalCooldownTime").clone() } else { Value::Null };
-        row["buy_in"] = if truthy(g(&b, "missionBuyInAmount")) { g(&b, "missionBuyInAmount").clone() } else { json!(0) };
+        row["cooldown"] = if truthy(g(&b, "hasPersonalCooldown")) {
+            g(&b, "personalCooldownTime").clone()
+        } else {
+            Value::Null
+        };
+        row["buy_in"] = if truthy(g(&b, "missionBuyInAmount")) {
+            g(&b, "missionBuyInAmount").clone()
+        } else {
+            json!(0)
+        };
         let dl = g(g(&b, "missionDeadline"), "missionCompletionTime");
-        row["time"] = if truthy(dl) && truthy(g(g(&b, "missionDeadline"), "missionAutoEnd")) { json!(round_dp(f(dl) / 60.0, 1)) } else { Value::Null };
+        row["time"] = if truthy(dl) && truthy(g(g(&b, "missionDeadline"), "missionAutoEnd")) {
+            json!(round_dp(f(dl) / 60.0, 1))
+        } else {
+            Value::Null
+        };
         if let Some(gr) = self.rdata(g(&b, "missionGiverRecord"), 1) {
             let sh = self.short(g(&b, "missionGiverRecord")).unwrap_or_default();
             row["giver"] = json!({"id": sh, "label": self.text(g(&gr, "displayName")).unwrap_or_else(|| pretty(&sh))});
@@ -1097,17 +1465,37 @@ impl<'a> Reader<'a> {
             if truthy(&f_) {
                 let st = self.standing(g(&e, "standing"));
                 let cmp = s(g(&e, "comparison")).to_string();
-                push(&mut row, "rep_req", json!({"faction": f_, "scope": self.scope(g(&e, "reputationScope")), "cmp": cmp,
+                push(
+                    &mut row,
+                    "rep_req",
+                    json!({"faction": f_, "scope": self.scope(g(&e, "reputationScope")), "cmp": cmp,
                     "min": if ["GreaterThanOrEqualTo", "GreaterThan", "EqualTo"].contains(&cmp.as_str()) { st.clone() } else { Value::Null },
-                    "max": if ["LessThanOrEqualTo", "LessThan", "EqualTo"].contains(&cmp.as_str()) { st } else { Value::Null }, "exclude": false}));
+                    "max": if ["LessThanOrEqualTo", "LessThan", "EqualTo"].contains(&cmp.as_str()) { st } else { Value::Null }, "exclude": false}),
+                );
             }
         }
-        row["requires"] = Value::Array(arr(g(&b, "requiredMissions")).iter().filter_map(|r| self.guid_of(r)).map(|x| json!(x)).collect());
+        row["requires"] = Value::Array(
+            arr(g(&b, "requiredMissions"))
+                .iter()
+                .filter_map(|r| self.guid_of(r))
+                .map(|x| json!(x))
+                .collect(),
+        );
         for t in self.dicts(g(&b, "requiredCompletedMissionTags")) {
-            let req: Vec<String> = arr(g(&t, "positiveTags")).iter().filter_map(|x| self.rname(x)).collect();
-            let exc: Vec<String> = arr(g(&t, "negativeTags")).iter().filter_map(|x| self.rname(x)).collect();
+            let req: Vec<String> = arr(g(&t, "positiveTags"))
+                .iter()
+                .filter_map(|x| self.rname(x))
+                .collect();
+            let exc: Vec<String> = arr(g(&t, "negativeTags"))
+                .iter()
+                .filter_map(|x| self.rname(x))
+                .collect();
             if !req.is_empty() || !exc.is_empty() {
-                push(&mut row, "tag_req", json!({"tags": req, "count": 1, "exclude": exc, "exclude_count": 1}));
+                push(
+                    &mut row,
+                    "tag_req",
+                    json!({"tags": req, "count": 1, "exclude": exc, "exclude_count": 1}),
+                );
             }
         }
         let mut rw = row["rewards"].take();
@@ -1116,8 +1504,20 @@ impl<'a> Reader<'a> {
         if let Some(r0) = rr.first().filter(|r| r.is_object()) {
             self.rep_amounts(g(r0, "reputationAmounts"), &mut rw);
         }
-        rw["tags"] = Value::Array(arr(g(g(&b, "completionTags"), "tags")).iter().filter_map(|t| self.rname(t)).map(|x| json!(x)).collect());
-        rw["journal"] = Value::Array(arr(g(&b, "journalEntriesToAddOnComplete")).iter().filter_map(|j| self.short(j)).map(|x| json!(x)).collect());
+        rw["tags"] = Value::Array(
+            arr(g(g(&b, "completionTags"), "tags"))
+                .iter()
+                .filter_map(|t| self.rname(t))
+                .map(|x| json!(x))
+                .collect(),
+        );
+        rw["journal"] = Value::Array(
+            arr(g(&b, "journalEntriesToAddOnComplete"))
+                .iter()
+                .filter_map(|j| self.short(j))
+                .map(|x| json!(x))
+                .collect(),
+        );
         row["rewards"] = rw;
         let mut tokens: Vec<(String, String)> = vec![];
         for p in self.dicts(g(&b, "properties")) {
@@ -1135,7 +1535,11 @@ impl<'a> Reader<'a> {
                     dt("start", "month"),
                     dt("end", "day"),
                     dt("end", "month"),
-                    if s(g(sc, "repeatType")) == "RepeatYearly" { " (yearly)" } else { "" }
+                    if s(g(sc, "repeatType")) == "RepeatYearly" {
+                        " (yearly)"
+                    } else {
+                        ""
+                    }
                 ));
             }
         }
@@ -1146,8 +1550,15 @@ impl<'a> Reader<'a> {
         }
         row["title_key"] = g(&b, "title").clone();
         let title = fill_tokens(&self.text(g(&b, "title")).unwrap_or_default(), &tokens);
-        row["title"] = if title.is_empty() { row["debug"].clone() } else { json!(title) };
-        row["desc"] = json!(fill_tokens(&self.text(g(&b, "description")).unwrap_or_default(), &tokens));
+        row["title"] = if title.is_empty() {
+            row["debug"].clone()
+        } else {
+            json!(title)
+        };
+        row["desc"] = json!(fill_tokens(
+            &self.text(g(&b, "description")).unwrap_or_default(),
+            &tokens
+        ));
         row
     }
 
@@ -1182,7 +1593,11 @@ impl<'a> Reader<'a> {
     pub fn guid_of(&self, r: &Value) -> Option<String> {
         let i = self.rindex(r)?;
         let rec = self.d().record(i).ok()?;
-        Some(if rec.guid.is_empty() { rec.name } else { rec.guid })
+        Some(if rec.guid.is_empty() {
+            rec.name
+        } else {
+            rec.guid
+        })
     }
 }
 
@@ -1194,7 +1609,9 @@ fn set_token(tokens: &mut Vec<(String, String)>, k: &str, v: String) {
 }
 
 fn first_truthy_v(c: &[&Value]) -> Value {
-    c.iter().find(|v| truthy(v)).map_or_else(|| c[c.len() - 1].clone(), |v| (*v).clone())
+    c.iter()
+        .find(|v| truthy(v))
+        .map_or_else(|| c[c.len() - 1].clone(), |v| (*v).clone())
 }
 
 /// Post-process: tag providers (who awards the tags a contract needs), the reverse 'unlocks' lists, dedup of haul entries.
@@ -1204,7 +1621,10 @@ pub fn link_rows(rows: &mut [Value]) {
     for (i, r) in rows.iter().enumerate() {
         by_id.insert(label_text(&r["id"]), i);
         for t in arr(&r["rewards"]["tags"]) {
-            by_tag.entry(s(t).to_string()).or_default().push(label_text(&r["id"]));
+            by_tag
+                .entry(s(t).to_string())
+                .or_default()
+                .push(label_text(&r["id"]));
         }
     }
     for r in rows.iter_mut() {
@@ -1220,7 +1640,12 @@ pub fn link_rows(rows: &mut [Value]) {
             }
         }
         let mut seen = std::collections::HashSet::new();
-        let after: Vec<Value> = prov.into_iter().filter(|x| seen.insert(x.clone())).take(200).map(|x| json!(x)).collect();
+        let after: Vec<Value> = prov
+            .into_iter()
+            .filter(|x| seen.insert(x.clone()))
+            .take(200)
+            .map(|x| json!(x))
+            .collect();
         r["after"] = Value::Array(after);
         r["unlocks"] = json!([]);
         let mut seen_h: Vec<Value> = vec![];
@@ -1245,7 +1670,14 @@ pub fn link_rows(rows: &mut [Value]) {
     }
     for (i, r) in rows.iter_mut().enumerate() {
         let mut seen = std::collections::HashSet::new();
-        r["unlocks"] = Value::Array(unlocks[i].iter().filter(|x| seen.insert((*x).clone())).take(200).map(|x| json!(x)).collect());
+        r["unlocks"] = Value::Array(
+            unlocks[i]
+                .iter()
+                .filter(|x| seen.insert((*x).clone()))
+                .take(200)
+                .map(|x| json!(x))
+                .collect(),
+        );
     }
 }
 
@@ -1254,9 +1686,17 @@ pub fn link_rows(rows: &mut [Value]) {
 pub fn build(items: &ItemMaterials, stats: &ItemStats) -> Value {
     let rd = Reader::new(items, stats);
     let d = items.datacore().expect("DataCore");
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
     use rayon::prelude::*;
-    let gens: Vec<Generated> = pool.install(|| rd.records("ContractGenerator").par_iter().map(|&i| rd.generator(i)).collect());
+    let gens: Vec<Generated> = pool.install(|| {
+        rd.records("ContractGenerator")
+            .par_iter()
+            .map(|&i| rd.generator(i))
+            .collect()
+    });
     let mut rows: Vec<Value> = vec![];
     let mut legacy: HashMap<String, Value> = HashMap::new();
     for (r, lg) in gens {
@@ -1265,10 +1705,17 @@ pub fn build(items: &ItemMaterials, stats: &ItemStats) -> Value {
             legacy.insert(k, v);
         }
     }
-    let brokers: Vec<Value> = pool.install(|| rd.records("MissionBrokerEntry").par_iter().map(|&i| rd.broker(i)).collect());
+    let brokers: Vec<Value> = pool.install(|| {
+        rd.records("MissionBrokerEntry")
+            .par_iter()
+            .map(|&i| rd.broker(i))
+            .collect()
+    });
     for mut row in brokers {
         if let Some(gv) = legacy.get(s(&row["record"])) {
-            row["generator"] = json!(s(&gv["generator"]).split_once('.').map_or(s(&gv["generator"]), |x| x.1));
+            row["generator"] = json!(s(&gv["generator"])
+                .split_once('.')
+                .map_or(s(&gv["generator"]), |x| x.1));
             row["handler"] = gv["handler"].clone();
         }
         rows.push(row);
@@ -1286,7 +1733,10 @@ pub fn build(items: &ItemMaterials, stats: &ItemStats) -> Value {
     };
     for r in &rows {
         let rw = &r["rewards"];
-        for b in arr(&rw["blueprints"]).iter().chain(arr(&rw["temp_blueprints"]).iter()) {
+        for b in arr(&rw["blueprints"])
+            .iter()
+            .chain(arr(&rw["temp_blueprints"]).iter())
+        {
             for x in arr(&b["bps"]) {
                 touch(&mut bps, s(&x["bp"]));
             }
@@ -1302,7 +1752,10 @@ pub fn build(items: &ItemMaterials, stats: &ItemStats) -> Value {
     let mut bp_rec: HashMap<String, usize> = HashMap::new();
     for &i in rd.records("CraftingBlueprintRecord") {
         if let Ok(n) = d.record_name(i) {
-            bp_rec.insert(n.split_once('.').map_or(n.to_string(), |x| x.1.to_string()), i);
+            bp_rec.insert(
+                n.split_once('.').map_or(n.to_string(), |x| x.1.to_string()),
+                i,
+            );
         }
     }
     let mut bpm = Map::new();
@@ -1312,14 +1765,21 @@ pub fn build(items: &ItemMaterials, stats: &ItemStats) -> Value {
             if let Ok(rc) = d.record(i) {
                 if let Ok(bd) = d.record_data(&rc, 4) {
                     let bd = bd.to_json();
-                    out = rd.short(g(g(g(&bd, "blueprint"), "processSpecificData"), "entityClass"));
+                    out = rd.short(g(
+                        g(g(&bd, "blueprint"), "processSpecificData"),
+                        "entityClass",
+                    ));
                 }
             }
         }
         let name = match &out {
             Some(o) => {
                 let e = stats.identity(o);
-                if truthy(&e["name"]) { e["name"].clone() } else { json!(o) }
+                if truthy(&e["name"]) {
+                    e["name"].clone()
+                } else {
+                    json!(o)
+                }
             }
             None => json!(b),
         };
@@ -1334,11 +1794,34 @@ pub fn role_hint(name: &str, var: &str) -> Option<&'static str> {
     fn hint(text: &str) -> Option<&'static str> {
         let n = text.to_lowercase();
         let has = |ks: &[&str]| ks.iter().any(|k| n.contains(k));
-        if has(&["target", "hostile", "enemy", "enemies", "ambus", "interdiction", "vultures", "pirates"]) {
+        if has(&[
+            "target",
+            "hostile",
+            "enemy",
+            "enemies",
+            "ambus",
+            "interdiction",
+            "vultures",
+            "pirates",
+        ]) {
             Some("hostile or target")
-        } else if has(&["todefend", "defenders", "friendly", "allies", "allied", "escortship", "attackedship"]) {
+        } else if has(&[
+            "todefend",
+            "defenders",
+            "friendly",
+            "allies",
+            "allied",
+            "escortship",
+            "attackedship",
+        ]) {
             Some("friendly ship (defend / escort)")
-        } else if has(&["recipient", "salvageable", "prospector", "heist", "cargoship"]) {
+        } else if has(&[
+            "recipient",
+            "salvageable",
+            "prospector",
+            "heist",
+            "cargoship",
+        ]) {
             Some("cargo, salvage or delivery ship")
         } else {
             None
@@ -1353,7 +1836,10 @@ pub fn ship_classes(row: &Value, queries: &BTreeMap<String, Value>) -> Vec<(Stri
     for grp in arr(&row["ships"]) {
         for slot in arr(&grp["slots"]) {
             for o in arr(slot) {
-                for c in queries.get(s(&o["q"])).map_or(&[][..], |q| arr(&q["cands"])) {
+                for c in queries
+                    .get(s(&o["q"]))
+                    .map_or(&[][..], |q| arr(&q["cands"]))
+                {
                     *m.entry(s(c).to_string()).or_default() += 1;
                 }
             }
@@ -1364,14 +1850,19 @@ pub fn ship_classes(row: &Value, queries: &BTreeMap<String, Value>) -> Vec<(Stri
 
 /// Ship class -> `(contract id, exact)` for every contract that can spawn it (the "Ship contains" filter).  `exact` is false when the
 /// class only comes from "partial" tag queries (no ship carries every ship tag, see [`Resolved::fit`]).
-pub fn ship_index(rows: &[Value], queries: &BTreeMap<String, Value>) -> BTreeMap<String, Vec<(String, bool)>> {
+pub fn ship_index(
+    rows: &[Value],
+    queries: &BTreeMap<String, Value>,
+) -> BTreeMap<String, Vec<(String, bool)>> {
     let mut out: BTreeMap<String, Vec<(String, bool)>> = BTreeMap::new();
     for r in rows {
         let mut exact: BTreeMap<String, bool> = BTreeMap::new();
         for grp in arr(&r["ships"]) {
             for slot in arr(&grp["slots"]) {
                 for o in arr(slot) {
-                    let Some(q) = queries.get(s(&o["q"])) else { continue };
+                    let Some(q) = queries.get(s(&o["q"])) else {
+                        continue;
+                    };
                     let ex = s(&q["fit"]) == "all";
                     for c in arr(&q["cands"]) {
                         let e = exact.entry(s(c).to_string()).or_insert(false);
@@ -1396,20 +1887,33 @@ pub fn ship_index(rows: &[Value], queries: &BTreeMap<String, Value>) -> BTreeMap
 /// makes is its own logic, so this is an upper bound for later waves.  Location tags (`includeLocationAISpawnTags`) can narrow the candidates
 /// at run time.  Slots are independent; a variable declared by several layers counts only in its last layer (later wins, INFERRED).
 /// `partial` also counts "partial" tag queries (best fit, see [`Resolved::fit`]); the engine requires every tag, so those likely never spawn.
-pub fn spawn_chances(rows: &[Value], queries: &BTreeMap<String, Value>, wanted: &HashSet<String>, partial: bool) -> BTreeMap<String, f64> {
+pub fn spawn_chances(
+    rows: &[Value],
+    queries: &BTreeMap<String, Value>,
+    wanted: &HashSet<String>,
+    partial: bool,
+) -> BTreeMap<String, f64> {
     let mut out = BTreeMap::new();
     for r in rows {
         let groups = arr(&r["ships"]);
-        let last: HashMap<&str, &str> = groups.iter().map(|g| (s(&g["var"]), s(&g["layer"]))).collect();
+        let last: HashMap<&str, &str> = groups
+            .iter()
+            .map(|g| (s(&g["var"]), s(&g["layer"])))
+            .collect();
         let mut miss = 1.0;
-        for grp in groups.iter().filter(|g| last.get(s(&g["var"])) == Some(&s(&g["layer"]))) {
+        for grp in groups
+            .iter()
+            .filter(|g| last.get(s(&g["var"])) == Some(&s(&g["layer"])))
+        {
             for slot in arr(&grp["slots"]) {
                 let opts = arr(slot);
                 let w = |o: &Value| o["weight"].as_f64().unwrap_or(1.0).max(0.0);
                 let total: f64 = opts.iter().map(w).sum();
                 let mut hit = 0.0;
                 for (k, o) in opts.iter().enumerate() {
-                    let Some(q) = queries.get(s(&o["q"])) else { continue };
+                    let Some(q) = queries.get(s(&o["q"])) else {
+                        continue;
+                    };
                     if s(&q["fit"]) != "all" && !partial {
                         continue;
                     }
@@ -1418,7 +1922,11 @@ pub fn spawn_chances(rows: &[Value], queries: &BTreeMap<String, Value>, wanted: 
                         continue;
                     }
                     let n = cands.iter().filter(|c| wanted.contains(s(c))).count();
-                    let share = if total > 0.0 { w(o) / total } else { (k == 0) as u8 as f64 };
+                    let share = if total > 0.0 {
+                        w(o) / total
+                    } else {
+                        (k == 0) as u8 as f64
+                    };
                     let draws = o["count"].as_f64().unwrap_or(1.0).max(0.0);
                     hit += share * (1.0 - (1.0 - n as f64 / cands.len() as f64).powf(draws));
                 }
@@ -1464,11 +1972,17 @@ pub fn blueprint_links(row: &Value) -> Vec<(String, &'static str)> {
 pub fn summary_row(r: &Value) -> Value {
     let rw = &r["rewards"];
     let uec = &rw["uec"];
-    let mut haul: Vec<String> = arr(&r["haul"]).iter().map(|h| label_text(&h["name"])).collect();
+    let mut haul: Vec<String> = arr(&r["haul"])
+        .iter()
+        .map(|h| label_text(&h["name"]))
+        .collect();
     haul.sort();
     haul.dedup();
     haul.truncate(6);
-    let rank = arr(&r["rep_req"]).iter().find(|x| truthy(g(x, "min"))).map_or(json!(""), |x| x["min"]["label"].clone());
+    let rank = arr(&r["rep_req"])
+        .iter()
+        .find(|x| truthy(g(x, "min")))
+        .map_or(json!(""), |x| x["min"]["label"].clone());
     // The sum (a missing amount counts as 0) starts at int 0, stays int while every amount is an int, else float
     // (and `0 + -0.0` is `0.0`, which Rust's own f64 sum would not give).
     let mut isum: i64 = 0;
@@ -1515,11 +2029,23 @@ impl Contracts {
                 by_bp.entry(b).or_default().push((id.clone(), how));
             }
             for h in arr(&r["haul"]) {
-                by_res.entry(s(&h["ref"]).to_lowercase()).or_default().push(id.clone());
+                by_res
+                    .entry(s(&h["ref"]).to_lowercase())
+                    .or_default()
+                    .push(id.clone());
             }
         }
-        let shipq = data["shipq"].as_object().map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default();
-        Contracts { data, shipq, by_id, by_bp, by_res }
+        let shipq = data["shipq"]
+            .as_object()
+            .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+            .unwrap_or_default();
+        Contracts {
+            data,
+            shipq,
+            by_id,
+            by_bp,
+            by_res,
+        }
     }
 
     /// The spawn tag queries `{id: {tags, not, match, extra, fit, cands}}` the ship options of the rows refer to.
@@ -1538,11 +2064,16 @@ impl Contracts {
 
     /// Contract ids whose hauling orders carry resource / entity class `r`.
     pub fn delivering(&self, r: &str) -> &[String] {
-        self.by_res.get(&r.to_lowercase()).map_or(&[], Vec::as_slice)
+        self.by_res
+            .get(&r.to_lowercase())
+            .map_or(&[], Vec::as_slice)
     }
 
     pub fn blueprint_counts(&self) -> HashMap<&str, usize> {
-        self.by_bp.iter().map(|(k, v)| (k.as_str(), v.len())).collect()
+        self.by_bp
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.len()))
+            .collect()
     }
 }
 
@@ -1597,30 +2128,61 @@ mod spawn_tests {
     }
 
     fn group(name: &str, slots: Vec<Vec<Value>>) -> Value {
-        let ships: Vec<Value> = slots.into_iter().map(|o| json!({"__struct__": "SpawnDescription_ShipOptions", "options": o})).collect();
+        let ships: Vec<Value> = slots
+            .into_iter()
+            .map(|o| json!({"__struct__": "SpawnDescription_ShipOptions", "options": o}))
+            .collect();
         json!({"__struct__": "SpawnDescription_ShipGroup", "Name": name, "embeddedName": null, "ships": ships})
     }
 
     #[test]
     fn groups_slots_and_options_are_read() {
-        let src = Stub { seen: Mutex::new(vec![]) };
-        let p = property(vec![group("Targets", vec![vec![option(&["a", "b"], &["c"], 5.0, 1), option(&["a"], &[], 1.0, 2)], vec![option(&["d"], &[], 1.0, 1)]])]);
+        let src = Stub {
+            seen: Mutex::new(vec![]),
+        };
+        let p = property(vec![group(
+            "Targets",
+            vec![
+                vec![
+                    option(&["a", "b"], &["c"], 5.0, 1),
+                    option(&["a"], &[], 1.0, 2),
+                ],
+                vec![option(&["d"], &[], 1.0, 1)],
+            ],
+        )]);
         let out = ship_groups(&src, &p, "template");
         assert_eq!(out.len(), 1);
-        assert_eq!((s(&out[0]["var"]), s(&out[0]["layer"]), s(&out[0]["name"])), ("Targets_BP", "template", "Targets"));
+        assert_eq!(
+            (s(&out[0]["var"]), s(&out[0]["layer"]), s(&out[0]["name"])),
+            ("Targets_BP", "template", "Targets")
+        );
         let slots = arr(&out[0]["slots"]);
-        assert_eq!((slots.len(), arr(&slots[0]).len(), arr(&slots[1]).len()), (2, 2, 1));
+        assert_eq!(
+            (slots.len(), arr(&slots[0]).len(), arr(&slots[1]).len()),
+            (2, 2, 1)
+        );
         let o = &slots[0][0];
-        assert_eq!((o["q"].as_str(), o["weight"].as_f64(), o["count"].as_i64()), (Some("q1"), Some(5.0), Some(1)));
+        assert_eq!(
+            (o["q"].as_str(), o["weight"].as_f64(), o["count"].as_i64()),
+            (Some("q1"), Some(5.0), Some(1))
+        );
         assert_eq!(o["markup"], json!(["M1"]));
         assert_eq!(slots[0][1]["count"], json!(2));
         let seen = src.seen.lock().unwrap();
-        assert_eq!(seen[0], (vec!["a".to_string(), "b".to_string()], vec!["c".to_string()]));
+        assert_eq!(
+            seen[0],
+            (
+                vec!["a".to_string(), "b".to_string()],
+                vec!["c".to_string()]
+            )
+        );
     }
 
     #[test]
     fn empty_and_foreign_properties_give_nothing() {
-        let src = Stub { seen: Mutex::new(vec![]) };
+        let src = Stub {
+            seen: Mutex::new(vec![]),
+        };
         assert!(ship_groups(&src, &property(vec![]), "contract").is_empty());
         assert!(ship_groups(&src, &property(vec![group("Empty", vec![])]), "contract").is_empty());
         let npc = json!({"missionVariableName": "x", "value": {"__struct__": "MissionPropertyValue_NPCSpawnDescriptions", "spawnDescriptions": [group("G", vec![vec![option(&["a"], &[], 1.0, 1)]])]}});
@@ -1630,8 +2192,17 @@ mod spawn_tests {
 
     fn pool() -> ShipPool {
         let set = |l: &[&str]| l.iter().map(|x| x.to_string()).collect::<HashSet<_>>();
-        let ents = vec![("A_Hornet_CRIM".to_string(), set(&["ship", "hornet", "crim"])), ("A_Hornet_CIV".to_string(), set(&["ship", "hornet", "civ"])),
-                        ("B_Gladius_CRIM".to_string(), set(&["ship", "gladius", "crim"]))];
+        let ents = vec![
+            (
+                "A_Hornet_CRIM".to_string(),
+                set(&["ship", "hornet", "crim"]),
+            ),
+            ("A_Hornet_CIV".to_string(), set(&["ship", "hornet", "civ"])),
+            (
+                "B_Gladius_CRIM".to_string(),
+                set(&["ship", "gladius", "crim"]),
+            ),
+        ];
         let vocab = ents.iter().flat_map(|(_, t)| t.iter().cloned()).collect();
         ShipPool { ents, vocab }
     }
@@ -1644,8 +2215,14 @@ mod spawn_tests {
     fn tag_query_matches_ships_and_sets_foreign_tags_aside() {
         let p = pool();
         let r = p.resolve(&v(&["hornet", "crim", "HumanPilot20", "Bounty"]), &[]);
-        assert_eq!((r.fit, r.cands.as_slice()), ("all", &["A_Hornet_CRIM".to_string()][..]));
-        assert_eq!((r.matched, r.extra), (v(&["hornet", "crim"]), v(&["HumanPilot20", "Bounty"])));
+        assert_eq!(
+            (r.fit, r.cands.as_slice()),
+            ("all", &["A_Hornet_CRIM".to_string()][..])
+        );
+        assert_eq!(
+            (r.matched, r.extra),
+            (v(&["hornet", "crim"]), v(&["HumanPilot20", "Bounty"]))
+        );
         let r = p.resolve(&v(&["crim"]), &v(&["gladius"]));
         assert_eq!(r.cands, v(&["A_Hornet_CRIM"]));
         let r = p.resolve(&v(&["ship"]), &[]);
@@ -1667,9 +2244,18 @@ mod spawn_tests {
     #[test]
     fn role_hints_read_the_group_name_first() {
         assert_eq!(role_hint("Targets", "x"), Some("hostile or target"));
-        assert_eq!(role_hint("ShipToDefend", "KillShip_MissionTargets_BP"), Some("friendly ship (defend / escort)"));
-        assert_eq!(role_hint("Wave1", "InvisibleTimer_MissionTargets_BP"), Some("hostile or target"));
-        assert_eq!(role_hint("RecipientShip", ""), Some("cargo, salvage or delivery ship"));
+        assert_eq!(
+            role_hint("ShipToDefend", "KillShip_MissionTargets_BP"),
+            Some("friendly ship (defend / escort)")
+        );
+        assert_eq!(
+            role_hint("Wave1", "InvisibleTimer_MissionTargets_BP"),
+            Some("hostile or target")
+        );
+        assert_eq!(
+            role_hint("RecipientShip", ""),
+            Some("cargo, salvage or delivery ship")
+        );
         assert_eq!(role_hint("", ""), None);
     }
 
@@ -1679,7 +2265,10 @@ mod spawn_tests {
         q.insert("q1".to_string(), json!({"cands": ["B", "A"]}));
         q.insert("q2".to_string(), json!({"cands": ["A"]}));
         let row = json!({"ships": [{"slots": [[{"q": "q1"}, {"q": "q2"}], [{"q": "q2"}, {"q": "missing"}]]}]});
-        assert_eq!(ship_classes(&row, &q), vec![("A".to_string(), 3), ("B".to_string(), 1)]);
+        assert_eq!(
+            ship_classes(&row, &q),
+            vec![("A".to_string(), 3), ("B".to_string(), 1)]
+        );
         assert!(ship_classes(&json!({"ships": []}), &q).is_empty());
     }
 
@@ -1694,9 +2283,12 @@ mod spawn_tests {
         let grp = |var: &str, layer: &str, slots: Value| json!({"var": var, "layer": layer, "slots": slots});
         let want = |c: &[&str]| c.iter().map(|x| x.to_string()).collect::<HashSet<_>>();
         let chance = |ships: Value, w: &HashSet<String>, partial: bool| {
-            spawn_chances(&[json!({"id": "x", "ships": ships})], &q, w, partial).get("x").copied()
+            spawn_chances(&[json!({"id": "x", "ships": ships})], &q, w, partial)
+                .get("x")
+                .copied()
         };
-        let near = |a: Option<f64>, b: f64| assert!((a.unwrap() - b).abs() < 1e-9, "{:?} != {}", a, b);
+        let near =
+            |a: Option<f64>, b: f64| assert!((a.unwrap() - b).abs() < 1e-9, "{:?} != {}", a, b);
         // weight 3 of 4 on an option of two candidates
         let one = json!([grp("v", "t", json!([[opt("ab", 3.0), opt("c", 1.0)]]))]);
         near(chance(one.clone(), &want(&["A"]), false), 0.375);
@@ -1704,18 +2296,55 @@ mod spawn_tests {
         near(chance(one.clone(), &want(&["A", "B"]), false), 0.75);
         assert_eq!(chance(one, &want(&["Z"]), false), None);
         // two slots: at least one of them
-        near(chance(json!([grp("v", "t", json!([[opt("a", 1.0), opt("c", 1.0)], [opt("a", 1.0), opt("c", 1.0)]]))]), &want(&["A"]), false), 0.75);
+        near(
+            chance(
+                json!([grp(
+                    "v",
+                    "t",
+                    json!([
+                        [opt("a", 1.0), opt("c", 1.0)],
+                        [opt("a", 1.0), opt("c", 1.0)]
+                    ])
+                )]),
+                &want(&["A"]),
+                false,
+            ),
+            0.75,
+        );
         // the later layer of a variable replaces the earlier one; another variable still counts
-        let layered = json!([grp("v", "template", json!([[opt("a", 1.0)]])), grp("v", "contract", json!([[opt("c", 1.0)]]))]);
+        let layered = json!([
+            grp("v", "template", json!([[opt("a", 1.0)]])),
+            grp("v", "contract", json!([[opt("c", 1.0)]]))
+        ]);
         assert_eq!(chance(layered, &want(&["A"]), false), None);
         // partial queries only on request; with all weights zero the first option is taken
         let part = json!([grp("v", "t", json!([[opt("p", 1.0)]]))]);
         assert_eq!(chance(part.clone(), &want(&["A"]), false), None);
         near(chance(part, &want(&["A"]), true), 1.0);
-        near(chance(json!([grp("v", "t", json!([[opt("a", 0.0), opt("c", 0.0)]]))]), &want(&["A"]), false), 1.0);
-        assert_eq!(chance(json!([grp("v", "t", json!([[opt("c", 0.0), opt("a", 0.0)]]))]), &want(&["A"]), false), None);
+        near(
+            chance(
+                json!([grp("v", "t", json!([[opt("a", 0.0), opt("c", 0.0)]]))]),
+                &want(&["A"]),
+                false,
+            ),
+            1.0,
+        );
+        assert_eq!(
+            chance(
+                json!([grp("v", "t", json!([[opt("c", 0.0), opt("a", 0.0)]]))]),
+                &want(&["A"]),
+                false
+            ),
+            None
+        );
         // the amount is that many draws with repeats; 0 spawns nothing
-        let amount = |n: i64| json!([grp("v", "t", json!([[{"q": "ab", "weight": 1.0, "count": n}]]))]);
+        let amount = |n: i64| {
+            json!([grp(
+                "v",
+                "t",
+                json!([[{"q": "ab", "weight": 1.0, "count": n}]])
+            )])
+        };
         near(chance(amount(2), &want(&["A"]), false), 0.75);
         assert_eq!(chance(amount(0), &want(&["A"]), false), None);
     }
@@ -1724,8 +2353,14 @@ mod spawn_tests {
     fn ship_index_marks_partial_only_classes() {
         let mut q = BTreeMap::new();
         q.insert("q1".to_string(), json!({"cands": ["A", "B"], "fit": "all"}));
-        q.insert("q2".to_string(), json!({"cands": ["B", "C"], "fit": "partial"}));
-        let rows = vec![json!({"id": "c1", "ships": [{"slots": [[{"q": "q1"}, {"q": "q2"}]]}]}), json!({"id": "c2", "ships": []})];
+        q.insert(
+            "q2".to_string(),
+            json!({"cands": ["B", "C"], "fit": "partial"}),
+        );
+        let rows = vec![
+            json!({"id": "c1", "ships": [{"slots": [[{"q": "q1"}, {"q": "q2"}]]}]}),
+            json!({"id": "c2", "ships": []}),
+        ];
         let m = ship_index(&rows, &q);
         assert_eq!(m["A"], vec![("c1".to_string(), true)]);
         assert_eq!(m["B"], vec![("c1".to_string(), true)]);

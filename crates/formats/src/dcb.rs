@@ -57,9 +57,25 @@ pub const REC_SZ: usize = 36;
 /// Value-array sections in FILE order: (name, index into the header counts, element size).  The header counts start with `bool`; the
 /// file order below was measured (EMPIRICAL).
 const VALUE_ORDER: [(&str, usize, usize); 19] = [
-    ("i8", 1, 1), ("i16", 2, 2), ("i32", 3, 4), ("i64", 4, 8), ("u8", 5, 1), ("u16", 6, 2), ("u32", 7, 4), ("u64", 8, 8),
-    ("bool", 0, 1), ("f32", 9, 4), ("f64", 10, 8), ("guid", 11, 16), ("string", 12, 4), ("locale", 13, 4), ("enum", 14, 4),
-    ("strong", 15, 8), ("weak", 16, 8), ("ref", 17, 20), ("enumopt", 18, 4),
+    ("i8", 1, 1),
+    ("i16", 2, 2),
+    ("i32", 3, 4),
+    ("i64", 4, 8),
+    ("u8", 5, 1),
+    ("u16", 6, 2),
+    ("u32", 7, 4),
+    ("u64", 8, 8),
+    ("bool", 0, 1),
+    ("f32", 9, 4),
+    ("f64", 10, 8),
+    ("guid", 11, 16),
+    ("string", 12, 4),
+    ("locale", 13, 4),
+    ("enum", 14, 4),
+    ("strong", 15, 8),
+    ("weak", 16, 8),
+    ("ref", 17, 20),
+    ("enumopt", 18, 4),
 ];
 const ENUMOPT: usize = 18;
 
@@ -231,7 +247,9 @@ impl Value {
             Value::Int(i) => json!(i),
             Value::UInt(u) => json!(u),
             Value::Float(f) if f.is_nan() => json!("NaN"),
-            Value::Float(f) if f.is_infinite() => json!(if *f > 0.0 { "Infinity" } else { "-Infinity" }),
+            Value::Float(f) if f.is_infinite() => {
+                json!(if *f > 0.0 { "Infinity" } else { "-Infinity" })
+            }
             Value::Float(f) => json!(f),
             Value::Str(s) | Value::Guid(s) => json!(s),
             Value::Strong(a, b) => json!(["strong", a, b]),
@@ -370,11 +388,22 @@ impl Dcb {
     }
 
     fn open_backing(buf: Backing) -> Result<Dcb> {
-        let h: Vec<u32> = (0..30).map(|i| u32_at(&buf, 4 * i)).collect::<Result<_>>()?;
+        let h: Vec<u32> = (0..30)
+            .map(|i| u32_at(&buf, 4 * i))
+            .collect::<Result<_>>()?;
         if h[1] != 8 {
-            return Err(Error::msg(format!("ValueError: only version 8 is implemented, file has {}", h[1])));
+            return Err(Error::msg(format!(
+                "ValueError: only version 8 is implemented, file has {}",
+                h[1]
+            )));
         }
-        let (n_struct, n_prop, n_enum, n_map, n_rec) = (h[4] as usize, h[5] as usize, h[6] as usize, h[7] as usize, h[8] as usize);
+        let (n_struct, n_prop, n_enum, n_map, n_rec) = (
+            h[4] as usize,
+            h[5] as usize,
+            h[6] as usize,
+            h[7] as usize,
+            h[8] as usize,
+        );
         let mut counts = [0u32; 19];
         counts.copy_from_slice(&h[9..28]);
         let (text_len, blob_len) = (h[28] as usize, h[29] as usize);
@@ -455,7 +484,12 @@ impl Dcb {
         for i in 0..self.n_prop {
             let o = self.prop_off + i * PROP_SZ;
             let n = u32_at(&self.m, o)?;
-            pdefs.push(PropDef { name: self.blob(n)?.into_owned(), s: u16_at(&self.m, o + 4)?, t: u16_at(&self.m, o + 6)?, c: u16_at(&self.m, o + 8)? });
+            pdefs.push(PropDef {
+                name: self.blob(n)?.into_owned(),
+                s: u16_at(&self.m, o + 4)?,
+                t: u16_at(&self.m, o + 6)?,
+                c: u16_at(&self.m, o + 8)?,
+            });
         }
         self.sdefs = sdefs;
         self.pdefs = pdefs;
@@ -476,7 +510,13 @@ impl Dcb {
             let mut off = 0usize;
             let mut lay = Vec::with_capacity(self.props[si].len());
             for p in &self.props[si] {
-                lay.push(Layout { name: p.name.clone(), s: p.s, t: p.t, c: p.c, off });
+                lay.push(Layout {
+                    name: p.name.clone(),
+                    s: p.s,
+                    t: p.t,
+                    c: p.c,
+                    off,
+                });
                 off += if p.c != CONV_SINGLE {
                     8
                 } else if p.t == T_CLASS {
@@ -518,7 +558,12 @@ impl Dcb {
         memo[si] = Some(p);
     }
 
-    fn resolve_size(&self, si: usize, memo: &mut Vec<Option<Option<usize>>>, depth: usize) -> Option<usize> {
+    fn resolve_size(
+        &self,
+        si: usize,
+        memo: &mut Vec<Option<Option<usize>>>,
+        depth: usize,
+    ) -> Option<usize> {
         if let Some(v) = memo[si] {
             return v;
         }
@@ -556,8 +601,14 @@ impl Dcb {
     fn cstr(&self, base: usize, len: usize, off: u32) -> Result<Cow<'_, str>> {
         let start = base + off as usize;
         let limit = (base + len).min(self.m.len());
-        let hay = self.m.get(start..limit).ok_or_else(|| Error::msg("string offset out of range"))?;
-        let end = hay.iter().position(|&b| b == 0).ok_or_else(|| Error::msg("unterminated string"))?;
+        let hay = self
+            .m
+            .get(start..limit)
+            .ok_or_else(|| Error::msg("string offset out of range"))?;
+        let end = hay
+            .iter()
+            .position(|&b| b == 0)
+            .ok_or_else(|| Error::msg("unterminated string"))?;
         Ok(String::from_utf8_lossy(&hay[..end]))
     }
 
@@ -573,7 +624,9 @@ impl Dcb {
 
     // ---- definition tables --------------------------------------------------------------------
     pub fn struct_def(&self, i: usize) -> Result<&StructDef> {
-        self.sdefs.get(i).ok_or_else(|| Error::msg(format!("IndexError: struct {}", i)))
+        self.sdefs
+            .get(i)
+            .ok_or_else(|| Error::msg(format!("IndexError: struct {}", i)))
     }
 
     pub fn struct_name(&self, i: usize) -> Result<&str> {
@@ -582,16 +635,29 @@ impl Dcb {
 
     /// `{struct name: index}` (a repeated name keeps the last index).
     pub fn struct_names(&self) -> &HashMap<String, usize> {
-        self.names.get_or_init(|| self.sdefs.iter().enumerate().map(|(i, s)| (s.name.clone(), i)).collect())
+        self.names.get_or_init(|| {
+            self.sdefs
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (s.name.clone(), i))
+                .collect()
+        })
     }
 
     /// All properties of struct `si` in data order: base struct's first, then own.
     pub fn props(&self, si: usize) -> Result<&[PropDef]> {
-        self.props.get(si).map(|v| v.as_slice()).ok_or_else(|| Error::msg(format!("IndexError: struct {}", si)))
+        self.props
+            .get(si)
+            .map(|v| v.as_slice())
+            .ok_or_else(|| Error::msg(format!("IndexError: struct {}", si)))
     }
 
     pub fn struct_size(&self, si: usize) -> Result<usize> {
-        self.sizes.get(si).copied().flatten().ok_or_else(|| Error::msg(format!("KeyError: size of struct {}", si)))
+        self.sizes
+            .get(si)
+            .copied()
+            .flatten()
+            .ok_or_else(|| Error::msg(format!("KeyError: size of struct {}", si)))
     }
 
     /// (enum name, option names)
@@ -618,9 +684,14 @@ impl Dcb {
     }
 
     pub fn instance_offset(&self, si: usize, idx: usize) -> Result<usize> {
-        let (b, cnt) = self.instance_base(si).ok_or_else(|| Error::msg(format!("KeyError: {}", si)))?;
+        let (b, cnt) = self
+            .instance_base(si)
+            .ok_or_else(|| Error::msg(format!("KeyError: {}", si)))?;
         if idx >= cnt {
-            return Err(Error::msg(format!("IndexError: instance {} of struct {} (count {})", idx, si, cnt)));
+            return Err(Error::msg(format!(
+                "IndexError: instance {} of struct {} (count {})",
+                idx, si, cnt
+            )));
         }
         Ok(b + idx * self.struct_size(si)?)
     }
@@ -684,7 +755,9 @@ impl Dcb {
         if exact {
             return self.record_index().get(name).cloned().unwrap_or_default();
         }
-        (0..self.n_rec).filter(|&i| self.record_name(i).is_ok_and(|n| n.contains(name))).collect()
+        (0..self.n_rec)
+            .filter(|&i| self.record_name(i).is_ok_and(|n| n.contains(name)))
+            .collect()
     }
 
     /// The 16 stored GUID bytes of record `i` (compare with the bytes of a reference; `guid_str` makes the text).
@@ -696,12 +769,16 @@ impl Dcb {
     /// (struct index, instance index) of record `i`'s main instance.
     pub fn record_root(&self, i: usize) -> Result<(usize, usize)> {
         let o = self.rec_at(i)?;
-        Ok((u32_at(&self.m, o + 12)? as usize, u16_at(&self.m, o + 32)? as usize))
+        Ok((
+            u32_at(&self.m, o + 12)? as usize,
+            u16_at(&self.m, o + 32)? as usize,
+        ))
     }
 
     // ---- value decoding -----------------------------------------------------------------------
     fn arr_value(&self, t: u16, i: usize) -> Result<Value> {
-        let sec = array_section(t).ok_or_else(|| Error::msg(format!("KeyError: array of type {:#x}", t)))?;
+        let sec = array_section(t)
+            .ok_or_else(|| Error::msg(format!("KeyError: array of type {:#x}", t)))?;
         let sz = VALUE_ORDER[sec].2;
         let o = self.arr_off[sec] + i * sz;
         self.value_at(t, o)
@@ -724,10 +801,19 @@ impl Dcb {
             T_F32 => Value::Float(f32_at(m, off)?),
             T_F64 => Value::Float(f64_at(m, off)?),
             T_STRING | T_LOCALE | T_ENUM => Value::Str(self.text(u32_at(m, off)?)?.into_owned()),
-            T_GUID => Value::Guid(guid_str(m.get(off..off + 16).ok_or_else(|| Error::msg("guid out of range"))?)),
+            T_GUID => Value::Guid(guid_str(
+                m.get(off..off + 16)
+                    .ok_or_else(|| Error::msg("guid out of range"))?,
+            )),
             T_STRONG => Value::Strong(u32_at(m, off)?, u32_at(m, off + 4)?),
             T_WEAK => Value::Weak(u32_at(m, off)?, u32_at(m, off + 4)?),
-            T_REF => Value::Ref(u32_at(m, off)?, guid_str(m.get(off + 4..off + 20).ok_or_else(|| Error::msg("guid out of range"))?)),
+            T_REF => Value::Ref(
+                u32_at(m, off)?,
+                guid_str(
+                    m.get(off + 4..off + 20)
+                        .ok_or_else(|| Error::msg("guid out of range"))?,
+                ),
+            ),
             _ => return Err(Error::msg(format!("KeyError: inline type {:#x}", t))),
         })
     }
@@ -739,7 +825,10 @@ impl Dcb {
 
     /// (count, first index) of an array property stored at `off`.
     pub fn array_header(&self, off: usize) -> Result<(usize, usize)> {
-        Ok((u32_at(&self.m, off)? as usize, u32_at(&self.m, off + 4)? as usize))
+        Ok((
+            u32_at(&self.m, off)? as usize,
+            u32_at(&self.m, off + 4)? as usize,
+        ))
     }
 
     /// Values of the simple (non-class) array elements `first .. first+count` of data type `t`.
@@ -749,13 +838,22 @@ impl Dcb {
 
     /// Decode struct instance `idx` of struct `si`.  Strong pointers are followed while `depth + 1 <= maxdepth` (null pointers become
     /// `Null`), beyond that they stay `Strong` tuples (use `deref`); class arrays beyond the limit become `ClassRef`.
-    pub fn read_instance(&self, si: usize, idx: usize, depth: usize, maxdepth: usize) -> Result<Value> {
+    pub fn read_instance(
+        &self,
+        si: usize,
+        idx: usize,
+        depth: usize,
+        maxdepth: usize,
+    ) -> Result<Value> {
         let off = self.instance_offset(si, idx)?;
         self.read_at(si, off, depth, maxdepth)
     }
 
     fn read_at(&self, si: usize, mut off: usize, depth: usize, maxdepth: usize) -> Result<Value> {
-        let mut out = Obj { struct_name: self.struct_name(si)?.to_string(), fields: vec![] };
+        let mut out = Obj {
+            struct_name: self.struct_name(si)?.to_string(),
+            fields: vec![],
+        };
         for p in self.props(si)? {
             if p.c != CONV_SINGLE {
                 let (cnt, first) = self.array_header(off)?;
@@ -764,7 +862,12 @@ impl Dcb {
                     let mut l = Vec::with_capacity(cnt);
                     for k in 0..cnt {
                         l.push(if depth < maxdepth {
-                            self.read_at(p.s as usize, self.instance_offset(p.s as usize, first + k)?, depth + 1, maxdepth)?
+                            self.read_at(
+                                p.s as usize,
+                                self.instance_offset(p.s as usize, first + k)?,
+                                depth + 1,
+                                maxdepth,
+                            )?
                         } else {
                             Value::ClassRef(p.s as u32, (first + k) as u32)
                         });
@@ -788,7 +891,8 @@ impl Dcb {
                 out.set(&p.name, v);
                 continue;
             }
-            let sz = inline_size(p.t).ok_or_else(|| Error::msg(format!("KeyError: type {:#x}", p.t)))?;
+            let sz =
+                inline_size(p.t).ok_or_else(|| Error::msg(format!("KeyError: type {:#x}", p.t)))?;
             let mut v = self.value_at(p.t, off)?;
             off += sz;
             if matches!(v, Value::Strong(..) | Value::Weak(..)) && depth < maxdepth {
@@ -828,7 +932,13 @@ impl Dcb {
     /// Differences from decoding everything: a value that fails to decode outside the instances returned is not noticed.  A struct
     /// with a repeated property name (the later value replaces the earlier one in `read_at`) is decoded whole and searched, so the
     /// result is the same there too.
-    pub fn find_structs(&self, v: &Value, name: &str, maxdepth: usize, max_json_depth: usize) -> Result<Vec<Value>> {
+    pub fn find_structs(
+        &self,
+        v: &Value,
+        name: &str,
+        maxdepth: usize,
+        max_json_depth: usize,
+    ) -> Result<Vec<Value>> {
         self.find_structs_with(v, name, maxdepth, max_json_depth, &mut None)
     }
 
@@ -838,11 +948,24 @@ impl Dcb {
     /// for a caller that takes the first element passing a test.  It turns the walk of a graph that unfolds exponentially into
     /// one visit per instance and depth (EMPIRICAL, the SActorUsableParams of Table_Bench_8_AEGS: describing the class 155 ms
     /// whole, 88 ms with `find_structs`, see the catalogue for this one).
-    pub fn find_structs_once(&self, v: &Value, name: &str, maxdepth: usize, max_json_depth: usize) -> Result<Vec<Value>> {
+    pub fn find_structs_once(
+        &self,
+        v: &Value,
+        name: &str,
+        maxdepth: usize,
+        max_json_depth: usize,
+    ) -> Result<Vec<Value>> {
         self.find_structs_with(v, name, maxdepth, max_json_depth, &mut Some(HashMap::new()))
     }
 
-    fn find_structs_with(&self, v: &Value, name: &str, maxdepth: usize, jmax: usize, seen: &mut Option<HashMap<(usize, usize, usize), usize>>) -> Result<Vec<Value>> {
+    fn find_structs_with(
+        &self,
+        v: &Value,
+        name: &str,
+        maxdepth: usize,
+        jmax: usize,
+        seen: &mut Option<HashMap<(usize, usize, usize), usize>>,
+    ) -> Result<Vec<Value>> {
         let mut out = vec![];
         if let Value::Strong(s, i) | Value::Weak(s, i) = v {
             if *s != NULL_PTR {
@@ -885,7 +1008,11 @@ impl Dcb {
             return Ok(());
         }
         let props = self.props(si)?;
-        if props.iter().enumerate().any(|(k, p)| props[..k].iter().any(|q| q.name == p.name)) {
+        if props
+            .iter()
+            .enumerate()
+            .any(|(k, p)| props[..k].iter().any(|q| q.name == p.name))
+        {
             // a repeated property name: only the document tells which value stays
             fn search(v: &Value, name: &str, jd: usize, jmax: usize, out: &mut Vec<Value>) {
                 if jd > jmax {
@@ -893,15 +1020,25 @@ impl Dcb {
                 }
                 match v {
                     Value::Obj(o) if o.struct_name == name => out.push(v.clone()),
-                    Value::Obj(o) => o.fields.iter().for_each(|(_, x)| search(x, name, jd + 1, jmax, out)),
+                    Value::Obj(o) => o
+                        .fields
+                        .iter()
+                        .for_each(|(_, x)| search(x, name, jd + 1, jmax, out)),
                     Value::List(l) => l.iter().for_each(|x| search(x, name, jd + 1, jmax, out)),
                     _ => {}
                 }
             }
-            search(&self.read_at(si, off, depth, maxdepth)?, name, jd, jmax, out);
+            search(
+                &self.read_at(si, off, depth, maxdepth)?,
+                name,
+                jd,
+                jmax,
+                out,
+            );
             return Ok(());
         }
-        let ptr = |o: usize| -> Result<(u32, u32)> { Ok((u32_at(&self.m, o)?, u32_at(&self.m, o + 4)?)) };
+        let ptr =
+            |o: usize| -> Result<(u32, u32)> { Ok((u32_at(&self.m, o)?, u32_at(&self.m, o + 4)?)) };
         for p in props {
             if p.c != CONV_SINGLE {
                 let (cnt, first) = self.array_header(off)?;
@@ -910,14 +1047,36 @@ impl Dcb {
                     // the array is one level, its elements the next
                     if p.t == T_CLASS {
                         for k in 0..cnt {
-                            self.find_at(p.s as usize, self.instance_offset(p.s as usize, first + k)?, depth + 1, maxdepth, jd + 2, jmax, name, out, seen)?;
+                            self.find_at(
+                                p.s as usize,
+                                self.instance_offset(p.s as usize, first + k)?,
+                                depth + 1,
+                                maxdepth,
+                                jd + 2,
+                                jmax,
+                                name,
+                                out,
+                                seen,
+                            )?;
                         }
                     } else if p.t == T_STRONG || p.t == T_WEAK {
-                        let sec = array_section(p.t).ok_or_else(|| Error::msg(format!("KeyError: array of type {:#x}", p.t)))?;
+                        let sec = array_section(p.t).ok_or_else(|| {
+                            Error::msg(format!("KeyError: array of type {:#x}", p.t))
+                        })?;
                         for k in 0..cnt {
                             let (s, i) = ptr(self.arr_off[sec] + (first + k) * VALUE_ORDER[sec].2)?;
                             if s != NULL_PTR {
-                                self.find_at(s as usize, self.instance_offset(s as usize, i as usize)?, depth + 1, maxdepth, jd + 2, jmax, name, out, seen)?;
+                                self.find_at(
+                                    s as usize,
+                                    self.instance_offset(s as usize, i as usize)?,
+                                    depth + 1,
+                                    maxdepth,
+                                    jd + 2,
+                                    jmax,
+                                    name,
+                                    out,
+                                    seen,
+                                )?;
                             }
                         }
                     }
@@ -925,15 +1084,36 @@ impl Dcb {
                 continue;
             }
             if p.t == T_CLASS {
-                self.find_at(p.s as usize, off, depth + 1, maxdepth, jd + 1, jmax, name, out, seen)?;
+                self.find_at(
+                    p.s as usize,
+                    off,
+                    depth + 1,
+                    maxdepth,
+                    jd + 1,
+                    jmax,
+                    name,
+                    out,
+                    seen,
+                )?;
                 off += self.struct_size(p.s as usize)?;
                 continue;
             }
-            let sz = inline_size(p.t).ok_or_else(|| Error::msg(format!("KeyError: type {:#x}", p.t)))?;
+            let sz =
+                inline_size(p.t).ok_or_else(|| Error::msg(format!("KeyError: type {:#x}", p.t)))?;
             if (p.t == T_STRONG || p.t == T_WEAK) && depth < maxdepth {
                 let (s, i) = ptr(off)?;
                 if s != NULL_PTR {
-                    self.find_at(s as usize, self.instance_offset(s as usize, i as usize)?, depth + 1, maxdepth, jd + 1, jmax, name, out, seen)?;
+                    self.find_at(
+                        s as usize,
+                        self.instance_offset(s as usize, i as usize)?,
+                        depth + 1,
+                        maxdepth,
+                        jd + 1,
+                        jmax,
+                        name,
+                        out,
+                        seen,
+                    )?;
                 }
             }
             off += sz;
@@ -957,16 +1137,25 @@ impl Dcb {
     /// read at depth 1 as `read_at` does for the elements of an array.  One difference from the whole-record read: a decoding error
     /// in a component that is NOT asked for no longer fails the call (EMPIRICAL: no record of the live Game2.dcb fails to decode).
     /// `maxdepth` 0 gives nothing (the whole-record read leaves the pointers unresolved at that depth).
-    pub fn record_components(&self, rec: &Record, names: &[&str], maxdepth: usize) -> Result<Vec<Value>> {
+    pub fn record_components(
+        &self,
+        rec: &Record,
+        names: &[&str],
+        maxdepth: usize,
+    ) -> Result<Vec<Value>> {
         if maxdepth == 0 {
             return Ok(vec![]);
         }
         let top = self.record_data(rec, 0)?;
-        let Some(Value::List(comps)) = top.get("Components") else { return Ok(vec![]) };
+        let Some(Value::List(comps)) = top.get("Components") else {
+            return Ok(vec![]);
+        };
         let mut out = vec![];
         for c in comps {
             let (s, i) = match c {
-                Value::Strong(s, i) | Value::Weak(s, i) if *s != NULL_PTR => (*s as usize, *i as usize),
+                Value::Strong(s, i) | Value::Weak(s, i) if *s != NULL_PTR => {
+                    (*s as usize, *i as usize)
+                }
                 Value::ClassRef(s, i) => (*s as usize, *i as usize),
                 _ => continue,
             };
@@ -980,18 +1169,33 @@ impl Dcb {
     // ---- bulk helpers (geometry -> material pairs) --------------------------------------------
     /// Byte offset of an inline (non-array) property inside an instance of struct `si`.
     pub fn field_offset(&self, si: usize, prop_name: &str) -> Result<usize> {
-        self.prop_layout(si)?.iter().find(|l| l.name == prop_name).map(|l| l.off).ok_or_else(|| Error::msg(format!("KeyError: {}", prop_name)))
+        self.prop_layout(si)?
+            .iter()
+            .find(|l| l.name == prop_name)
+            .map(|l| l.off)
+            .ok_or_else(|| Error::msg(format!("KeyError: {}", prop_name)))
     }
 
     /// `[(name, struct/enum index, data type, conversion, byte offset)]` of struct `si` in data order (base struct first).
     pub fn prop_layout(&self, si: usize) -> Result<&[Layout]> {
-        self.layouts.get(si).map(|v| v.as_slice()).ok_or_else(|| Error::msg(format!("IndexError: struct {}", si)))
+        self.layouts
+            .get(si)
+            .map(|v| v.as_slice())
+            .ok_or_else(|| Error::msg(format!("IndexError: struct {}", si)))
     }
 
     /// `(instance index, absolute offset)` of every instance of the named struct.
-    pub fn iter_instance_offsets(&self, struct_name: &str) -> Result<impl Iterator<Item = (usize, usize)>> {
-        let si = *self.struct_names().get(struct_name).ok_or_else(|| Error::msg(format!("KeyError: {}", struct_name)))?;
-        let (base, cnt) = self.instance_base(si).ok_or_else(|| Error::msg(format!("KeyError: {}", si)))?;
+    pub fn iter_instance_offsets(
+        &self,
+        struct_name: &str,
+    ) -> Result<impl Iterator<Item = (usize, usize)>> {
+        let si = *self
+            .struct_names()
+            .get(struct_name)
+            .ok_or_else(|| Error::msg(format!("KeyError: {}", struct_name)))?;
+        let (base, cnt) = self
+            .instance_base(si)
+            .ok_or_else(|| Error::msg(format!("KeyError: {}", si)))?;
         let z = self.struct_size(si)?;
         Ok((0..cnt).map(move |k| (k, base + k * z)))
     }
@@ -1000,18 +1204,31 @@ impl Dcb {
     /// instances (root-less sub nodes) and in the root SGeometryResourceParams.Geometry node.  Paths are the raw strings (may be empty).
     pub fn geometry_pairs(&self) -> Result<Vec<(&'static str, usize, String, String)>> {
         let n = self.struct_names();
-        let need = |k: &str| n.get(k).copied().ok_or_else(|| Error::msg(format!("KeyError: {}", k)));
+        let need = |k: &str| {
+            n.get(k)
+                .copied()
+                .ok_or_else(|| Error::msg(format!("KeyError: {}", k)))
+        };
         let data_in_node = self.field_offset(need("SGeometryNodeParams")?, "Geometry")?;
-        let data_in_root = self.field_offset(need("SGeometryResourceParams")?, "Geometry")? + data_in_node;
+        let data_in_root =
+            self.field_offset(need("SGeometryResourceParams")?, "Geometry")? + data_in_node;
         let gp = need("SGeometryDataParams")?;
         let g_off = self.field_offset(gp, "Geometry")?; // inline GlobalResourceGeometry
         let m_off = self.field_offset(gp, "Material")?; // inline GlobalResourceMaterial
         let mut out = vec![];
-        for (cont, base) in [("SGeometryNodeParams", data_in_node), ("SGeometryResourceParams", data_in_root)] {
+        for (cont, base) in [
+            ("SGeometryNodeParams", data_in_node),
+            ("SGeometryResourceParams", data_in_root),
+        ] {
             for (k, off) in self.iter_instance_offsets(cont)? {
                 let g = u32_at(&self.m, off + base + g_off)?;
                 let mt = u32_at(&self.m, off + base + m_off)?;
-                out.push((cont, k, self.text(g)?.into_owned(), self.text(mt)?.into_owned()));
+                out.push((
+                    cont,
+                    k,
+                    self.text(g)?.into_owned(),
+                    self.text(mt)?.into_owned(),
+                ));
             }
         }
         Ok(out)
@@ -1066,7 +1283,9 @@ impl Dcb {
     pub fn own_props(&self, si: usize) -> Result<&[PropDef]> {
         let sd = self.struct_def(si)?;
         let (a, n) = (sd.first as usize, sd.count as usize);
-        self.pdefs.get(a..a + n).ok_or_else(|| Error::msg(format!("IndexError: properties of struct {}", si)))
+        self.pdefs
+            .get(a..a + n)
+            .ok_or_else(|| Error::msg(format!("IndexError: properties of struct {}", si)))
     }
 
     pub fn counts(&self) -> &[u32; 19] {
@@ -1082,7 +1301,9 @@ mod tests {
     fn guid_text_equals_the_formatted_form() {
         // the table writer against the `format!` it replaced, on bytes that exercise every nibble
         for seed in 0..64u32 {
-            let b: Vec<u8> = (0..16u32).map(|i| (seed.wrapping_mul(2654435761).wrapping_add(i * 0x9E37) >> (i % 7)) as u8).collect();
+            let b: Vec<u8> = (0..16u32)
+                .map(|i| (seed.wrapping_mul(2654435761).wrapping_add(i * 0x9E37) >> (i % 7)) as u8)
+                .collect();
             let want = format!(
                 "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
                 b[7], b[6], b[5], b[4], b[3], b[2], b[1], b[0], b[15], b[14], b[13], b[12], b[11], b[10], b[9], b[8]

@@ -13,6 +13,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use p4k::P4k;
 use p4k_formats::dba::{self, Clip, Dba};
 use p4k_formats::error::round_dp;
 use p4k_formats::ivo::{self, FrameReader, IvoFile};
@@ -20,7 +21,6 @@ use p4k_formats::mtl;
 use p4k_formats::skeleton::{self, Bone};
 use p4k_formats::xmlq::{latin1, split_nul};
 use p4k_formats::{Error, Result};
-use p4k::P4k;
 use serde_json::{json, Map, Value};
 
 use crate::textures::{load_texture, ng_png, texture_base};
@@ -48,9 +48,18 @@ pub const KINDS: [Kind; 2] = [
         folder: "male_v7",
         skeleton: "export/bhm_skeleton_v7.chr",
         parts: &[
-            Part { skin: "Data/Objects/Characters/Human/male_v7/body/m_body", head: false },
-            Part { skin: "Data/Objects/Characters/Human/heads/male/npc/male01/male01_t2_head_lod1", head: true },
-            Part { skin: "Data/Objects/Characters/Human/heads/male/npc/male01/male01_t2_eyes_lod1", head: true },
+            Part {
+                skin: "Data/Objects/Characters/Human/male_v7/body/m_body",
+                head: false,
+            },
+            Part {
+                skin: "Data/Objects/Characters/Human/heads/male/npc/male01/male01_t2_head_lod1",
+                head: true,
+            },
+            Part {
+                skin: "Data/Objects/Characters/Human/heads/male/npc/male01/male01_t2_eyes_lod1",
+                head: true,
+            },
         ],
     },
     Kind {
@@ -58,9 +67,20 @@ pub const KINDS: [Kind; 2] = [
         folder: "female_v2",
         skeleton: "export/bhf_skeleton_v2.chr",
         parts: &[
-            Part { skin: "Data/Objects/Characters/Human/female_v2/body/f_body", head: false },
-            Part { skin: "Data/Objects/Characters/Human/heads/female/npc/female01/female01_t2_head_lod1", head: true },
-            Part { skin: "Data/Objects/Characters/Human/heads/female/npc/female01/female01_t2_eyes_lod1", head: true },
+            Part {
+                skin: "Data/Objects/Characters/Human/female_v2/body/f_body",
+                head: false,
+            },
+            Part {
+                skin:
+                    "Data/Objects/Characters/Human/heads/female/npc/female01/female01_t2_head_lod1",
+                head: true,
+            },
+            Part {
+                skin:
+                    "Data/Objects/Characters/Human/heads/female/npc/female01/female01_t2_eyes_lod1",
+                head: true,
+            },
         ],
     },
 ];
@@ -198,19 +218,62 @@ pub const WEAPON_CAFS: [&str; 81] = [
 
 /// clips the player body uses (EMPIRICAL names), matched by file stem; first one found wins (in role order)
 pub const DEFAULT_POSES: [(&str, &[&str]); 14] = [
-    ("idle", &["nw_neutral_stand_runslow_forward_start2idle_rf", "nw_neutral_stand_idle_to_nw_alerted_stand_idle"]),
-    ("walk", &["nw_neutral_stand_walkslow_forward", "nw_neutral_stand_walkfast_forward"]),
-    ("run", &["nw_neutral_stand_runslow_forward", "nw_neutral_stand_runfast_forward"]),
+    (
+        "idle",
+        &[
+            "nw_neutral_stand_runslow_forward_start2idle_rf",
+            "nw_neutral_stand_idle_to_nw_alerted_stand_idle",
+        ],
+    ),
+    (
+        "walk",
+        &[
+            "nw_neutral_stand_walkslow_forward",
+            "nw_neutral_stand_walkfast_forward",
+        ],
+    ),
+    (
+        "run",
+        &[
+            "nw_neutral_stand_runslow_forward",
+            "nw_neutral_stand_runfast_forward",
+        ],
+    ),
     ("sprint", &["nw_neutral_stand_sprint_forward"]),
-    ("walkback", &["nw_neutral_stand_walkslow_back", "nw_neutral_stand_walkfast_back"]),
+    (
+        "walkback",
+        &[
+            "nw_neutral_stand_walkslow_back",
+            "nw_neutral_stand_walkfast_back",
+        ],
+    ),
     ("strafel", &["nw_neutral_stand_walkslow_left"]),
     ("strafer", &["nw_neutral_stand_walkslow_right"]),
     ("crouchidle", &["nw_neutral_crouch_idle"]),
     ("crouchwalk", &["nw_neutral_crouch_walkfast_forward"]),
-    ("sit", &["use_jumpseat_idle", "cockpit_hotas_c_l_hornet_idle", "use_civ_ntrl_sit_mhall_relaxed_a_idle_01"]),
-    ("lie", &["use_lie_00_ntrl_a_idle_01", "use_lie080_ntrl_idle_01"]),
-    ("ladder", &["ladders_walk_idle_l", "ladders_walk_idle_lfoot"]),
-    ("climb", &["ladders_walk_ascend_singlecycle", "ladders_run_ascend_singlecycle"]),
+    (
+        "sit",
+        &[
+            "use_jumpseat_idle",
+            "cockpit_hotas_c_l_hornet_idle",
+            "use_civ_ntrl_sit_mhall_relaxed_a_idle_01",
+        ],
+    ),
+    (
+        "lie",
+        &["use_lie_00_ntrl_a_idle_01", "use_lie080_ntrl_idle_01"],
+    ),
+    (
+        "ladder",
+        &["ladders_walk_idle_l", "ladders_walk_idle_lfoot"],
+    ),
+    (
+        "climb",
+        &[
+            "ladders_walk_ascend_singlecycle",
+            "ladders_run_ascend_singlecycle",
+        ],
+    ),
     ("jump", &["nw_neutral_jump_idle", "nw_neutral_jump_loop"]),
 ];
 
@@ -230,7 +293,11 @@ pub fn is_additive(clip: &Clip) -> bool {
         let c: Vec<char> = last.chars().collect();
         c[..c.len().saturating_sub(4)].iter().collect()
     };
-    n.ends_with("_add") || n.ends_with("_additive") || n.ends_with("_overlay") || n.contains("_add_") || (clip.frames <= 1 && n.contains("_add"))
+    n.ends_with("_add")
+        || n.ends_with("_additive")
+        || n.ends_with("_overlay")
+        || n.contains("_add_")
+        || (clip.frames <= 1 && n.contains("_add"))
 }
 
 pub fn stem(name: &str) -> &str {
@@ -282,8 +349,15 @@ fn read_name(p4k: &P4k, name: &str) -> Result<Vec<u8>> {
 /// The material file (without `.mtl`) a skin names: it lies beside the skin, but not always under the skin's name.
 pub fn skin_material(stem: &str, skin: &[u8]) -> Result<String> {
     let f = IvoFile::new(skin)?;
-    let mc = f.get(ivo::CH_CGF_MATERIALS).ok_or_else(|| Error::msg("AttributeError: no material chunk"))?;
-    let name = latin1(split_nul(ivo::slice(skin, mc.offset, mc.offset + mc.size), usize::MAX - 1)[0]);
+    let mc = f
+        .get(ivo::CH_CGF_MATERIALS)
+        .ok_or_else(|| Error::msg("AttributeError: no material chunk"))?;
+    let name = latin1(
+        split_nul(
+            ivo::slice(skin, mc.offset, mc.offset + mc.size),
+            usize::MAX - 1,
+        )[0],
+    );
     let folder = stem.rsplit_once('/').map_or("", |(a, _)| a);
     Ok(format!("{folder}/{name}"))
 }
@@ -305,7 +379,16 @@ pub struct Character<'a> {
 impl<'a> Character<'a> {
     pub fn new(p4k: &'a P4k, kind: &str) -> Option<Self> {
         let k = KINDS.iter().find(|k| k.name == kind)?;
-        Some(Character { p4k, kind: k, base: format!("{}{}/", ROOT, k.folder), bones: OnceLock::new(), mesh: OnceLock::new(), clips: OnceLock::new(), wclips: OnceLock::new(), blobs: Mutex::new(HashMap::new()) })
+        Some(Character {
+            p4k,
+            kind: k,
+            base: format!("{}{}/", ROOT, k.folder),
+            bones: OnceLock::new(),
+            mesh: OnceLock::new(),
+            clips: OnceLock::new(),
+            wclips: OnceLock::new(),
+            blobs: Mutex::new(HashMap::new()),
+        })
     }
 
     fn read(&self, name: &str) -> Result<Vec<u8>> {
@@ -313,11 +396,21 @@ impl<'a> Character<'a> {
     }
 
     pub fn bones(&self) -> Result<&Vec<Bone>> {
-        self.bones.get_or_init(|| skeleton::parse_bones(&self.read(&format!("{}{}", self.base, self.kind.skeleton))?)).as_ref().map_err(|e| e.clone())
+        self.bones
+            .get_or_init(|| {
+                skeleton::parse_bones(&self.read(&format!("{}{}", self.base, self.kind.skeleton))?)
+            })
+            .as_ref()
+            .map_err(|e| e.clone())
     }
 
     pub fn crc_index(&self) -> Result<HashMap<u32, usize>> {
-        Ok(self.bones()?.iter().enumerate().map(|(i, b)| (b.crc, i)).collect())
+        Ok(self
+            .bones()?
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (b.crc, i))
+            .collect())
     }
 
     fn head_set(&self) -> Result<std::collections::HashSet<usize>> {
@@ -342,18 +435,35 @@ impl<'a> Character<'a> {
         for s in subs {
             let tex = s.texture("TexSlot1").map(str::to_string);
             let min = s.diffuse.iter().cloned().fold(f64::INFINITY, f64::min);
-            let flat: Vec<f64> = if min > 0.95 { vec![0.30, 0.32, 0.38] } else { s.diffuse.to_vec() };
+            let flat: Vec<f64> = if min > 0.95 {
+                vec![0.30, 0.32, 0.38]
+            } else {
+                s.diffuse.to_vec()
+            };
             let mut nrm = s.texture("TexSlot2").map(str::to_string);
-            if s.shader != "HumanSkin_V2" || !matches!(suffix(nrm.as_deref().unwrap_or("")).as_str(), "ddna" | "ddn") {
+            if s.shader != "HumanSkin_V2"
+                || !matches!(
+                    suffix(nrm.as_deref().unwrap_or("")).as_str(),
+                    "ddna" | "ddn"
+                )
+            {
                 nrm = None;
             }
-            let color: Vec<f64> = if tex.as_deref().is_none_or(str::is_empty) { flat.iter().map(|c| round_nd(*c, 3)).collect() } else { vec![1.0, 1.0, 1.0] };
+            let color: Vec<f64> = if tex.as_deref().is_none_or(str::is_empty) {
+                flat.iter().map(|c| round_nd(*c, 3)).collect()
+            } else {
+                vec![1.0, 1.0, 1.0]
+            };
             out.push(MatInfo {
                 name: s.name.clone(),
                 color,
                 tex,
                 nrm,
-                tone: s.params.iter().find(|(k, _)| k == "FinalSkinTone").map(|(_, v)| v.clone()),
+                tone: s
+                    .params
+                    .iter()
+                    .find(|(k, _)| k == "FinalSkinTone")
+                    .map(|(_, v)| v.clone()),
             });
         }
         Ok(out)
@@ -365,14 +475,27 @@ impl<'a> Character<'a> {
         let bones = self.bones()?;
         let full = self.crc_index()?;
         let head = self.head_set()?;
-        let mut m = CharMesh { pos: vec![], uv: vec![], nrm: vec![], b4: vec![], w4: vec![], headw: vec![], idx: vec![], ranges: vec![], mats: vec![], mesh_to_full: vec![] };
+        let mut m = CharMesh {
+            pos: vec![],
+            uv: vec![],
+            nrm: vec![],
+            b4: vec![],
+            w4: vec![],
+            headw: vec![],
+            idx: vec![],
+            ranges: vec![],
+            mats: vec![],
+            mesh_to_full: vec![],
+        };
         for spec in self.kind.parts {
             let stem_ = spec.skin;
             let skin = self.read(&format!("{}.skin", stem_))?;
             let part = skeleton::parse_bones(&skin)?;
             let skinm = self.read(&format!("{}.skinm", stem_))?;
             let meshes = ivo::parse_cgfm(&skinm)?;
-            let mesh = meshes.first().ok_or_else(|| Error::msg("IndexError: no mesh"))?;
+            let mesh = meshes
+                .first()
+                .ok_or_else(|| Error::msg("IndexError: no mesh"))?;
             let pos = mesh.positions()?;
             let uvs = mesh.uvs()?;
             let (mut idx, mut wts) = skeleton::mesh_skin(mesh)?;
@@ -401,7 +524,10 @@ impl<'a> Character<'a> {
             let base_v = m.pos.len();
             let n = pos.len();
             if rigid {
-                let hb = bones.iter().position(|b| b.name == HEAD_BONE).ok_or_else(|| Error::msg("StopIteration"))?;
+                let hb = bones
+                    .iter()
+                    .position(|b| b.name == HEAD_BONE)
+                    .ok_or_else(|| Error::msg("StopIteration"))?;
                 if !m.mesh_to_full.contains(&hb) {
                     m.mesh_to_full.push(hb);
                 }
@@ -410,18 +536,32 @@ impl<'a> Character<'a> {
                 wts = vec![[255, 0, 0, 0, 0, 0, 0, 0]; n];
             }
             for v in 0..n {
-                let mut pairs: Vec<(u32, u16)> = idx[v].iter().zip(wts[v].iter()).filter(|(_, w)| **w != 0).map(|(i, w)| (*w as u32, *i)).collect();
+                let mut pairs: Vec<(u32, u16)> = idx[v]
+                    .iter()
+                    .zip(wts[v].iter())
+                    .filter(|(_, w)| **w != 0)
+                    .map(|(i, w)| (*w as u32, *i))
+                    .collect();
                 pairs.sort_by(|a, b| b.cmp(a)); // reverse=True on (weight, index) tuples
                 pairs.truncate(4);
                 let tot: u32 = pairs.iter().map(|p| p.0).sum();
                 let tot = if tot == 0 { 1 } else { tot };
-                let mut ws: Vec<i64> = pairs.iter().map(|(w, _)| round_dp(*w as f64 * 255.0 / tot as f64)).collect();
+                let mut ws: Vec<i64> = pairs
+                    .iter()
+                    .map(|(w, _)| round_dp(*w as f64 * 255.0 / tot as f64))
+                    .collect();
                 while ws.len() < 4 {
                     ws.push(0);
                 }
                 ws[0] += 255 - ws.iter().sum::<i64>(); // exactly 255 in total
                 for k in 0..4 {
-                    let b = if k < pairs.len() { *local.get(pairs[k].1 as usize).ok_or_else(|| Error::msg("IndexError: bone index"))? } else { 0 };
+                    let b = if k < pairs.len() {
+                        *local
+                            .get(pairs[k].1 as usize)
+                            .ok_or_else(|| Error::msg("IndexError: bone index"))?
+                    } else {
+                        0
+                    };
                     if b > 255 || !(0..=255).contains(&ws[k]) {
                         return Err(Error::msg("ValueError: byte must be in range(0, 256)"));
                     }
@@ -431,7 +571,11 @@ impl<'a> Character<'a> {
                 let hw: f64 = if spec.head {
                     255.0
                 } else {
-                    let s: u32 = pairs.iter().filter(|(_, i)| head.contains(&m.mesh_to_full[local[*i as usize]])).map(|p| p.0).sum();
+                    let s: u32 = pairs
+                        .iter()
+                        .filter(|(_, i)| head.contains(&m.mesh_to_full[local[*i as usize]]))
+                        .map(|p| p.0)
+                        .sum();
                     s as f64 * 255.0 / tot as f64
                 };
                 m.headw.push(round_dp(hw).min(255) as u8);
@@ -443,11 +587,16 @@ impl<'a> Character<'a> {
                     let mut nrm = vec![[0.0f64; 3]; n];
                     let mut t = 0;
                     while t + 2 < tris.len() {
-                        let (a, b, c) = (tris[t] as usize, tris[t + 1] as usize, tris[t + 2] as usize);
+                        let (a, b, c) =
+                            (tris[t] as usize, tris[t + 1] as usize, tris[t + 2] as usize);
                         let (pa, pb, pc) = (pos[a], pos[b], pos[c]);
                         let u = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
                         let w = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
-                        let fnrm = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+                        let fnrm = [
+                            u[1] * w[2] - u[2] * w[1],
+                            u[2] * w[0] - u[0] * w[2],
+                            u[0] * w[1] - u[1] * w[0],
+                        ];
                         for i in [a, b, c] {
                             for k in 0..3 {
                                 nrm[i][k] += fnrm[k];
@@ -470,7 +619,11 @@ impl<'a> Character<'a> {
             m.idx.extend(tris.iter().map(|&i| i as u32 + base_v as u32));
             let mbase = m.mats.len() as i64;
             for s in &mesh.subsets {
-                m.ranges.push([(first_idx + s.first_index as usize) as i64, s.num_indices as i64, mbase + (s.mat_id & 0xFFFF) as i64]);
+                m.ranges.push([
+                    (first_idx + s.first_index as usize) as i64,
+                    s.num_indices as i64,
+                    mbase + (s.mat_id & 0xFFFF) as i64,
+                ]);
             }
             m.mats.extend(mats);
         }
@@ -478,7 +631,10 @@ impl<'a> Character<'a> {
     }
 
     pub fn mesh(&self) -> Result<&CharMesh> {
-        self.mesh.get_or_init(|| self.load_mesh()).as_ref().map_err(|e| e.clone())
+        self.mesh
+            .get_or_init(|| self.load_mesh())
+            .as_ref()
+            .map_err(|e| e.clone())
     }
 
     /// Binary model: u32 header length, JSON header, then position f32x3, normal f32x3, uv f32x2, bone index u8x4, weight u8x4 (sum 255), head
@@ -488,15 +644,31 @@ impl<'a> Character<'a> {
         let m = self.mesh()?;
         let n = m.pos.len();
         let bones = self.bones()?;
-        let flat = |vs: Vec<[f64; 7]>| -> Vec<f64> { vs.iter().flatten().map(|c| round_nd(*c, 6)).collect() };
+        let flat = |vs: Vec<[f64; 7]>| -> Vec<f64> {
+            vs.iter().flatten().map(|c| round_nd(*c, 6)).collect()
+        };
         let mut poses = Map::new();
         for (role, _) in DEFAULT_POSES.iter() {
             if let Some(c) = self.pose_clip(role) {
                 poses.insert(role.to_string(), json!(c));
             }
         }
-        let rest: Vec<[f64; 7]> = bones.iter().map(|b| [b.rq[0], b.rq[1], b.rq[2], b.rq[3], b.rp[0], b.rp[1], b.rp[2]]).collect();
-        let bind: Vec<[f64; 7]> = bones.iter().map(|b| [b.aq[0], b.aq[1], b.aq[2], b.aq[3], b.ap[0], b.ap[1], b.ap[2]]).collect();
+        let rest: Vec<[f64; 7]> = bones
+            .iter()
+            .map(|b| {
+                [
+                    b.rq[0], b.rq[1], b.rq[2], b.rq[3], b.rp[0], b.rp[1], b.rp[2],
+                ]
+            })
+            .collect();
+        let bind: Vec<[f64; 7]> = bones
+            .iter()
+            .map(|b| {
+                [
+                    b.aq[0], b.aq[1], b.aq[2], b.aq[3], b.ap[0], b.ap[1], b.ap[2],
+                ]
+            })
+            .collect();
         let head = json!({
             "kind": self.kind.name, "nv": n, "ni": m.idx.len(), "ranges": m.ranges, "skin": m.mesh_to_full,
             "mats": m.mats.iter().enumerate().map(|(i, x)| json!({
@@ -535,7 +707,9 @@ impl<'a> Character<'a> {
         out.extend(std::iter::repeat_n(0u8, n.wrapping_neg() & 3));
         for &i in &m.idx {
             if i > 0xFFFF {
-                return Err(Error::msg("struct.error: ushort format requires 0 <= number <= 65535"));
+                return Err(Error::msg(
+                    "struct.error: ushort format requires 0 <= number <= 65535",
+                ));
             }
             out.extend((i as u16).to_le_bytes());
         }
@@ -570,8 +744,13 @@ impl<'a> Character<'a> {
             for (di, rel) in CLIP_DBAS.iter().enumerate() {
                 let name = format!("{}{}/{}", ANIM, self.kind.folder, rel);
                 let Ok(data) = self.read(&name) else { continue };
-                let Ok(db) = dba::parse_dba(&data) else { continue };
-                let Dba { order: names, clips } = db;
+                let Ok(db) = dba::parse_dba(&data) else {
+                    continue;
+                };
+                let Dba {
+                    order: names,
+                    clips,
+                } = db;
                 let mut clips = clips;
                 for k in names {
                     let c = clips.remove(&k).unwrap();
@@ -590,9 +769,16 @@ impl<'a> Character<'a> {
             let mut order: Vec<String> = vec![];
             let mut map: HashMap<String, (usize, Arc<Clip>)> = HashMap::new();
             for (di, rel) in WEAPON_DBAS.iter().enumerate() {
-                let Ok(data) = self.read(&format!("{}{}/{}", ANIM, self.kind.folder, rel)) else { continue };
-                let Ok(db) = dba::parse_dba(&data) else { continue };
-                let Dba { order: names, mut clips } = db;
+                let Ok(data) = self.read(&format!("{}{}/{}", ANIM, self.kind.folder, rel)) else {
+                    continue;
+                };
+                let Ok(db) = dba::parse_dba(&data) else {
+                    continue;
+                };
+                let Dba {
+                    order: names,
+                    mut clips,
+                } = db;
                 for k in names {
                     let c = clips.remove(&k).unwrap();
                     if map.insert(k.clone(), (di, c)).is_none() {
@@ -601,10 +787,16 @@ impl<'a> Character<'a> {
                 }
             }
             for rel in WEAPON_CAFS {
-                let Ok(data) = self.read(&format!("{}{}/{}", ANIM, self.kind.folder, rel)) else { continue };
-                let k = format!("animations/characters/human/{}/{}", self.kind.folder, rel).to_lowercase();
+                let Ok(data) = self.read(&format!("{}{}/{}", ANIM, self.kind.folder, rel)) else {
+                    continue;
+                };
+                let k = format!("animations/characters/human/{}/{}", self.kind.folder, rel)
+                    .to_lowercase();
                 if let Ok(c) = dba::parse_caf(&data, &k) {
-                    if map.insert(k.clone(), (WEAPON_DBAS.len(), Arc::new(c))).is_none() {
+                    if map
+                        .insert(k.clone(), (WEAPON_DBAS.len(), Arc::new(c)))
+                        .is_none()
+                    {
                         order.push(k);
                     }
                 }
@@ -614,7 +806,11 @@ impl<'a> Character<'a> {
     }
 
     pub fn clip(&self, id: &str) -> Option<&Clip> {
-        self.clips().1.get(id).or_else(|| self.wclips().1.get(id)).map(|(_, c)| &**c)
+        self.clips()
+            .1
+            .get(id)
+            .or_else(|| self.wclips().1.get(id))
+            .map(|(_, c)| &**c)
     }
 
     /// like `clip_list` for WEAPON_DBAS
@@ -626,7 +822,11 @@ impl<'a> Character<'a> {
             by_db[*di].push(json!({"id": k, "name": stem(k), "secs": round_nd(c.seconds, 2), "bones": c.bones.len(), "add": is_additive(c)}));
         }
         let mut out = vec![];
-        for (di, rel) in WEAPON_DBAS.iter().chain(std::iter::once(&"(stance transition clips)")).enumerate() {
+        for (di, rel) in WEAPON_DBAS
+            .iter()
+            .chain(std::iter::once(&"(stance transition clips)"))
+            .enumerate()
+        {
             let mut clips = std::mem::take(&mut by_db[di]);
             clips.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
             out.push(json!({"db": rel, "clips": clips}));
@@ -685,7 +885,10 @@ impl<'a> Character<'a> {
         let bones = self.bones().ok()?;
         let full = self.crc_index().ok()?;
         let tm = clip.tracks();
-        let mut tracks: Vec<(usize, &dba::Track)> = tm.iter().filter_map(|(crc, t)| full.get(&crc).map(|&i| (i, t))).collect();
+        let mut tracks: Vec<(usize, &dba::Track)> = tm
+            .iter()
+            .filter_map(|(crc, t)| full.get(&crc).map(|&i| (i, t)))
+            .collect();
         tracks.sort_by_key(|x| x.0);
         let n = clip.frames.max(1) as usize + 1;
         let world = bones.iter().position(|b| b.name == "World").unwrap_or(0);
@@ -717,10 +920,23 @@ impl<'a> Character<'a> {
         let mut head = Map::new();
         head.insert("n".into(), json!(n));
         head.insert("fps".into(), json!(FPS));
-        head.insert("bones".into(), json!(tracks.iter().map(|x| x.0).collect::<Vec<_>>()));
+        head.insert(
+            "bones".into(),
+            json!(tracks.iter().map(|x| x.0).collect::<Vec<_>>()),
+        );
         head.insert("secs".into(), json!(round_nd(secs, 4)));
-        head.insert("travel".into(), json!(travel.iter().map(|x| round_nd(*x, 4)).collect::<Vec<_>>()));
-        head.insert("speed".into(), json!(if secs > 0.0 { round_nd((travel[0].powi(2) + travel[1].powi(2)).powf(0.5) / secs, 3) } else { 0.0 }));
+        head.insert(
+            "travel".into(),
+            json!(travel.iter().map(|x| round_nd(*x, 4)).collect::<Vec<_>>()),
+        );
+        head.insert(
+            "speed".into(),
+            json!(if secs > 0.0 {
+                round_nd((travel[0].powi(2) + travel[1].powi(2)).powf(0.5) / secs, 3)
+            } else {
+                0.0
+            }),
+        );
         head.insert("add".into(), json!(is_additive(clip)));
         head.insert("name".into(), json!(stem(cid)));
         if root.len() == 3 * n {
@@ -745,7 +961,10 @@ pub struct CharacterBank<'a> {
 
 impl<'a> CharacterBank<'a> {
     pub fn new(p4k: &'a P4k) -> Self {
-        CharacterBank { p4k, chars: Mutex::new(HashMap::new()) }
+        CharacterBank {
+            p4k,
+            chars: Mutex::new(HashMap::new()),
+        }
     }
 
     pub fn get(&self, kind: &str) -> Option<Arc<Character<'a>>> {

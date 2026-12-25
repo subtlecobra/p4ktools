@@ -9,7 +9,11 @@ fn crc32(data: &[u8]) -> u32 {
         for (n, slot) in t.iter_mut().enumerate() {
             let mut c = n as u32;
             for _ in 0..8 {
-                c = if c & 1 != 0 { 0xEDB88320 ^ (c >> 1) } else { c >> 1 };
+                c = if c & 1 != 0 {
+                    0xEDB88320 ^ (c >> 1)
+                } else {
+                    c >> 1
+                };
             }
             *slot = c;
         }
@@ -73,7 +77,9 @@ pub fn decode_png_rgba(png: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
         p += 12 + len;
     }
     let mut raw = Vec::new();
-    flate2::read::ZlibDecoder::new(&idat[..]).read_to_end(&mut raw).ok()?;
+    flate2::read::ZlibDecoder::new(&idat[..])
+        .read_to_end(&mut raw)
+        .ok()?;
     let row = w as usize * 4;
     let mut out = Vec::with_capacity(row * h as usize);
     for y in 0..h as usize {

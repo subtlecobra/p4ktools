@@ -4,8 +4,8 @@
 //! material's colours and the archive paths of the cloud maps.  It never invents a value: a missing block is `null`, a texture the archive
 //! does not hold is reported in `missing`.
 
-use p4k_formats::mtl;
 use p4k::P4k;
+use p4k_formats::mtl;
 use serde_json::{json, Map, Value};
 
 /// A `.tif` / `.dds` name from the definition (`textures/planets/...`) as the archive path of the `.dds`, if it exists.
@@ -15,7 +15,8 @@ pub fn dds_path(p4k: &P4k, p: &str) -> Option<String> {
         return None;
     }
     let stem = p.rsplit_once('.').map_or(p.as_str(), |x| x.0);
-    p4k.find_path(&format!("{}.dds", stem), ".dds").map(|e| e.name.to_string())
+    p4k.find_path(&format!("{}.dds", stem), ".dds")
+        .map(|e| e.name.to_string())
 }
 
 /// The parameter blocks of a definition, without any archive lookups (pure, unit tested).
@@ -28,7 +29,14 @@ pub fn dds_path(p4k: &P4k, p: &str) -> Option<String> {
 pub fn sky_params(def: &Value) -> Value {
     let d = &def["data"];
     let atmo = &d["atmoParams"];
-    let atmosphere = if atmo["General"]["AtmoHeight"].as_f64().is_some_and(|h| h > 0.0) { atmo.clone() } else { Value::Null };
+    let atmosphere = if atmo["General"]["AtmoHeight"]
+        .as_f64()
+        .is_some_and(|h| h > 0.0)
+    {
+        atmo.clone()
+    } else {
+        Value::Null
+    };
     let oc = &d["oceanParams"];
     let ocean = if oc["General"].is_object() {
         json!({
@@ -52,12 +60,21 @@ pub fn sky_params(def: &Value) -> Value {
 
 /// A number of a material's public parameters; `null` when it gives none.
 fn number(sm: &mtl::SubMaterial, key: &str) -> Value {
-    sm.params.iter().find(|(n, _)| n == key).and_then(|(_, v)| v.trim().parse::<f64>().ok()).map_or(Value::Null, |v| json!(v))
+    sm.params
+        .iter()
+        .find(|(n, _)| n == key)
+        .and_then(|(_, v)| v.trim().parse::<f64>().ok())
+        .map_or(Value::Null, |v| json!(v))
 }
 
 /// A colour of a material's public parameters, `[r, g, b]`; `null` when it gives none.
 fn colour(sm: &mtl::SubMaterial, key: &str) -> Value {
-    let v: Vec<f64> = sm.params.iter().find(|(n, _)| n == key).map(|(_, v)| v.split(',').filter_map(|x| x.trim().parse().ok()).collect()).unwrap_or_default();
+    let v: Vec<f64> = sm
+        .params
+        .iter()
+        .find(|(n, _)| n == key)
+        .map(|(_, v)| v.split(',').filter_map(|x| x.trim().parse().ok()).collect())
+        .unwrap_or_default();
     if v.len() == 3 {
         json!(v)
     } else {
@@ -130,7 +147,10 @@ pub fn sky_info(p4k: &P4k, def: &Value) -> Value {
         maps.insert(key.to_string(), json!(r));
     };
     if s["thin"].is_object() {
-        find("thin", &def["data"]["cloudParams"]["Textures"]["globalCloudsMap"]);
+        find(
+            "thin",
+            &def["data"]["cloudParams"]["Textures"]["globalCloudsMap"],
+        );
     }
     if s["vol"].is_object() {
         let t = &def["data"]["volCloudParams"]["Textures"];
@@ -140,13 +160,27 @@ pub fn sky_info(p4k: &P4k, def: &Value) -> Value {
     if s["ocean"].is_object() {
         if let Some(path) = s["ocean"]["material"].as_str().filter(|p| !p.is_empty()) {
             // EMPIRICAL: the definition names the material with or without the `.mtl` extension
-            let path_ext = if path.to_lowercase().ends_with(".mtl") { path.to_string() } else { format!("{}.mtl", path) };
-            let sub = p4k.find_path(&path_ext, ".mtl").and_then(|e| p4k.read(e).ok()).and_then(|b| mtl::parse_mtl(&b).ok()).and_then(|v| v.into_iter().next());
+            let path_ext = if path.to_lowercase().ends_with(".mtl") {
+                path.to_string()
+            } else {
+                format!("{}.mtl", path)
+            };
+            let sub = p4k
+                .find_path(&path_ext, ".mtl")
+                .and_then(|e| p4k.read(e).ok())
+                .and_then(|b| mtl::parse_mtl(&b).ok())
+                .and_then(|v| v.into_iter().next());
             match sub {
                 Some(sm) => {
                     s["ocean"]["colors"] = json!({"diffuse": sm.diffuse, "shoreline": colour(&sm, "WaterShorelineTintColor"), "variation": colour(&sm, "WaterSurfaceColorVariation"), "shader": sm.shader});
-                    s["ocean"]["waves"] = ocean_waves(&sm, dds_path(p4k, sm.texture(OCEAN_NORMAL_SLOT).unwrap_or("")));
-                    s["ocean"]["foam"] = ocean_foam(&sm, dds_path(p4k, sm.texture(OCEAN_FOAM_SLOT).unwrap_or("")));
+                    s["ocean"]["waves"] = ocean_waves(
+                        &sm,
+                        dds_path(p4k, sm.texture(OCEAN_NORMAL_SLOT).unwrap_or("")),
+                    );
+                    s["ocean"]["foam"] = ocean_foam(
+                        &sm,
+                        dds_path(p4k, sm.texture(OCEAN_FOAM_SLOT).unwrap_or("")),
+                    );
                     let slot = |name: &str| dds_path(p4k, sm.texture(name).unwrap_or(""));
                     s["ocean"]["ice"] = ocean_ice(&sm, slot(ICE_CRACKS_SLOT), slot(ICE_NOISE_SLOT));
                 }
@@ -179,7 +213,12 @@ mod tests {
         assert!(s["thin"].is_null());
         assert!(s["vol"].is_object());
         let none = sky_params(&json!({"data": {"atmoParams": {"General": {"AtmoHeight": 0.0}}}}));
-        assert!(none["atmosphere"].is_null() && none["ocean"].is_null() && none["thin"].is_null() && none["vol"].is_null());
+        assert!(
+            none["atmosphere"].is_null()
+                && none["ocean"].is_null()
+                && none["thin"].is_null()
+                && none["vol"].is_null()
+        );
     }
 
     #[test]
@@ -189,11 +228,20 @@ mod tests {
             shader: "PlanetOcean".into(),
             surface: String::new(),
             gen_mask: String::new(),
-            textures: vec![(OCEAN_NORMAL_SLOT.into(), "a/b_ddn.tif".into()), (OCEAN_FOAM_SLOT.into(), "a/foam.tif".into())],
+            textures: vec![
+                (OCEAN_NORMAL_SLOT.into(), "a/b_ddn.tif".into()),
+                (OCEAN_FOAM_SLOT.into(), "a/foam.tif".into()),
+            ],
             tiles: vec![],
             texmods: vec![],
             layers: vec![],
-            params: vec![("WaveTiling".into(), "2.5".into()), ("WaveIntensityXY".into(), "0.7".into()), ("WaveDetailTiling".into(), "oops".into()), ("FoamShoreAmount".into(), "1.5".into()), ("FoamWhiteness".into(), "0.6".into())],
+            params: vec![
+                ("WaveTiling".into(), "2.5".into()),
+                ("WaveIntensityXY".into(), "0.7".into()),
+                ("WaveDetailTiling".into(), "oops".into()),
+                ("FoamShoreAmount".into(), "1.5".into()),
+                ("FoamWhiteness".into(), "0.6".into()),
+            ],
             diffuse: [0.1, 0.2, 0.3],
             opacity: 1.0,
             emissive: [0.0; 3],
@@ -224,7 +272,11 @@ mod tests {
             tiles: vec![],
             texmods: vec![],
             layers: vec![],
-            params: vec![("FoamShoreAmount".into(), "1.5".into()), ("FoamWhiteness".into(), "0.6".into()), ("UVScaleFoam".into(), "x".into())],
+            params: vec![
+                ("FoamShoreAmount".into(), "1.5".into()),
+                ("FoamWhiteness".into(), "0.6".into()),
+                ("UVScaleFoam".into(), "x".into()),
+            ],
             diffuse: [0.0; 3],
             opacity: 1.0,
             emissive: [0.0; 3],
@@ -255,7 +307,10 @@ mod tests {
             tiles: vec![],
             texmods: vec![],
             layers: vec![],
-            params: vec![("IceGroundTiling".into(), "6".into()), ("SnowTintColor".into(), "0.5,0.5,0.5".into())],
+            params: vec![
+                ("IceGroundTiling".into(), "6".into()),
+                ("SnowTintColor".into(), "0.5,0.5,0.5".into()),
+            ],
             diffuse: [0.0; 3],
             opacity: 1.0,
             emissive: [0.0; 3],

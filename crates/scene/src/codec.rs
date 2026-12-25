@@ -313,7 +313,11 @@ mod tests {
         let v = json!({"b": [1, -2, 3.5, 1.0, null, true, false, "x\u{e9}"], "a": {"z": u64::MAX, "y": i64::MIN, "w": 0.1}, "": []});
         let back = decode_value(&encode_value(&v)).unwrap();
         assert_eq!(back, v);
-        assert_eq!(serde_json::to_string(&back).unwrap(), serde_json::to_string(&v).unwrap(), "key order and number kinds survive");
+        assert_eq!(
+            serde_json::to_string(&back).unwrap(),
+            serde_json::to_string(&v).unwrap(),
+            "key order and number kinds survive"
+        );
         assert!(back["b"][3].is_f64() && back["b"][0].is_i64());
     }
 
@@ -325,7 +329,10 @@ mod tests {
             assert!(decode_value(&b[..n]).is_none(), "truncated at {}", n);
         }
         assert!(decode_value(&[9]).is_none());
-        assert!(decode_value(&[7, 0xff, 0xff, 0xff, 0xff, 0x0f]).is_none(), "huge count");
+        assert!(
+            decode_value(&[7, 0xff, 0xff, 0xff, 0xff, 0x0f]).is_none(),
+            "huge count"
+        );
         let mut extra = b.clone();
         extra.push(0);
         assert!(decode_value(&extra).is_none(), "trailing bytes");

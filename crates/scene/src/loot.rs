@@ -23,10 +23,10 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
+use p4k::P4k;
 use p4k_formats::cryxml::{self, Element};
 use p4k_formats::dcb::Dcb;
 use p4k_formats::socpak::{iter_all, SocZip};
-use p4k::P4k;
 use serde_json::{json, Map, Value};
 
 use crate::dynv::{arr, f, g, s, truthy};
@@ -51,7 +51,13 @@ fn ref_guid(v: &Value) -> Option<&str> {
 
 /// An enum value as text (the DataCore JSON carries enums as strings).
 fn enum_str(v: &Value) -> String {
-    v.as_str().map(String::from).unwrap_or_else(|| if v.is_null() { String::new() } else { v.to_string() })
+    v.as_str().map(String::from).unwrap_or_else(|| {
+        if v.is_null() {
+            String::new()
+        } else {
+            v.to_string()
+        }
+    })
 }
 
 /// Item -> tag set index with the pool query.
@@ -78,7 +84,16 @@ pub struct Tags {
 
 impl Tags {
     pub fn new(names: HashMap<String, String>, items: Vec<(String, Vec<String>)>) -> Tags {
-        let mut t = Tags { names, item_tags: vec![], by_tag: HashMap::new(), by_class: HashMap::new(), excluded_no_volume: 0, full: HashMap::new(), excluded_not_lootable: 0, loot_tag_found: false };
+        let mut t = Tags {
+            names,
+            item_tags: vec![],
+            by_tag: HashMap::new(),
+            by_class: HashMap::new(),
+            excluded_no_volume: 0,
+            full: HashMap::new(),
+            excluded_not_lootable: 0,
+            loot_tag_found: false,
+        };
         for (cls, tags) in items {
             let set: HashSet<String> = tags.into_iter().collect();
             let idx = t.item_tags.len() as u32;
@@ -92,37 +107,62 @@ impl Tags {
     }
 
     pub fn name(&self, guid: &str) -> String {
-        self.names.get(guid).cloned().unwrap_or_else(|| guid.to_string())
+        self.names
+            .get(guid)
+            .cloned()
+            .unwrap_or_else(|| guid.to_string())
     }
 
     /// The full name of a tag (`Parent.Child`), the short name when the tree is unknown.
     pub fn full_name(&self, guid: &str) -> String {
-        self.full.get(guid).cloned().unwrap_or_else(|| self.name(guid))
+        self.full
+            .get(guid)
+            .cloned()
+            .unwrap_or_else(|| self.name(guid))
     }
 
     /// The tag guids of an item class (explicit + ancestors).
     pub fn tags_of(&self, cls: &str) -> Option<&HashSet<String>> {
-        self.by_class.get(cls).map(|&i| &self.item_tags[i as usize].1)
+        self.by_class
+            .get(cls)
+            .map(|&i| &self.item_tags[i as usize].1)
     }
 
     /// Whether the item carries a tag whose name contains `needle` (lower case), e.g. `rare`, `armor` (explicit tags and their ancestors).
     pub fn item_has_tag_like(&self, cls: &str, needle: &str) -> bool {
-        self.tags_of(cls).is_some_and(|t| t.iter().any(|g| self.names.get(g).is_some_and(|n| n.to_lowercase().contains(needle))))
+        self.tags_of(cls).is_some_and(|t| {
+            t.iter().any(|g| {
+                self.names
+                    .get(g)
+                    .is_some_and(|n| n.to_lowercase().contains(needle))
+            })
+        })
     }
 
     /// Whether the item carries the tag called exactly `name`.
     pub fn item_has_tag_named(&self, cls: &str, name: &str) -> bool {
-        self.tags_of(cls).is_some_and(|t| t.iter().any(|g| self.names.get(g).is_some_and(|n| n == name)))
+        self.tags_of(cls).is_some_and(|t| {
+            t.iter()
+                .any(|g| self.names.get(g).is_some_and(|n| n == name))
+        })
     }
 
     /// Entity classes carrying every tag of `pos` and none of `neg` (sorted).  An empty `pos` selects nothing (INFERRED: an archetype /
     /// SpawnWith selector without positive tags returns nothing).
     pub fn pool(&self, pos: &[String], neg: &[String]) -> Vec<&str> {
-        let Some(first) = pos.iter().map(|p| self.by_tag.get(p).map_or(&[][..], |v| &v[..])).min_by_key(|v| v.len()) else { return vec![] };
+        let Some(first) = pos
+            .iter()
+            .map(|p| self.by_tag.get(p).map_or(&[][..], |v| &v[..]))
+            .min_by_key(|v| v.len())
+        else {
+            return vec![];
+        };
         let mut out: Vec<&str> = first
             .iter()
             .map(|&i| &self.item_tags[i as usize])
-            .filter(|(_, ext)| pos.iter().all(|p| ext.contains(p)) && !neg.iter().any(|n| ext.contains(n)))
+            .filter(|(_, ext)| {
+                pos.iter().all(|p| ext.contains(p)) && !neg.iter().any(|n| ext.contains(n))
+            })
             .map(|(c, _)| c.as_str())
             .collect();
         out.sort_unstable();
@@ -131,7 +171,9 @@ impl Tags {
 
     /// The indexed class called `name` (None when it is untagged or was excluded for having no volume).
     pub fn class_ref(&self, name: &str) -> Option<&str> {
-        self.by_class.get(name).map(|&i| self.item_tags[i as usize].0.as_str())
+        self.by_class
+            .get(name)
+            .map(|&i| self.item_tags[i as usize].0.as_str())
     }
 
     /// Number of indexed item classes.
@@ -148,7 +190,13 @@ impl Tags {
 pub fn filter_passes(expr: &Value, tags: &HashSet<String>) -> bool {
     match s(g(expr, "t")) {
         "tags" => {
-            let has = |v: &Value| arr(v).iter().filter_map(|x| x.as_str()).map(|x| tags.contains(x)).collect::<Vec<_>>();
+            let has = |v: &Value| {
+                arr(v)
+                    .iter()
+                    .filter_map(|x| x.as_str())
+                    .map(|x| tags.contains(x))
+                    .collect::<Vec<_>>()
+            };
             has(g(expr, "pos")).iter().all(|b| *b) && !has(g(expr, "neg")).iter().any(|b| *b)
         }
         "seq" => {
@@ -173,19 +221,31 @@ pub fn filter_passes(expr: &Value, tags: &HashSet<String>) -> bool {
 /// config.  Tags compare by name string (here: full names).  `groups` = (is default, tag names).
 /// The names a spawn point offers to the matcher: its explicit tags as full names, minus the two engine markers ([`POINT_ENGINE_TAGS`]).
 pub fn point_tag_names(tags: &Tags, point_tags: &[String]) -> HashSet<String> {
-    point_tags.iter().map(|t| tags.full_name(t)).filter(|n| !POINT_ENGINE_TAGS.contains(&n.as_str())).collect()
+    point_tags
+        .iter()
+        .map(|t| tags.full_name(t))
+        .filter(|n| !POINT_ENGINE_TAGS.contains(&n.as_str()))
+        .collect()
 }
 
 pub fn pick_group(groups: &[(bool, Vec<String>)], point: &HashSet<String>) -> Option<usize> {
-    let mut order: Vec<usize> = (0..groups.len()).filter(|&i| !groups[i].0 && !groups[i].1.is_empty()).collect();
+    let mut order: Vec<usize> = (0..groups.len())
+        .filter(|&i| !groups[i].0 && !groups[i].1.is_empty())
+        .collect();
     order.sort_by_key(|&i| std::cmp::Reverse(groups[i].1.len()));
-    order.into_iter().find(|&i| groups[i].1.iter().all(|t| point.contains(t))).or_else(|| groups.iter().position(|x| x.0))
+    order
+        .into_iter()
+        .find(|&i| groups[i].1.iter().all(|t| point.contains(t)))
+        .or_else(|| groups.iter().position(|x| x.0))
 }
 
 /// Marker tags the engine REMOVES from an entity's copied tags when it builds the slot tag list (CONFIRMED), so a config requiring
 /// `Harvestable.SpawnPoint` can never match a tagpoint slot.  Whether the entity's copied tags contain class-level tags is UNRESOLVED
 /// (INFERRED: the point's own tags only).
-pub const POINT_ENGINE_TAGS: [&str; 2] = ["Harvestable.SpawnPoint", "EntityArea.TrackInArea.ActionArea"];
+pub const POINT_ENGINE_TAGS: [&str; 2] = [
+    "Harvestable.SpawnPoint",
+    "EntityArea.TrackInArea.ActionArea",
+];
 
 fn pool_json(cls: &[&str]) -> Value {
     json!({"n": cls.len(), "items": cls.iter().take(POOL_CAP).collect::<Vec<_>>()})
@@ -238,7 +298,11 @@ impl<'a> Reader<'a> {
     }
 
     fn guids(&self, v: &Value) -> Vec<String> {
-        arr(v).iter().filter_map(ref_guid).map(String::from).collect()
+        arr(v)
+            .iter()
+            .filter_map(ref_guid)
+            .map(String::from)
+            .collect()
     }
 
     /// Pool entries of a V1 archetype record (`LootArchetype`).
@@ -248,7 +312,10 @@ impl<'a> Reader<'a> {
         let es = arr(g(g(r, "primaryOrGroup"), "entries"));
         let total: f64 = es.iter().map(|e| f(g(e, "weight"))).sum();
         for e in es {
-            let mut pos: Vec<String> = ref_guid(g(e, "tag")).map(String::from).into_iter().collect();
+            let mut pos: Vec<String> = ref_guid(g(e, "tag"))
+                .map(String::from)
+                .into_iter()
+                .collect();
             pos.extend(self.guids(g(g(e, "additionalTags"), "positiveTags")));
             let mut neg = self.guids(g(g(e, "additionalTags"), "negativeTags"));
             neg.extend(excl.iter().cloned());
@@ -257,7 +324,11 @@ impl<'a> Reader<'a> {
             pool_query(&mut j, pool.len(), POOL_CAP, &pos, &neg);
             j["name"] = json!(s(g(e, "name")));
             j["weight"] = json!(f(g(e, "weight")));
-            j["chance"] = json!(if total > 0.0 { f(g(e, "weight")) / total } else { 0.0 });
+            j["chance"] = json!(if total > 0.0 {
+                f(g(e, "weight")) / total
+            } else {
+                0.0
+            });
             j["tags"] = json!(pos.iter().map(|t| self.tags.name(t)).collect::<Vec<_>>());
             j["not"] = json!(neg.iter().map(|t| self.tags.name(t)).collect::<Vec<_>>());
             j["opt"] = json!(self.optional(g(e, "optionalData")));
@@ -297,29 +368,39 @@ impl<'a> Reader<'a> {
         for e in es {
             let sel = g(e, "selector");
             let mut guids: Option<(Vec<String>, Vec<String>)> = None;
-            let (pool, tags, not): (Vec<&str>, Vec<String>, Vec<String>) = match s(g(sel, "__struct__")) {
-                "LootArchetypeV3Selector_Tags" => {
-                    let pos = self.guids(g(g(sel, "tags"), "positiveTags"));
-                    let neg = self.guids(g(g(sel, "tags"), "negativeTags"));
-                    let r = (self.tags.pool(&pos, &neg), pos.iter().map(|t| self.tags.name(t)).collect(), neg.iter().map(|t| self.tags.name(t)).collect());
-                    guids = Some((pos, neg));
-                    r
-                }
-                "LootArchetypeV3Selector_EntityClasses" => {
-                    let mut names = vec![];
-                    collect_refs(sel, &mut names);
-                    let cls: Vec<&str> = names.iter().filter_map(|g| self.class_name(g)).collect();
-                    (cls, vec![], vec![])
-                }
-                _ => (vec![], vec![], vec![]),
-            };
+            let (pool, tags, not): (Vec<&str>, Vec<String>, Vec<String>) =
+                match s(g(sel, "__struct__")) {
+                    "LootArchetypeV3Selector_Tags" => {
+                        let pos = self.guids(g(g(sel, "tags"), "positiveTags"));
+                        let neg = self.guids(g(g(sel, "tags"), "negativeTags"));
+                        let r = (
+                            self.tags.pool(&pos, &neg),
+                            pos.iter().map(|t| self.tags.name(t)).collect(),
+                            neg.iter().map(|t| self.tags.name(t)).collect(),
+                        );
+                        guids = Some((pos, neg));
+                        r
+                    }
+                    "LootArchetypeV3Selector_EntityClasses" => {
+                        let mut names = vec![];
+                        collect_refs(sel, &mut names);
+                        let cls: Vec<&str> =
+                            names.iter().filter_map(|g| self.class_name(g)).collect();
+                        (cls, vec![], vec![])
+                    }
+                    _ => (vec![], vec![], vec![]),
+                };
             let mut j = pool_json(&pool);
             if let Some((pp, nn)) = &guids {
                 pool_query(&mut j, pool.len(), POOL_CAP, pp, nn);
             }
             j["name"] = json!(s(g(e, "name")));
             j["weight"] = json!(f(g(e, "weight")));
-            j["chance"] = json!(if total > 0.0 { f(g(e, "weight")) / total } else { 0.0 });
+            j["chance"] = json!(if total > 0.0 {
+                f(g(e, "weight")) / total
+            } else {
+                0.0
+            });
             j["tags"] = json!(tags);
             j["not"] = json!(not);
             j["selector"] = json!(s(g(sel, "__struct__")));
@@ -409,10 +490,12 @@ impl<'a> Reader<'a> {
                 let t = g(v, "tagFilter");
                 json!({"t": "tags", "pos": self.guids(g(t, "positiveTags")), "neg": self.guids(g(t, "negativeTags"))})
             }
-            "PoolFilter_RecordRef" => match ref_guid(g(v, "filterRecord")).and_then(|gd| self.rec(gd, 12)) {
-                Some((_, rv)) => self.filter_expr(g(&rv, "filter"), depth + 1),
-                None => json!({"t": "unknown"}),
-            },
+            "PoolFilter_RecordRef" => {
+                match ref_guid(g(v, "filterRecord")).and_then(|gd| self.rec(gd, 12)) {
+                    Some((_, rv)) => self.filter_expr(g(&rv, "filter"), depth + 1),
+                    None => json!({"t": "unknown"}),
+                }
+            }
             "PoolFilter_Sequence" => json!({"t": "seq", "f": arr(g(v, "filters")).iter().map(|i| {
                 json!({"or": enum_str(g(i, "mode")) != "Cumulative", "x": self.filter_expr(g(i, "filter"), depth + 1)})
             }).collect::<Vec<_>>()}),
@@ -438,8 +521,12 @@ impl<'a> Reader<'a> {
         }
         let sc = g(c, "secondaryChoices");
         let (kind, rec) = match s(g(sc, "__struct__")) {
-            "LootV3SecondaryChoicesRecordRef_MultiLayer" => ("multi", ref_guid(g(sc, "multiLayerRecord"))),
-            "LootV3SecondaryChoicesRecordRef_SingleLayer" => ("single", ref_guid(g(sc, "singleLayerRecord"))),
+            "LootV3SecondaryChoicesRecordRef_MultiLayer" => {
+                ("multi", ref_guid(g(sc, "multiLayerRecord")))
+            }
+            "LootV3SecondaryChoicesRecordRef_SingleLayer" => {
+                ("single", ref_guid(g(sc, "singleLayerRecord")))
+            }
             _ => ("", None),
         };
         if let Some((n, v)) = rec.and_then(|gd| self.rec(gd, 12)) {
@@ -453,7 +540,11 @@ impl<'a> Reader<'a> {
                 }).collect::<Vec<_>>())
             };
             let layers: Vec<Value> = if kind == "multi" {
-                self.guids(g(&v, "layers")).iter().filter_map(|gd| self.rec(gd, 12)).map(|(_, lv)| layer(&lv)).collect()
+                self.guids(g(&v, "layers"))
+                    .iter()
+                    .filter_map(|gd| self.rec(gd, 12))
+                    .map(|(_, lv)| layer(&lv))
+                    .collect()
             } else {
                 vec![layer(&v)]
             };
@@ -467,7 +558,11 @@ impl<'a> Reader<'a> {
         if let Some(c) = self.fills.borrow().get(cls) {
             return Some(c.clone());
         }
-        let i = *self.d.record_index().get(&format!("{ENTITY}{cls}"))?.first()?;
+        let i = *self
+            .d
+            .record_index()
+            .get(&format!("{ENTITY}{cls}"))?
+            .first()?;
         let rec = self.d.record(i).ok()?;
         // EMPIRICAL: depth 8 reads everything the loadout walker needs (same counts as 6) at a peak of 1.6 GB over the 29,693 entity classes;
         // depth 10 and 16 expand strong-pointer graphs of some classes (trolleys, UI panels) to 20+ GB.  Keep this low.
@@ -519,7 +614,11 @@ pub struct TagMode {
 
 impl Default for TagMode {
     fn default() -> Self {
-        TagMode { ancestors: true, volume: true, admission: true }
+        TagMode {
+            ancestors: true,
+            volume: true,
+            admission: true,
+        }
     }
 }
 
@@ -561,18 +660,30 @@ pub fn read_tags_mode(d: &Dcb, mode: TagMode) -> Tags {
         let Ok(rec) = d.record(i) else { continue };
         match rec.struct_name.as_str() {
             "Tag" => {
-                let Ok(v) = d.record_data(&rec, 1) else { continue };
+                let Ok(v) = d.record_data(&rec, 1) else {
+                    continue;
+                };
                 let v = v.to_json();
                 names.insert(rec.guid.clone(), s(g(&v, "tagName")).to_string());
-                let cs: Vec<String> = arr(g(&v, "children")).iter().filter_map(ref_guid).map(String::from).collect();
+                let cs: Vec<String> = arr(g(&v, "children"))
+                    .iter()
+                    .filter_map(ref_guid)
+                    .map(String::from)
+                    .collect();
                 if !cs.is_empty() {
                     children.insert(rec.guid.clone(), cs);
                 }
             }
             "EntityClassDefinition" => {
-                let Ok(v) = d.record_data(&rec, 1) else { continue };
+                let Ok(v) = d.record_data(&rec, 1) else {
+                    continue;
+                };
                 let v = v.to_json();
-                let tags: Vec<String> = arr(g(&v, "tags")).iter().filter_map(ref_guid).map(String::from).collect();
+                let tags: Vec<String> = arr(g(&v, "tags"))
+                    .iter()
+                    .filter_map(ref_guid)
+                    .map(String::from)
+                    .collect();
                 if tags.is_empty() {
                     continue;
                 }
@@ -580,11 +691,23 @@ pub fn read_tags_mode(d: &Dcb, mode: TagMode) -> Tags {
                 // Volume = AttachDef.inventoryOccupancyVolume (micro-SCU); the field path is EMPIRICAL.
                 let has_volume = d.record_data(&rec, 8).map(|full| {
                     let full = full.to_json();
-                    let a = g(g(crate::itemstats::comp(&full, "SAttachableComponentParams"), "AttachDef"), "inventoryOccupancyVolume");
+                    let a = g(
+                        g(
+                            crate::itemstats::comp(&full, "SAttachableComponentParams"),
+                            "AttachDef",
+                        ),
+                        "inventoryOccupancyVolume",
+                    );
                     f(g(a, "microSCU")) > 0.0
                 });
                 if has_volume.unwrap_or(false) || !mode.volume {
-                    raw.push((rec.name.strip_prefix(ENTITY).unwrap_or(&rec.name).to_string(), tags));
+                    raw.push((
+                        rec.name
+                            .strip_prefix(ENTITY)
+                            .unwrap_or(&rec.name)
+                            .to_string(),
+                        tags,
+                    ));
                 } else {
                     excluded += 1;
                 }
@@ -593,12 +716,18 @@ pub fn read_tags_mode(d: &Dcb, mode: TagMode) -> Tags {
         }
     }
     let full = full_names(&names, &children);
-    let loot_guids: Vec<String> = full.iter().filter(|(_, n)| n.as_str() == LOOT_TAG).map(|(gd, _)| gd.clone()).collect();
+    let loot_guids: Vec<String> = full
+        .iter()
+        .filter(|(_, n)| n.as_str() == LOOT_TAG)
+        .map(|(gd, _)| gd.clone())
+        .collect();
     let loot_tag_found = !loot_guids.is_empty();
     let before = raw.len();
     let raw: Vec<(String, Vec<String>)> = if mode.admission && loot_tag_found {
         let lootable = descendants_incl(&loot_guids, &children);
-        raw.into_iter().filter_map(|(c, tags)| admit(&tags, &lootable).map(|t| (c, t))).collect()
+        raw.into_iter()
+            .filter_map(|(c, tags)| admit(&tags, &lootable).map(|t| (c, t)))
+            .collect()
     } else {
         raw
     };
@@ -633,7 +762,10 @@ pub fn read_tags_mode(d: &Dcb, mode: TagMode) -> Tags {
 pub const LOOT_TAG: &str = "LootGeneration.CanGenerateAsLoot";
 
 /// `guid -> Parent.Child` full names from the `children` lists (a tag with several parents climbs through the smallest parent guid; a cycle stops the climb).
-pub fn full_names(names: &HashMap<String, String>, children: &HashMap<String, Vec<String>>) -> HashMap<String, String> {
+pub fn full_names(
+    names: &HashMap<String, String>,
+    children: &HashMap<String, Vec<String>>,
+) -> HashMap<String, String> {
     let mut parent: HashMap<&str, &str> = HashMap::new();
     for (p, cs) in children {
         for c in cs {
@@ -662,7 +794,10 @@ pub fn full_names(names: &HashMap<String, String>, children: &HashMap<String, Ve
 }
 
 /// The given tags and everything below them.
-pub fn descendants_incl(roots: &[String], children: &HashMap<String, Vec<String>>) -> HashSet<String> {
+pub fn descendants_incl(
+    roots: &[String],
+    children: &HashMap<String, Vec<String>>,
+) -> HashSet<String> {
     let mut out = HashSet::new();
     let mut stack: Vec<String> = roots.to_vec();
     while let Some(x) = stack.pop() {
@@ -679,21 +814,33 @@ pub fn admit(tags: &[String], lootable: &HashSet<String>) -> Option<Vec<String>>
     if !tags.iter().any(|t| lootable.contains(t)) {
         return None;
     }
-    let rest: Vec<String> = tags.iter().filter(|t| !lootable.contains(*t)).cloned().collect();
+    let rest: Vec<String> = tags
+        .iter()
+        .filter(|t| !lootable.contains(*t))
+        .cloned()
+        .collect();
     (!rest.is_empty()).then_some(rest)
 }
 
 /// `Q : w,x,y,z | T : x,y,z` -> position.
 pub fn parse_transform(t: &str) -> Option<[f64; 3]> {
     let tp = t.split("T :").nth(1)?;
-    let v: Vec<f64> = tp.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    let v: Vec<f64> = tp
+        .split(',')
+        .filter_map(|x| x.trim().parse().ok())
+        .collect();
     (v.len() == 3).then(|| [v[0], v[1], v[2]])
 }
 
 /// `Q : w,x,y,z | T : ...` -> the quaternion (w,x,y,z).  EMPIRICAL: the attribute carries it first, the same order as the entity `Rotate`.
 pub fn parse_rotation(t: &str) -> Option<[f64; 4]> {
     let qp = t.split("T :").next()?.split("Q :").nth(1)?;
-    let v: Vec<f64> = qp.trim().trim_end_matches('|').split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    let v: Vec<f64> = qp
+        .trim()
+        .trim_end_matches('|')
+        .split(',')
+        .filter_map(|x| x.trim().parse().ok())
+        .collect();
     (v.len() == 4).then(|| [v[0], v[1], v[2], v[3]])
 }
 
@@ -702,16 +849,29 @@ pub type SpawnPt = ([f64; 3], Vec<String>, Option<[f64; 4]>);
 
 /// Spawn points of a child container: `(position, tag guids)`.
 pub fn spawn_points(xml: &Element) -> Vec<([f64; 3], Vec<String>)> {
-    spawn_points_rot(xml).into_iter().map(|(p, t, _)| (p, t)).collect()
+    spawn_points_rot(xml)
+        .into_iter()
+        .map(|(p, t, _)| (p, t))
+        .collect()
 }
 
 /// [`spawn_points`] with the orientation of each point (used to turn the crate models on the 3D map).
 pub fn spawn_points_rot(xml: &Element) -> Vec<SpawnPt> {
     let mut out = vec![];
     for e in iter_all(xml).into_iter().filter(|e| e.tag == "Entity") {
-        let Some(t) = e.get("relativeTransform") else { continue };
-        let Some(p) = parse_transform(t) else { continue };
-        let tags = e.get("tags").unwrap_or("").split(',').filter(|t| !t.is_empty()).map(String::from).collect();
+        let Some(t) = e.get("relativeTransform") else {
+            continue;
+        };
+        let Some(p) = parse_transform(t) else {
+            continue;
+        };
+        let tags = e
+            .get("tags")
+            .unwrap_or("")
+            .split(',')
+            .filter(|t| !t.is_empty())
+            .map(String::from)
+            .collect();
         out.push((p, tags, parse_rotation(t)));
     }
     out
@@ -737,7 +897,10 @@ pub struct Found {
 
 /// `n` comma separated floats, or None when the count differs.
 fn floats<const N: usize>(s: Option<&str>) -> Option<[f64; N]> {
-    let v: Vec<f64> = s?.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    let v: Vec<f64> = s?
+        .split(',')
+        .filter_map(|x| x.trim().parse().ok())
+        .collect();
     <[f64; N]>::try_from(v).ok()
 }
 
@@ -745,14 +908,30 @@ fn floats<const N: usize>(s: Option<&str>) -> Option<[f64; N]> {
 pub fn harvestable_entity(container: &str, root: &Element) -> Option<Found> {
     let all = iter_all(root);
     let base = all.iter().find(|e| e.tag == "looseSubConfigBase")?;
-    let config = base.get("multiConfigRef").or_else(|| base.get("subConfigRef")).filter(|g| *g != NULL_GUID && !g.is_empty())?;
-    let child = all.iter().find(|e| e.tag == "EntityComponentObjectContainer").and_then(|e| e.get("objectContainer")).filter(|c| !c.is_empty());
-    let pos: Vec<f64> = root.get("Pos").unwrap_or("").split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    let config = base
+        .get("multiConfigRef")
+        .or_else(|| base.get("subConfigRef"))
+        .filter(|g| *g != NULL_GUID && !g.is_empty())?;
+    let child = all
+        .iter()
+        .find(|e| e.tag == "EntityComponentObjectContainer")
+        .and_then(|e| e.get("objectContainer"))
+        .filter(|c| !c.is_empty());
+    let pos: Vec<f64> = root
+        .get("Pos")
+        .unwrap_or("")
+        .split(',')
+        .filter_map(|x| x.trim().parse().ok())
+        .collect();
     Some(Found {
         container: container.to_string(),
         name: root.get("Name").unwrap_or("").to_string(),
         cls: root.get("EntityClass").unwrap_or("").to_string(),
-        pos: if pos.len() == 3 { [pos[0], pos[1], pos[2]] } else { [0.0; 3] },
+        pos: if pos.len() == 3 {
+            [pos[0], pos[1], pos[2]]
+        } else {
+            [0.0; 3]
+        },
         rot: floats(root.get("Rotate")).unwrap_or([1.0, 0.0, 0.0, 0.0]),
         scale: floats(root.get("Scale")).unwrap_or([1.0; 3]),
         config: config.to_string(),
@@ -763,16 +942,29 @@ pub fn harvestable_entity(container: &str, root: &Element) -> Option<Found> {
 
 /// A sub config's slots: `(initialSlotsProbability, [slot])`.
 fn slots_of(r: &Reader, cfg: &Value) -> (f64, Vec<Value>) {
-    let init = if cfg.get("initialSlotsProbability").is_some_and(|v| !v.is_null()) { f(g(cfg, "initialSlotsProbability")) } else { 1.0 };
+    let init = if cfg
+        .get("initialSlotsProbability")
+        .is_some_and(|v| !v.is_null())
+    {
+        f(g(cfg, "initialSlotsProbability"))
+    } else {
+        1.0
+    };
     let ss = arr(g(cfg, "subHarvestables"));
     let total: f64 = ss.iter().map(|x| f(g(x, "relativeProbability"))).sum();
     let mut out = vec![];
     for sl in ss {
-        let preset = ref_guid(g(sl, "harvestable")).and_then(|gd| r.rname(gd)).map(|n| Reader::short(&n).to_string());
+        let preset = ref_guid(g(sl, "harvestable"))
+            .and_then(|gd| r.rname(gd))
+            .map(|n| Reader::short(&n).to_string());
         // the crate entity: given directly, else the entity class of the preset (EMPIRICAL: `HarvestablePreset.entityClass`)
         let ent = ref_guid(g(sl, "harvestableEntityClass"))
             .and_then(|gd| r.rname(gd))
-            .or_else(|| ref_guid(g(sl, "harvestable")).and_then(|gd| r.rec(gd, 1)).and_then(|(_, v)| ref_guid(g(&v, "entityClass")).and_then(|c| r.rname(c))))
+            .or_else(|| {
+                ref_guid(g(sl, "harvestable"))
+                    .and_then(|gd| r.rec(gd, 1))
+                    .and_then(|(_, v)| ref_guid(g(&v, "entityClass")).and_then(|c| r.rname(c)))
+            })
             .map(|n| Reader::short(&n).to_string());
         let lc = g(sl, "lootConfig");
         let mut c = g(lc, "lootConstraints").clone();
@@ -812,13 +1004,17 @@ fn config_groups(r: &Reader, rec: &Value) -> Vec<Value> {
     let sub = |r: &Reader, sc: &Value| -> Option<(f64, Vec<Value>)> {
         match s(g(sc, "__struct__")) {
             "SubHarvestableConfigSingleManual" => Some(slots_of(r, g(sc, "subConfigManual"))),
-            "SubHarvestableConfigSingleRef" => ref_guid(g(sc, "subConfigRef")).and_then(|gd| r.rec(gd, 12)).map(|(_, v)| slots_of(r, g(&v, "subConfig"))),
+            "SubHarvestableConfigSingleRef" => ref_guid(g(sc, "subConfigRef"))
+                .and_then(|gd| r.rec(gd, 12))
+                .map(|(_, v)| slots_of(r, g(&v, "subConfig"))),
             _ => None,
         }
     };
     if rec.get("subConfig").is_some() {
         let (init, slots) = slots_of(r, g(rec, "subConfig"));
-        groups.push(json!({"name": "all", "tags": [], "default": true, "init": init, "slots": slots}));
+        groups.push(
+            json!({"name": "all", "tags": [], "default": true, "init": init, "slots": slots}),
+        );
         return groups;
     }
     let mc = g(rec, "multiConfig");
@@ -829,7 +1025,9 @@ fn config_groups(r: &Reader, rec: &Value) -> Vec<Value> {
         }
     }
     if let Some((init, slots)) = sub(r, g(mc, "defaultConfig")) {
-        groups.push(json!({"name": "default", "tags": [], "default": true, "init": init, "slots": slots}));
+        groups.push(
+            json!({"name": "default", "tags": [], "default": true, "init": init, "slots": slots}),
+        );
     }
     groups
 }
@@ -841,10 +1039,23 @@ fn config_groups(r: &Reader, rec: &Value) -> Vec<Value> {
 fn post_process_arch(arch: &mut [Value], v1: bool) {
     let mut effs = vec![];
     for a in arch.iter_mut() {
-        let opt = |k: &str| -> f64 { arr(g(a, "opt")).iter().find(|o| o["kind"] == k).map_or(0.0, |o| f(g(o, "value"))) };
+        let opt = |k: &str| -> f64 {
+            arr(g(a, "opt"))
+                .iter()
+                .find(|o| o["kind"] == k)
+                .map_or(0.0, |o| f(g(o, "value")))
+        };
         let has = |k: &str| arr(g(a, "opt")).iter().any(|o| o["kind"] == k);
-        let (prio, limit) = if v1 { (f(g(a, "min")), f(g(a, "max"))) } else { (opt("priority"), opt("choice_limit")) };
-        let cte = if has("chance_to_exist") { opt("chance_to_exist") } else { 1.0 };
+        let (prio, limit) = if v1 {
+            (f(g(a, "min")), f(g(a, "max")))
+        } else {
+            (opt("priority"), opt("choice_limit"))
+        };
+        let cte = if has("chance_to_exist") {
+            opt("chance_to_exist")
+        } else {
+            1.0
+        };
         let dupe = opt("dupe_limit");
         effs.push(f(g(a, "weight")) * cte);
         a["prio"] = json!(prio.max(0.0));
@@ -863,17 +1074,27 @@ fn tables(r: &Reader, wanted: &HashSet<String>) -> Value {
     let mut out = Map::new();
     let mut memo: HashMap<String, Value> = HashMap::new();
     for name in wanted {
-        let Some(&i) = r.d.record_index().get(name).and_then(|v| v.first()) else { continue };
+        let Some(&i) = r.d.record_index().get(name).and_then(|v| v.first()) else {
+            continue;
+        };
         let Ok(rec) = r.d.record(i) else { continue };
-        let Ok(v) = r.d.record_data(&rec, 12) else { continue };
+        let Ok(v) = r.d.record_data(&rec, 12) else {
+            continue;
+        };
         let v = v.to_json();
         let mut arch = vec![];
         if rec.struct_name == "LootTable" {
             let es = arr(g(&v, "lootArchetypes"));
             let total: f64 = es.iter().map(|e| f(g(e, "weight"))).sum();
             for e in es {
-                let Some((an, av)) = ref_guid(g(e, "archetype")).and_then(|gd| r.rec(gd, 12)) else { continue };
-                let body = memo.entry(an.clone()).or_insert_with(|| r.archetype_v1(&av)).clone();
+                let Some((an, av)) = ref_guid(g(e, "archetype")).and_then(|gd| r.rec(gd, 12))
+                else {
+                    continue;
+                };
+                let body = memo
+                    .entry(an.clone())
+                    .or_insert_with(|| r.archetype_v1(&av))
+                    .clone();
                 let mn = g(g(e, "numberOfResultsConstraints"), "minResults");
                 let mx = g(g(e, "numberOfResultsConstraints"), "maxResults");
                 arch.push(json!({"name": Reader::short(&an), "weight": f(g(e, "weight")), "chance": if total > 0.0 { f(g(e, "weight")) / total } else { 0.0 },
@@ -885,8 +1106,15 @@ fn tables(r: &Reader, wanted: &HashSet<String>) -> Value {
             for e in es {
                 let a = g(e, "archetype");
                 let (an, body) = if s(g(a, "__struct__")) == "LootArchetypeV3_RecordRef" {
-                    let Some((an, av)) = ref_guid(g(a, "lootArchetypeRecord")).and_then(|gd| r.rec(gd, 12)) else { continue };
-                    let b = memo.entry(an.clone()).or_insert_with(|| r.archetype_v3(g(&av, "lootArchetype"))).clone();
+                    let Some((an, av)) =
+                        ref_guid(g(a, "lootArchetypeRecord")).and_then(|gd| r.rec(gd, 12))
+                    else {
+                        continue;
+                    };
+                    let b = memo
+                        .entry(an.clone())
+                        .or_insert_with(|| r.archetype_v3(g(&av, "lootArchetype")))
+                        .clone();
                     (Reader::short(&an).to_string(), b)
                 } else {
                     (s(g(e, "name")).to_string(), r.archetype_v3(a))
@@ -904,31 +1132,54 @@ fn tables(r: &Reader, wanted: &HashSet<String>) -> Value {
 pub fn resolve_container(p4k: &P4k, path: &str) -> Option<String> {
     let p = path.replace('\\', "/");
     let p = p.trim_start_matches('/');
-    let cand = if p.to_lowercase().starts_with("data/") { p.to_string() } else { format!("Data/{}", p) };
+    let cand = if p.to_lowercase().starts_with("data/") {
+        p.to_string()
+    } else {
+        format!("Data/{}", p)
+    };
     if p4k.get(&cand).is_some() {
         return Some(cand);
     }
     let idx = p4k.lower_index(".socpak");
-    idx.map.get(&cand.to_lowercase()).map(|&i| p4k.entries[i].name.to_string())
+    idx.map
+        .get(&cand.to_lowercase())
+        .map(|&i| p4k.entries[i].name.to_string())
 }
 
 /// Spawn points of the static entities of a `.soc`: `HarvestableTagPoint` entities (`Pos`, `Tags/Tag@TagId`).  EMPIRICAL: older
 /// containers (derelicts, stations) place their points this way, newer ones through `entitycomponentslotspawnpoint.xml`.
 pub fn soc_tag_points(root: &Element) -> Vec<([f64; 3], Vec<String>)> {
-    soc_tag_points_rot(root).into_iter().map(|(p, t, _)| (p, t)).collect()
+    soc_tag_points_rot(root)
+        .into_iter()
+        .map(|(p, t, _)| (p, t))
+        .collect()
 }
 
 /// [`soc_tag_points`] with the entity `Rotate` (w,x,y,z) when present.
 pub fn soc_tag_points_rot(root: &Element) -> Vec<SpawnPt> {
     let mut out = vec![];
-    for e in iter_all(root).into_iter().filter(|e| e.tag == "Entity" && e.get("EntityClass") == Some("HarvestableTagPoint")) {
-        let pos: Vec<f64> = e.get("Pos").unwrap_or("").split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    for e in iter_all(root)
+        .into_iter()
+        .filter(|e| e.tag == "Entity" && e.get("EntityClass") == Some("HarvestableTagPoint"))
+    {
+        let pos: Vec<f64> = e
+            .get("Pos")
+            .unwrap_or("")
+            .split(',')
+            .filter_map(|x| x.trim().parse().ok())
+            .collect();
         if pos.len() != 3 {
             continue;
         }
         let mut tags = vec![];
         if let Some(t) = e.find("Tags") {
-            tags.extend(t.children.iter().filter(|c| c.tag == "Tag").filter_map(|c| c.get("TagId")).map(String::from));
+            tags.extend(
+                t.children
+                    .iter()
+                    .filter(|c| c.tag == "Tag")
+                    .filter_map(|c| c.get("TagId"))
+                    .map(String::from),
+            );
         }
         out.push(([pos[0], pos[1], pos[2]], tags, floats::<4>(e.get("Rotate"))));
     }
@@ -937,19 +1188,28 @@ pub fn soc_tag_points_rot(root: &Element) -> Vec<SpawnPt> {
 
 /// All spawn points of a child container (both sources).
 fn read_points(p4k: &P4k, entry: &str) -> Vec<SpawnPt> {
-    let Some(e) = p4k.get(entry) else { return vec![] };
+    let Some(e) = p4k.get(entry) else {
+        return vec![];
+    };
     let Ok(data) = p4k.read(e) else { return vec![] };
-    let Ok(z) = SocZip::open(&data) else { return vec![] };
+    let Ok(z) = SocZip::open(&data) else {
+        return vec![];
+    };
     let names: Vec<String> = z.namelist().map(String::from).collect();
     let mut out = vec![];
-    if let Some(n) = names.iter().find(|n| n.to_lowercase().ends_with("entitycomponentslotspawnpoint.xml")) {
+    if let Some(n) = names.iter().find(|n| {
+        n.to_lowercase()
+            .ends_with("entitycomponentslotspawnpoint.xml")
+    }) {
         if let Some(x) = z.read(n).ok().and_then(|b| cryxml::parse(&b).ok()) {
             out.extend(spawn_points_rot(&x));
         }
     }
     for n in names.iter().filter(|n| n.to_lowercase().ends_with(".soc")) {
         let Ok(b) = z.read(n) else { continue };
-        let Some(o) = b.windows(7).position(|w| w == b"CryXmlB") else { continue };
+        let Some(o) = b.windows(7).position(|w| w == b"CryXmlB") else {
+            continue;
+        };
         if let Ok(x) = cryxml::parse(&b[o..]) {
             out.extend(soc_tag_points_rot(&x));
         }
@@ -963,7 +1223,9 @@ fn child_matrix(kids: &[p4k_formats::socpak::Entity], f: &Found) -> Option<[f64;
         return Some(k.matrix);
     }
     let key = container_key(f.child.as_deref()?);
-    let mut same = kids.iter().filter(|k| k.container.as_deref().map(container_key).as_deref() == Some(key.as_str()));
+    let mut same = kids
+        .iter()
+        .filter(|k| k.container.as_deref().map(container_key).as_deref() == Some(key.as_str()));
     let first = same.next()?;
     if same.next().is_none() {
         Some(first.matrix)
@@ -975,19 +1237,28 @@ fn child_matrix(kids: &[p4k_formats::socpak::Entity], f: &Found) -> Option<[f64;
 /// Scans every container for harvestable entities; returns them with the container path.
 pub fn scan_containers(p4k: &P4k) -> Vec<Found> {
     let mut out = vec![];
-    for e in p4k.entries.iter().filter(|e| e.name.to_lowercase().ends_with(".socpak") && e.name.contains("ObjectContainers")) {
+    for e in p4k.entries.iter().filter(|e| {
+        e.name.to_lowercase().ends_with(".socpak") && e.name.contains("ObjectContainers")
+    }) {
         let Ok(data) = p4k.read(e) else { continue };
         let Ok(z) = SocZip::open(&data) else { continue };
-        let names: Vec<String> = z.namelist().filter(|n| n.ends_with(".entxml") && n.contains("entdata")).map(String::from).collect();
+        let names: Vec<String> = z
+            .namelist()
+            .filter(|n| n.ends_with(".entxml") && n.contains("entdata"))
+            .map(String::from)
+            .collect();
         let mut kids: Option<Vec<p4k_formats::socpak::Entity>> = None;
         for n in names {
             let Ok(b) = z.read(&n) else { continue };
             if !memchr::memmem::find(&b, b"HarvestableComponent").is_some() {
                 continue;
             }
-            let Ok(root) = cryxml::parse(&b) else { continue };
+            let Ok(root) = cryxml::parse(&b) else {
+                continue;
+            };
             if let Some(mut f) = harvestable_entity(&e.name, &root) {
-                let kids = kids.get_or_insert_with(|| p4k_formats::socpak::read_child_containers(&z));
+                let kids =
+                    kids.get_or_insert_with(|| p4k_formats::socpak::read_child_containers(&z));
                 f.child_matrix = child_matrix(kids, &f);
                 out.push(f);
             }
@@ -999,7 +1270,9 @@ pub fn scan_containers(p4k: &P4k) -> Vec<Found> {
 /// Key of a container path for the reverse lookup: lower case, forward slashes, without the leading `Data/`.
 pub fn container_key(p: &str) -> String {
     let p = p.replace('\\', "/").to_lowercase();
-    p.trim_start_matches('/').trim_start_matches("data/").to_string()
+    p.trim_start_matches('/')
+        .trim_start_matches("data/")
+        .to_string()
 }
 
 /// A container that lists another one as a child (`ChildObjectContainers`).
@@ -1017,14 +1290,21 @@ pub struct Parent {
 /// Reads every container once (seconds), so callers cache the result.
 pub fn parents_of(p4k: &P4k, targets: &HashSet<String>) -> HashMap<String, Vec<Parent>> {
     let mut out: HashMap<String, Vec<Parent>> = HashMap::new();
-    for e in p4k.entries.iter().filter(|e| e.name.to_lowercase().ends_with(".socpak") && e.name.contains("ObjectContainers")) {
+    for e in p4k.entries.iter().filter(|e| {
+        e.name.to_lowercase().ends_with(".socpak") && e.name.contains("ObjectContainers")
+    }) {
         let Ok(data) = p4k.read(e) else { continue };
         let Ok(z) = SocZip::open(&data) else { continue };
         for c in p4k_formats::socpak::read_child_containers(&z) {
-            let Some(path) = c.container.as_deref() else { continue };
+            let Some(path) = c.container.as_deref() else {
+                continue;
+            };
             let key = container_key(path);
             if targets.contains(&key) {
-                out.entry(key).or_default().push(Parent { path: e.name.to_string(), matrix: c.matrix });
+                out.entry(key).or_default().push(Parent {
+                    path: e.name.to_string(),
+                    matrix: c.matrix,
+                });
             }
         }
     }
@@ -1037,8 +1317,15 @@ pub fn build(items: &ItemMaterials, p4k: &P4k) -> Value {
 }
 
 pub fn build_mode(items: &ItemMaterials, p4k: &P4k, mode: TagMode) -> Value {
-    let Some(d) = items.datacore() else { return json!({"v": 1, "locations": [], "tables": {}, "stats": {}}) };
-    let r = Reader { items, d, tags: read_tags_mode(d, mode), fills: RefCell::default() };
+    let Some(d) = items.datacore() else {
+        return json!({"v": 1, "locations": [], "tables": {}, "stats": {}});
+    };
+    let r = Reader {
+        items,
+        d,
+        tags: read_tags_mode(d, mode),
+        fills: RefCell::default(),
+    };
     let found = scan_containers(p4k);
     let mut cfg_cache: HashMap<String, Option<(String, Vec<Value>)>> = HashMap::new();
     let mut spawn_cache: HashMap<String, Vec<SpawnPt>> = HashMap::new();
@@ -1050,7 +1337,13 @@ pub fn build_mode(items: &ItemMaterials, p4k: &P4k, mode: TagMode) -> Value {
     let mut survey: BTreeMap<String, (usize, f64)> = BTreeMap::new();
     let mut surveyed: HashSet<String> = HashSet::new();
     for fe in &found {
-        let cfg = cfg_cache.entry(fe.config.clone()).or_insert_with(|| r.rec(&fe.config, 12).map(|(n, v)| (n, config_groups(&r, &v)))).clone();
+        let cfg = cfg_cache
+            .entry(fe.config.clone())
+            .or_insert_with(|| {
+                r.rec(&fe.config, 12)
+                    .map(|(n, v)| (n, config_groups(&r, &v)))
+            })
+            .clone();
         let Some((cname, groups)) = cfg else { continue };
         if surveyed.insert(fe.config.clone()) {
             for gr in &groups {
@@ -1061,7 +1354,11 @@ pub fn build_mode(items: &ItemMaterials, p4k: &P4k, mode: TagMode) -> Value {
             }
         }
         // a slot is useful when it gives a loot table (its own or its class's) or fixed loadout items; item-only slots place nothing to look up
-        let has_loot = groups.iter().any(|gr| arr(g(gr, "slots")).iter().any(|sl| s(g(sl, "fill")) != "item"));
+        let has_loot = groups.iter().any(|gr| {
+            arr(g(gr, "slots"))
+                .iter()
+                .any(|sl| s(g(sl, "fill")) != "item")
+        });
         if !has_loot {
             no_loot += 1;
             continue;
@@ -1081,7 +1378,15 @@ pub fn build_mode(items: &ItemMaterials, p4k: &P4k, mode: TagMode) -> Value {
         // CONFIRMED matching (`pick_group`): most specific tagged config first, all of its tags among the point's (names), else default
         let gtags: Vec<(bool, Vec<String>)> = groups
             .iter()
-            .map(|gr| (gr["default"].as_bool().unwrap_or(false), arr(g(gr, "tags")).iter().map(|t| r.tags.full_name(s(t))).collect()))
+            .map(|gr| {
+                (
+                    gr["default"].as_bool().unwrap_or(false),
+                    arr(g(gr, "tags"))
+                        .iter()
+                        .map(|t| r.tags.full_name(s(t)))
+                        .collect(),
+                )
+            })
             .collect();
         let mut counts = vec![0usize; groups.len()];
         let mut points = vec![];
@@ -1093,7 +1398,15 @@ pub fn build_mode(items: &ItemMaterials, p4k: &P4k, mode: TagMode) -> Value {
             old.extend(POINT_ENGINE_TAGS.iter().map(|x| x.to_string()));
             let old_gtags: Vec<(bool, Vec<String>)> = groups
                 .iter()
-                .map(|gr| (gr["default"].as_bool().unwrap_or(false), arr(g(gr, "tags")).iter().map(|t| r.tags.name(s(t))).collect()))
+                .map(|gr| {
+                    (
+                        gr["default"].as_bool().unwrap_or(false),
+                        arr(g(gr, "tags"))
+                            .iter()
+                            .map(|t| r.tags.name(s(t)))
+                            .collect(),
+                    )
+                })
                 .collect();
             let go = pick_group(&old_gtags, &old);
             pts_total += 1;
@@ -1102,9 +1415,17 @@ pub fn build_mode(items: &ItemMaterials, p4k: &P4k, mode: TagMode) -> Value {
             if let Some(gi) = gi {
                 counts[gi] += 1;
             }
-            let mut pj = vec![json!(round1(p[0])), json!(round1(p[1])), json!(round1(p[2])), json!(gi.map_or(-1, |x| x as i64))];
+            let mut pj = vec![
+                json!(round1(p[0])),
+                json!(round1(p[1])),
+                json!(round1(p[2])),
+                json!(gi.map_or(-1, |x| x as i64)),
+            ];
             if let Some(q) = rot {
-                pj.push(json!(q.iter().map(|v| (v * 1e4).round() / 1e4).collect::<Vec<f64>>()));
+                pj.push(json!(q
+                    .iter()
+                    .map(|v| (v * 1e4).round() / 1e4)
+                    .collect::<Vec<f64>>()));
             }
             points.push(Value::Array(pj));
         }
@@ -1117,9 +1438,13 @@ pub fn build_mode(items: &ItemMaterials, p4k: &P4k, mode: TagMode) -> Value {
             }
             for sl in arr(g(gr, "slots")) {
                 let key = format!("{}|{}", s(g(sl, "fill")), s(g(sl, "table_src")));
-                survey.entry(key).or_default().1 += counts[gi] as f64 * f(g(gr, "init")) * f(g(sl, "share"));
+                survey.entry(key).or_default().1 +=
+                    counts[gi] as f64 * f(g(gr, "init")) * f(g(sl, "share"));
             }
-            let tn: Vec<String> = arr(g(gr, "tags")).iter().map(|t| r.tags.name(s(t))).collect();
+            let tn: Vec<String> = arr(g(gr, "tags"))
+                .iter()
+                .map(|t| r.tags.name(s(t)))
+                .collect();
             gout.push(json!({"name": gr["name"], "tags": tn, "default": gr["default"], "init": gr["init"], "slots": gr["slots"], "points": counts[gi]}));
         }
         by_loc.entry(fe.container.clone()).or_default().push(json!({
@@ -1142,7 +1467,9 @@ pub fn build_mode(items: &ItemMaterials, p4k: &P4k, mode: TagMode) -> Value {
     let mut unresolved: BTreeMap<String, usize> = BTreeMap::new();
     for c in fills.values() {
         for u in &c.unresolved {
-            *unresolved.entry(u.split(':').next().unwrap_or(u).to_string()).or_default() += 1;
+            *unresolved
+                .entry(u.split(':').next().unwrap_or(u).to_string())
+                .or_default() += 1;
         }
     }
     let class_survey = json!({"classes": fills.len(), "with_class_loot": fills.values().filter(|c| c.loot.is_some()).count(),
@@ -1175,7 +1502,15 @@ mod tests {
     use super::*;
 
     fn tags() -> Tags {
-        let names: HashMap<String, String> = [("a", "Armor"), ("b", "Helmet"), ("c", "Common"), ("d", "Rare")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let names: HashMap<String, String> = [
+            ("a", "Armor"),
+            ("b", "Helmet"),
+            ("c", "Common"),
+            ("d", "Rare"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
         Tags::new(
             names,
             vec![
@@ -1205,58 +1540,150 @@ mod tests {
         assert!(t.pool(&[], &[]).is_empty());
         assert!(t.pool(&["zz".into()], &[]).is_empty());
         assert_eq!(t.name("a"), "Armor");
-        assert!(t.item_has_tag_like("helm_r", "rare") && t.item_has_tag_like("helm_r", "helmet") && !t.item_has_tag_like("helm_c", "rare"));
+        assert!(
+            t.item_has_tag_like("helm_r", "rare")
+                && t.item_has_tag_like("helm_r", "helmet")
+                && !t.item_has_tag_like("helm_c", "rare")
+        );
         assert!(!t.item_has_tag_like("nope", "rare"));
         assert_eq!(t.name("q"), "q");
     }
 
     #[test]
     fn container_keys_ignore_case_and_data_prefix() {
-        assert_eq!(container_key("Data\\ObjectContainers\\A\\B.socpak"), "objectcontainers/a/b.socpak");
-        assert_eq!(container_key("objectcontainers/a/b.socpak"), "objectcontainers/a/b.socpak");
+        assert_eq!(
+            container_key("Data\\ObjectContainers\\A\\B.socpak"),
+            "objectcontainers/a/b.socpak"
+        );
+        assert_eq!(
+            container_key("objectcontainers/a/b.socpak"),
+            "objectcontainers/a/b.socpak"
+        );
     }
 
     #[test]
     fn transform_and_spawn_points() {
-        assert_eq!(parse_transform("Q : 0.7,0,0,0.7 | T : 8.4,12.4,1.0"), Some([8.4, 12.4, 1.0]));
+        assert_eq!(
+            parse_transform("Q : 0.7,0,0,0.7 | T : 8.4,12.4,1.0"),
+            Some([8.4, 12.4, 1.0])
+        );
         assert_eq!(parse_transform("garbage"), None);
-        let mut e = Element { tag: "Entity".into(), ..Element::default() };
-        e.attrs = vec![("relativeTransform".into(), "Q : 1,0,0,0 | T : 1,2,3".into()), ("tags".into(), "x,y".into())];
-        let mut root = Element { tag: "EntityComponentSlotSpawnPoint".into(), ..Element::default() };
+        let mut e = Element {
+            tag: "Entity".into(),
+            ..Element::default()
+        };
+        e.attrs = vec![
+            ("relativeTransform".into(), "Q : 1,0,0,0 | T : 1,2,3".into()),
+            ("tags".into(), "x,y".into()),
+        ];
+        let mut root = Element {
+            tag: "EntityComponentSlotSpawnPoint".into(),
+            ..Element::default()
+        };
         root.children.push(e);
-        assert_eq!(spawn_points(&root), vec![([1.0, 2.0, 3.0], vec!["x".to_string(), "y".to_string()])]);
+        assert_eq!(
+            spawn_points(&root),
+            vec![([1.0, 2.0, 3.0], vec!["x".to_string(), "y".to_string()])]
+        );
         assert_eq!(spawn_points_rot(&root)[0].2, Some([1.0, 0.0, 0.0, 0.0]));
-        assert_eq!(parse_rotation("Q : 0.7,0,0,0.7 | T : 8.4,12.4,1.0"), Some([0.7, 0.0, 0.0, 0.7]));
+        assert_eq!(
+            parse_rotation("Q : 0.7,0,0,0.7 | T : 8.4,12.4,1.0"),
+            Some([0.7, 0.0, 0.0, 0.7])
+        );
         assert_eq!(parse_rotation("T : 1,2,3"), None);
     }
 
     #[test]
     fn soc_points_read_tag_points_only() {
-        let tag = |id: &str| Element { tag: "Tag".into(), attrs: vec![("TagId".into(), id.into())], ..Default::default() };
-        let tags = Element { tag: "Tags".into(), children: vec![tag("t1"), tag("t2")], ..Default::default() };
-        let pt = Element { tag: "Entity".into(), attrs: vec![("EntityClass".into(), "HarvestableTagPoint".into()), ("Pos".into(), "1,2,3".into())], children: vec![tags], ..Default::default() };
-        let other = Element { tag: "Entity".into(), attrs: vec![("EntityClass".into(), "Light".into()), ("Pos".into(), "9,9,9".into())], ..Default::default() };
-        let root = Element { tag: "Entities".into(), children: vec![pt, other], ..Default::default() };
-        assert_eq!(soc_tag_points(&root), vec![([1.0, 2.0, 3.0], vec!["t1".to_string(), "t2".to_string()])]);
+        let tag = |id: &str| Element {
+            tag: "Tag".into(),
+            attrs: vec![("TagId".into(), id.into())],
+            ..Default::default()
+        };
+        let tags = Element {
+            tag: "Tags".into(),
+            children: vec![tag("t1"), tag("t2")],
+            ..Default::default()
+        };
+        let pt = Element {
+            tag: "Entity".into(),
+            attrs: vec![
+                ("EntityClass".into(), "HarvestableTagPoint".into()),
+                ("Pos".into(), "1,2,3".into()),
+            ],
+            children: vec![tags],
+            ..Default::default()
+        };
+        let other = Element {
+            tag: "Entity".into(),
+            attrs: vec![
+                ("EntityClass".into(), "Light".into()),
+                ("Pos".into(), "9,9,9".into()),
+            ],
+            ..Default::default()
+        };
+        let root = Element {
+            tag: "Entities".into(),
+            children: vec![pt, other],
+            ..Default::default()
+        };
+        assert_eq!(
+            soc_tag_points(&root),
+            vec![([1.0, 2.0, 3.0], vec!["t1".to_string(), "t2".to_string()])]
+        );
     }
 
     #[test]
     fn harvestable_entity_needs_a_config() {
         let mk = |tag: &str, attrs: Vec<(&str, &str)>, kids: Vec<Element>| Element {
             tag: tag.into(),
-            attrs: attrs.into_iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
+            attrs: attrs
+                .into_iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect(),
             text: String::new(),
             children: kids,
         };
-        let base = mk("looseSubConfigBase", vec![("multiConfigRef", "c41d5ac6-d30d-4423-b074-57b5f7231447")], vec![]);
+        let base = mk(
+            "looseSubConfigBase",
+            vec![("multiConfigRef", "c41d5ac6-d30d-4423-b074-57b5f7231447")],
+            vec![],
+        );
         let hc = mk("HarvestableComponent", vec![], vec![base]);
-        let oc = mk("EntityComponentObjectContainer", vec![("objectContainer", "ObjectContainers/x/y.socpak")], vec![]);
+        let oc = mk(
+            "EntityComponentObjectContainer",
+            vec![("objectContainer", "ObjectContainers/x/y.socpak")],
+            vec![],
+        );
         let props = mk("PropertiesDataCore", vec![], vec![oc, hc]);
-        let root = mk("Entity", vec![("Name", "lootable_0001"), ("Pos", "13,6,240"), ("EntityClass", "HarvestableStreamableObjectContainer")], vec![props]);
+        let root = mk(
+            "Entity",
+            vec![
+                ("Name", "lootable_0001"),
+                ("Pos", "13,6,240"),
+                ("EntityClass", "HarvestableStreamableObjectContainer"),
+            ],
+            vec![props],
+        );
         let f = harvestable_entity("Data/ObjectContainers/a.socpak", &root).unwrap();
-        assert_eq!((f.name.as_str(), f.pos, f.child.as_deref()), ("lootable_0001", [13.0, 6.0, 240.0], Some("ObjectContainers/x/y.socpak")));
-        let null = mk("looseSubConfigBase", vec![("subConfigRef", NULL_GUID)], vec![]);
-        let root2 = mk("Entity", vec![], vec![mk("HarvestableComponent", vec![], vec![null])]);
+        assert_eq!(
+            (f.name.as_str(), f.pos, f.child.as_deref()),
+            (
+                "lootable_0001",
+                [13.0, 6.0, 240.0],
+                Some("ObjectContainers/x/y.socpak")
+            )
+        );
+        let null = mk(
+            "looseSubConfigBase",
+            vec![("subConfigRef", NULL_GUID)],
+            vec![],
+        );
+        let root2 = mk(
+            "Entity",
+            vec![],
+            vec![mk("HarvestableComponent", vec![], vec![null])],
+        );
         assert!(harvestable_entity("c", &root2).is_none());
     }
 
@@ -1268,15 +1695,27 @@ mod tests {
     }
 
     fn tree() -> (HashMap<String, String>, HashMap<String, Vec<String>>) {
-        let names: HashMap<String, String> =
-            [("r", "LootGeneration"), ("l", "CanGenerateAsLoot"), ("lc", "Special"), ("x", "CanGenerateAsLoot"), ("o", "Lootable"), ("t", "Type"), ("h", "Helmet")]
-                .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect();
-        let ch: HashMap<String, Vec<String>> = [("r", vec!["l"]), ("l", vec!["lc"]), ("o", vec!["x"]), ("t", vec!["h"])]
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.iter().map(|y| y.to_string()).collect()))
-            .collect();
+        let names: HashMap<String, String> = [
+            ("r", "LootGeneration"),
+            ("l", "CanGenerateAsLoot"),
+            ("lc", "Special"),
+            ("x", "CanGenerateAsLoot"),
+            ("o", "Lootable"),
+            ("t", "Type"),
+            ("h", "Helmet"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let ch: HashMap<String, Vec<String>> = [
+            ("r", vec!["l"]),
+            ("l", vec!["lc"]),
+            ("o", vec!["x"]),
+            ("t", vec!["h"]),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.iter().map(|y| y.to_string()).collect()))
+        .collect();
         (names, ch)
     }
 
@@ -1288,7 +1727,11 @@ mod tests {
         assert_eq!(f["lc"], "LootGeneration.CanGenerateAsLoot.Special");
         assert_eq!(f["x"], "Lootable.CanGenerateAsLoot");
         assert_eq!(f["t"], "Type");
-        let hits: Vec<_> = f.iter().filter(|(_, v)| v.as_str() == LOOT_TAG).map(|(k, _)| k.as_str()).collect();
+        let hits: Vec<_> = f
+            .iter()
+            .filter(|(_, v)| v.as_str() == LOOT_TAG)
+            .map(|(k, _)| k.as_str())
+            .collect();
         assert_eq!(hits, vec!["l"]);
     }
 
@@ -1312,7 +1755,10 @@ mod tests {
         let (n, ch) = tree();
         let mut t = Tags::new(n.clone(), vec![]);
         t.full = full_names(&n, &ch);
-        assert_eq!(point_tag_names(&t, &["l".to_string(), "t".to_string()]), set(&[LOOT_TAG, "Type"]));
+        assert_eq!(
+            point_tag_names(&t, &["l".to_string(), "t".to_string()]),
+            set(&[LOOT_TAG, "Type"])
+        );
         let mut n2 = n.clone();
         n2.insert("m".into(), "SpawnPoint".into());
         n2.insert("hv".into(), "Harvestable".into());
@@ -1320,10 +1766,19 @@ mod tests {
         ch2.insert("hv".into(), vec!["m".into()]);
         let mut t2 = Tags::new(n2.clone(), vec![]);
         t2.full = full_names(&n2, &ch2);
-        assert_eq!(point_tag_names(&t2, &["m".to_string(), "t".to_string()]), set(&["Type"]));
+        assert_eq!(
+            point_tag_names(&t2, &["m".to_string(), "t".to_string()]),
+            set(&["Type"])
+        );
         // a config that requires the marker can never match; the default takes the point
-        let groups = vec![(false, vec!["Harvestable.SpawnPoint".to_string()]), (true, vec![])];
-        assert_eq!(pick_group(&groups, &point_tag_names(&t2, &["m".to_string()])), Some(1));
+        let groups = vec![
+            (false, vec!["Harvestable.SpawnPoint".to_string()]),
+            (true, vec![]),
+        ];
+        assert_eq!(
+            pick_group(&groups, &point_tag_names(&t2, &["m".to_string()])),
+            Some(1)
+        );
     }
 
     fn set(v: &[&str]) -> HashSet<String> {
@@ -1335,16 +1790,21 @@ mod tests {
         let no_fac = json!({"t": "tags", "pos": [], "neg": ["fac"]});
         let no_ev = json!({"t": "tags", "pos": [], "neg": ["ev"]});
         let orb = json!({"t": "tags", "pos": ["orb"], "neg": []});
-        let generic = json!({"t": "seq", "f": [{"or": false, "x": no_fac}, {"or": false, "x": no_ev}]});
+        let generic =
+            json!({"t": "seq", "f": [{"or": false, "x": no_fac}, {"or": false, "x": no_ev}]});
         assert!(filter_passes(&generic, &set(&["gun"])));
         assert!(!filter_passes(&generic, &set(&["gun", "ev"])));
         assert!(!filter_passes(&generic, &set(&["fac"])));
         // (no faction AND no event) OR orbageddon: an event-tagged item passes only through the OR term
-        let orbageddon = json!({"t": "seq", "f": [{"or": false, "x": generic.clone()}, {"or": true, "x": orb}]});
+        let orbageddon =
+            json!({"t": "seq", "f": [{"or": false, "x": generic.clone()}, {"or": true, "x": orb}]});
         assert!(filter_passes(&orbageddon, &set(&["ev", "orb"])));
         assert!(!filter_passes(&orbageddon, &set(&["ev"])));
         // positive tags are ALL required; an empty sequence and an unknown type reject
-        assert!(!filter_passes(&json!({"t": "tags", "pos": ["a", "b"], "neg": []}), &set(&["a"])));
+        assert!(!filter_passes(
+            &json!({"t": "tags", "pos": ["a", "b"], "neg": []}),
+            &set(&["a"])
+        ));
         assert!(!filter_passes(&json!({"t": "seq", "f": []}), &set(&[])));
         assert!(!filter_passes(&json!({"t": "unknown"}), &set(&[])));
     }
@@ -1353,9 +1813,20 @@ mod tests {
     fn most_specific_config_wins_over_file_order() {
         let g = |d: bool, t: &[&str]| (d, t.iter().map(|x| x.to_string()).collect::<Vec<_>>());
         // file order: broad config first; the two-tag config must still win when the point carries both
-        let groups = vec![g(false, &["Harvestable.SpawnPoint"]), g(false, &["Harvestable.SpawnPoint", "Big"]), g(false, &[]), g(true, &[])];
-        assert_eq!(pick_group(&groups, &set(&["Harvestable.SpawnPoint", "Big"])), Some(1));
-        assert_eq!(pick_group(&groups, &set(&["Harvestable.SpawnPoint"])), Some(0));
+        let groups = vec![
+            g(false, &["Harvestable.SpawnPoint"]),
+            g(false, &["Harvestable.SpawnPoint", "Big"]),
+            g(false, &[]),
+            g(true, &[]),
+        ];
+        assert_eq!(
+            pick_group(&groups, &set(&["Harvestable.SpawnPoint", "Big"])),
+            Some(1)
+        );
+        assert_eq!(
+            pick_group(&groups, &set(&["Harvestable.SpawnPoint"])),
+            Some(0)
+        );
         // ties keep authoring order; a tagless non-default config is ignored; no match falls to the default
         let tie = vec![g(false, &["a"]), g(false, &["b"]), g(true, &[])];
         assert_eq!(pick_group(&tie, &set(&["a", "b"])), Some(0));
@@ -1367,12 +1838,28 @@ mod tests {
     /// the whole class population, not only on the slots' crates).  Skips without the archive.
     #[test]
     fn real_archive_class_loot_population() {
-        let Ok(path) = std::env::var("P4K_PATH") else { return };
-        let Ok(p4k) = P4k::open(std::path::Path::new(&path)) else { return };
-        let Ok(items) = ItemMaterials::load(&p4k) else { return };
+        let Ok(path) = std::env::var("P4K_PATH") else {
+            return;
+        };
+        let Ok(p4k) = P4k::open(std::path::Path::new(&path)) else {
+            return;
+        };
+        let Ok(items) = ItemMaterials::load(&p4k) else {
+            return;
+        };
         let Some(d) = items.datacore() else { return };
-        let r = Reader { items: &items, d, tags: Tags::new(HashMap::new(), vec![]), fills: RefCell::default() };
-        let names: Vec<String> = d.record_index().keys().filter(|n| n.starts_with(ENTITY)).cloned().collect();
+        let r = Reader {
+            items: &items,
+            d,
+            tags: Tags::new(HashMap::new(), vec![]),
+            fills: RefCell::default(),
+        };
+        let names: Vec<String> = d
+            .record_index()
+            .keys()
+            .filter(|n| n.starts_with(ENTITY))
+            .cloned()
+            .collect();
         let (mut with_loot, mut with_fixed, mut with_cfg, mut unresolved) = (0, 0, 0, 0);
         let mut examples = vec![];
         for n in &names {
@@ -1394,7 +1881,11 @@ mod tests {
 
     #[test]
     fn ancestors_close_over_the_children_lists() {
-        let ch: HashMap<String, Vec<String>> = [("type", vec!["armor", "weapon"]), ("armor", vec!["helmet"])].iter().map(|(k, v)| (k.to_string(), v.iter().map(|x| x.to_string()).collect())).collect();
+        let ch: HashMap<String, Vec<String>> =
+            [("type", vec!["armor", "weapon"]), ("armor", vec!["helmet"])]
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.iter().map(|x| x.to_string()).collect()))
+                .collect();
         let a = ancestors_of(&ch);
         let mut h = a["helmet"].clone();
         h.sort();
@@ -1407,24 +1898,75 @@ mod tests {
     /// with the default tag mode, and the survey of empty entries per mode is printed.  Skips without the archive.
     #[test]
     fn real_archive_security_outpost_pools_are_not_empty() {
-        let Ok(path) = std::env::var("P4K_PATH") else { return };
-        let Ok(p4k) = P4k::open(std::path::Path::new(&path)) else { return };
-        let Ok(items) = ItemMaterials::load(&p4k) else { return };
+        let Ok(path) = std::env::var("P4K_PATH") else {
+            return;
+        };
+        let Ok(p4k) = P4k::open(std::path::Path::new(&path)) else {
+            return;
+        };
+        let Ok(items) = ItemMaterials::load(&p4k) else {
+            return;
+        };
         let Some(d) = items.datacore() else { return };
         for (label, mode) in [
-            ("explicit + volume rule", TagMode { ancestors: false, volume: true, admission: false }),
-            ("ancestors, no volume rule", TagMode { ancestors: true, volume: false, admission: false }),
-            ("ancestors + volume rule, no admission", TagMode { ancestors: true, volume: true, admission: false }),
-            ("ancestors + volume + admission (default)", TagMode::default()),
+            (
+                "explicit + volume rule",
+                TagMode {
+                    ancestors: false,
+                    volume: true,
+                    admission: false,
+                },
+            ),
+            (
+                "ancestors, no volume rule",
+                TagMode {
+                    ancestors: true,
+                    volume: false,
+                    admission: false,
+                },
+            ),
+            (
+                "ancestors + volume rule, no admission",
+                TagMode {
+                    ancestors: true,
+                    volume: true,
+                    admission: false,
+                },
+            ),
+            (
+                "ancestors + volume + admission (default)",
+                TagMode::default(),
+            ),
         ] {
-            let r = Reader { items: &items, d, tags: read_tags_mode(d, mode), fills: RefCell::default() };
+            let r = Reader {
+                items: &items,
+                d,
+                tags: read_tags_mode(d, mode),
+                fills: RefCell::default(),
+            };
             let mut wanted = HashSet::new();
             wanted.insert("LootTable.SecurityOutpost_Loot".to_string());
             let tb = tables(&r, &wanted);
-            let ents: Vec<&Value> = arr(g(&tb["LootTable.SecurityOutpost_Loot"], "arch")).iter().flat_map(|a| arr(g(g(a, "body"), "entries"))).collect();
+            let ents: Vec<&Value> = arr(g(&tb["LootTable.SecurityOutpost_Loot"], "arch"))
+                .iter()
+                .flat_map(|a| arr(g(g(a, "body"), "entries")))
+                .collect();
             let empty = ents.iter().filter(|e| e["n"].as_u64() == Some(0)).count();
-            eprintln!("{}: SecurityOutpost entries {} empty {} sizes {:?}", label, ents.len(), empty, ents.iter().map(|e| e["n"].as_u64().unwrap_or(0)).collect::<Vec<_>>());
-            let all: HashSet<String> = d.record_index().keys().filter(|n| n.starts_with("LootTable.") || n.starts_with("LootTableV3Record.")).cloned().collect();
+            eprintln!(
+                "{}: SecurityOutpost entries {} empty {} sizes {:?}",
+                label,
+                ents.len(),
+                empty,
+                ents.iter()
+                    .map(|e| e["n"].as_u64().unwrap_or(0))
+                    .collect::<Vec<_>>()
+            );
+            let all: HashSet<String> = d
+                .record_index()
+                .keys()
+                .filter(|n| n.starts_with("LootTable.") || n.starts_with("LootTableV3Record."))
+                .cloned()
+                .collect();
             let tb = tables(&r, &all);
             let (mut n, mut e0) = (0, 0);
             for tt in tb.as_object().unwrap().values() {
@@ -1435,8 +1977,20 @@ mod tests {
                     }
                 }
             }
-            eprintln!("{}: indexed {} classes, not lootable {}, loot tag found {}", label, r.tags.n_items(), r.tags.excluded_not_lootable, r.tags.loot_tag_found);
-            eprintln!("{}: all {} tables, {} entries, {} empty", label, all.len(), n, e0);
+            eprintln!(
+                "{}: indexed {} classes, not lootable {}, loot tag found {}",
+                label,
+                r.tags.n_items(),
+                r.tags.excluded_not_lootable,
+                r.tags.loot_tag_found
+            );
+            eprintln!(
+                "{}: all {} tables, {} entries, {} empty",
+                label,
+                all.len(),
+                n,
+                e0
+            );
             if mode.ancestors && mode.volume {
                 assert!(!ents.is_empty() && empty == 0);
             }
@@ -1447,12 +2001,26 @@ mod tests {
     /// group changed because the two markers are no longer added).  Admission must not empty more pools than the ancestor-only index.
     #[test]
     fn real_archive_index_admission_and_point_rule() {
-        let Ok(path) = std::env::var("P4K_PATH") else { return };
-        let Ok(p4k) = P4k::open(std::path::Path::new(&path)) else { return };
-        let Ok(items) = ItemMaterials::load(&p4k) else { return };
+        let Ok(path) = std::env::var("P4K_PATH") else {
+            return;
+        };
+        let Ok(p4k) = P4k::open(std::path::Path::new(&path)) else {
+            return;
+        };
+        let Ok(items) = ItemMaterials::load(&p4k) else {
+            return;
+        };
         let mut empty = vec![];
         for adm in [false, true] {
-            let j = build_mode(&items, &p4k, TagMode { ancestors: true, volume: true, admission: adm });
+            let j = build_mode(
+                &items,
+                &p4k,
+                TagMode {
+                    ancestors: true,
+                    volume: true,
+                    admission: adm,
+                },
+            );
             let st = &j["stats"];
             eprintln!(
                 "admission {}: indexed {} not_lootable {} entries {} empty {} points {} changed {} unmatched {}",
@@ -1461,6 +2029,10 @@ mod tests {
             );
             empty.push(st["pool_entries_empty"].as_u64().unwrap_or(0));
         }
-        assert!(empty[1] <= empty[0] + 5, "admission empties pools: {:?}", empty);
+        assert!(
+            empty[1] <= empty[0] + 5,
+            "admission empties pools: {:?}",
+            empty
+        );
     }
 }

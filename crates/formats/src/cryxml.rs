@@ -29,7 +29,10 @@ pub struct Element {
 
 impl Element {
     pub fn get(&self, key: &str) -> Option<&str> {
-        self.attrs.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+        self.attrs
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
     }
 
     /// First child with this tag.
@@ -68,9 +71,17 @@ impl<'a> Reader<'a> {
     fn string(&self, offset: u32) -> Result<String> {
         let start = self.str_off + offset as usize;
         let limit = (self.str_off + self.str_size).min(self.d.len());
-        let hay = self.d.get(start..limit).ok_or_else(|| Error::msg("ValueError: string offset out of range"))?;
-        let end = hay.iter().position(|&b| b == 0).ok_or_else(|| Error::msg("ValueError: subsection not found"))?;
-        std::str::from_utf8(&hay[..end]).map(str::to_owned).map_err(|e| Error::msg(format!("UnicodeDecodeError: {}", e)))
+        let hay = self
+            .d
+            .get(start..limit)
+            .ok_or_else(|| Error::msg("ValueError: string offset out of range"))?;
+        let end = hay
+            .iter()
+            .position(|&b| b == 0)
+            .ok_or_else(|| Error::msg("ValueError: subsection not found"))?;
+        std::str::from_utf8(&hay[..end])
+            .map(str::to_owned)
+            .map_err(|e| Error::msg(format!("UnicodeDecodeError: {}", e)))
     }
 
     fn node(&self, index: usize, depth: usize) -> Result<Element> {
@@ -108,18 +119,27 @@ impl<'a> Reader<'a> {
             let ci = u32_at(self.d, self.child_off + 4 * i)? as usize;
             children.push(self.node(ci, depth + 1)?);
         }
-        Ok(Element { tag, attrs, text: content, children })
+        Ok(Element {
+            tag,
+            attrs,
+            text: content,
+            children,
+        })
     }
 }
 
 /// The root element of a CryXmlB document.
 pub fn parse(data: &[u8]) -> Result<Element> {
     if data.len() < HEADER {
-        return Err(Error::msg("ValueError: File is not a binary XML file (file size is too small)."));
+        return Err(Error::msg(
+            "ValueError: File is not a binary XML file (file size is too small).",
+        ));
     }
     if &data[..7] != b"CryXmlB" || data[7] != 0 {
         if data[0] == b'<' {
-            return Err(Error::msg("plain-text XML is not supported by the Rust reader"));
+            return Err(Error::msg(
+                "plain-text XML is not supported by the Rust reader",
+            ));
         }
         return Err(Error::msg("ParseError: Invalid CryXmlB Signature"));
     }
@@ -164,8 +184,15 @@ mod tests {
             v.extend([0u8; 4]);
             v
         };
-        let nodes = [node(0, 22, 1, 1, NO_PARENT, 0, 0), node(9, 17, 1, 0, 0, 1, 1)].concat();
-        let attrs: Vec<u8> = [5u32, 7, 13, 15].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let nodes = [
+            node(0, 22, 1, 1, NO_PARENT, 0, 0),
+            node(9, 17, 1, 0, 0, 1, 1),
+        ]
+        .concat();
+        let attrs: Vec<u8> = [5u32, 7, 13, 15]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
         let child: Vec<u8> = 1u32.to_le_bytes().to_vec();
         let mut hdr = b"CryXmlB\0".to_vec();
         let nt = HEADER as u32;

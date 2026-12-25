@@ -47,7 +47,9 @@ impl R16 {
     pub fn new(w: usize, h: usize, v: Vec<u16>) -> R16 {
         let mut mips: Vec<R16> = vec![];
         loop {
-            let last = mips.last().map_or((w, h, v.as_slice()), |m| (m.w, m.h, m.v.as_slice()));
+            let last = mips
+                .last()
+                .map_or((w, h, v.as_slice()), |m| (m.w, m.h, m.v.as_slice()));
             match halve(last.0, last.1, last.2) {
                 Some(next) => mips.push(next),
                 None => break,
@@ -60,7 +62,17 @@ impl R16 {
         if w == 0 || h == 0 || bytes.len() < w * h * 2 {
             return None;
         }
-        Some(R16::new(w, h, bytes.as_chunks::<2>().0.iter().take(w * h).map(|c| u16::from_le_bytes([c[0], c[1]])).collect()))
+        Some(R16::new(
+            w,
+            h,
+            bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .take(w * h)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect(),
+        ))
     }
 
     /// The image `level` halvings down (0 is the image itself), `None` past the chain.
@@ -95,7 +107,11 @@ impl R16 {
     fn bilinear(&self, x: f64, y: f64) -> f64 {
         let (x0, y0) = (x.floor(), y.floor());
         let (fx, fy) = (x - x0, y - y0);
-        let at = |i: i64, j: i64| self.v[j.rem_euclid(self.h as i64) as usize * self.w + i.rem_euclid(self.w as i64) as usize] as f64 / R16_MAX;
+        let at = |i: i64, j: i64| {
+            self.v[j.rem_euclid(self.h as i64) as usize * self.w
+                + i.rem_euclid(self.w as i64) as usize] as f64
+                / R16_MAX
+        };
         let (i, j) = (x0 as i64, y0 as i64);
         let top = at(i, j) * (1.0 - fx) + at(i + 1, j) * fx;
         let bot = at(i, j + 1) * (1.0 - fx) + at(i + 1, j + 1) * fx;
@@ -131,11 +147,19 @@ fn halve(w: usize, h: usize, v: &[u16]) -> Option<R16> {
     let mut out = Vec::with_capacity(hw * hh);
     for j in 0..hh {
         for i in 0..hw {
-            let s: u32 = [(0, 0), (1, 0), (0, 1), (1, 1)].iter().map(|(dx, dy)| v[(2 * j + dy) * w + 2 * i + dx] as u32).sum();
+            let s: u32 = [(0, 0), (1, 0), (0, 1), (1, 1)]
+                .iter()
+                .map(|(dx, dy)| v[(2 * j + dy) * w + 2 * i + dx] as u32)
+                .sum();
             out.push(((s + 2) / 4) as u16);
         }
     }
-    Some(R16 { w: hw, h: hh, v: out, mips: vec![] })
+    Some(R16 {
+        w: hw,
+        h: hh,
+        v: out,
+        mips: vec![],
+    })
 }
 
 fn smootherstep(f: f64) -> f64 {
@@ -144,13 +168,18 @@ fn smootherstep(f: f64) -> f64 {
 
 /// The engine's planet UV of a unit direction (the axis is +z).
 pub fn planet_uv(d: [f64; 3]) -> (f64, f64) {
-    (0.5 + (-d[1]).atan2(-d[0]) / (2.0 * PI), 0.5 - d[2].clamp(-1.0, 1.0).asin() / PI)
+    (
+        0.5 + (-d[1]).atan2(-d[0]) / (2.0 * PI),
+        0.5 - d[2].clamp(-1.0, 1.0).asin() / PI,
+    )
 }
 
 impl HeightField {
     /// The global map term, metres.
     pub fn base(&self, u: f64, v: f64) -> f64 {
-        let e = self.elev.bilinear(u * self.elev.w as f64, v * self.elev.h as f64);
+        let e = self
+            .elev
+            .bilinear(u * self.elev.w as f64, v * self.elev.h as f64);
         (e - self.negative_offset) * self.scale_h
     }
 
@@ -163,17 +192,26 @@ impl HeightField {
         }
         let hs = sh as f64 / self.fractal_scale;
         // a tile repeats `hs` times over the half turn of latitude (the first axis is stretched to match), so a footprint covers this many texels
-        let lod = |side: usize| ((hs * footprint / PI * side as f64).max(1.0).log2() + MIP_BIAS).max(0.0);
-        self.blend_tiles(d, u, v, |class, x, y| match self.tiles.get(class).and_then(|t| t.as_deref()) {
-            Some(t) => (t.sample_lod(x, y, lod(t.w)) - 0.5) * TILE_SPAN_M,
-            None => 0.0,
+        let lod =
+            |side: usize| ((hs * footprint / PI * side as f64).max(1.0).log2() + MIP_BIAS).max(0.0);
+        self.blend_tiles(d, u, v, |class, x, y| {
+            match self.tiles.get(class).and_then(|t| t.as_deref()) {
+                Some(t) => (t.sample_lod(x, y, lod(t.w)) - 0.5) * TILE_SPAN_M,
+                None => 0.0,
+            }
         }) * self.g_scale
     }
 
     /// The engine's blend of a picture that each class has over its own tile: `sample(class, x, y)` reads the picture of a class at
     /// tile coordinates (1.0 is once over it, wrapped by the reader). The four splat texels around `(u, v)` are mixed with their
     /// random offsets, in the equirectangular and the paraboloid set by the pole weight. 0 when the body has no splat.
-    pub fn blend_tiles(&self, d: [f64; 3], u: f64, v: f64, sample: impl Fn(usize, f64, f64) -> f64) -> f64 {
+    pub fn blend_tiles(
+        &self,
+        d: [f64; 3],
+        u: f64,
+        v: f64,
+        sample: impl Fn(usize, f64, f64) -> f64,
+    ) -> f64 {
         let (sw, sh) = self.splat;
         if sw == 0 || sh == 0 || self.classes.len() != sw * sh || self.fractal_scale == 0.0 {
             return 0.0;
@@ -181,13 +219,21 @@ impl HeightField {
         let hs = sh as f64 / self.fractal_scale;
         let (sx, sy) = (u * sw as f64, v * sh as f64);
         let (x0, y0) = (sx.floor(), sy.floor());
-        let (wx, wy) = if self.eco_blending { (smootherstep(sx - x0), smootherstep(sy - y0)) } else { (0.0, 0.0) };
+        let (wx, wy) = if self.eco_blending {
+            (smootherstep(sx - x0), smootherstep(sy - y0))
+        } else {
+            (0.0, 0.0)
+        };
         let corners = [(0i64, 0i64), (1, 0), (0, 1), (1, 1)].map(|(dx, dy)| {
-            let i = (x0 as i64 + dx).rem_euclid(sw as i64) as usize + (y0 as i64 + dy).rem_euclid(sh as i64) as usize * sw;
+            let i = (x0 as i64 + dx).rem_euclid(sw as i64) as usize
+                + (y0 as i64 + dy).rem_euclid(sh as i64) as usize * sw;
             let off = match self.offsets.get(i) {
                 Some(&b) if self.eco_blending => {
                     if self.offsets_2d {
-                        ((b & NIBBLE_MASK) as f64 / NIBBLE_STEPS, (b >> 4) as f64 / NIBBLE_STEPS)
+                        (
+                            (b & NIBBLE_MASK) as f64 / NIBBLE_STEPS,
+                            (b >> 4) as f64 / NIBBLE_STEPS,
+                        )
                     } else {
                         (b as f64 / BYTE_STEPS, b as f64 / BYTE_STEPS)
                     }
@@ -203,11 +249,22 @@ impl HeightField {
             r0 * (1.0 - wy) + r1 * wy
         };
         let pole = (POLE_GAIN * d[2] * d[2] - POLE_BIAS).clamp(0.0, 1.0);
-        let eq = if pole < 1.0 { set((EQUIRECT_STRETCH * hs * u).abs(), (hs * v).abs()) } else { 0.0 };
+        let eq = if pole < 1.0 {
+            set((EQUIRECT_STRETCH * hs * u).abs(), (hs * v).abs())
+        } else {
+            0.0
+        };
         let para = if pole > 0.0 {
-            let k = if self.offsets_2d { PARABOLOID_GROW } else { 1.0 };
+            let k = if self.offsets_2d {
+                PARABOLOID_GROW
+            } else {
+                1.0
+            };
             let q = d[2].abs() + 1.0;
-            set((hs * (d[0] / q * 0.5 + 0.5) * k).abs(), (hs * (d[1] / q * 0.5 + 0.5) * k).abs())
+            set(
+                (hs * (d[0] / q * 0.5 + 0.5) * k).abs(),
+                (hs * (d[1] / q * 0.5 + 0.5) * k).abs(),
+            )
         } else {
             0.0
         };
@@ -230,8 +287,16 @@ impl HeightField {
 pub fn tangent_frame(a: [f64; 3]) -> ([f64; 3], [f64; 3]) {
     let e = [-a[1], a[0], 0.0];
     let l = (e[0] * e[0] + e[1] * e[1]).sqrt();
-    let e = if l < POLE_EPSILON { [0.0, 1.0, 0.0] } else { [e[0] / l, e[1] / l, 0.0] };
-    let n = [a[1] * e[2] - a[2] * e[1], a[2] * e[0] - a[0] * e[2], a[0] * e[1] - a[1] * e[0]];
+    let e = if l < POLE_EPSILON {
+        [0.0, 1.0, 0.0]
+    } else {
+        [e[0] / l, e[1] / l, 0.0]
+    };
+    let n = [
+        a[1] * e[2] - a[2] * e[1],
+        a[2] * e[0] - a[0] * e[2],
+        a[0] * e[1] - a[1] * e[0],
+    ];
     (e, n)
 }
 
@@ -285,7 +350,13 @@ mod tests {
 
     #[test]
     fn a_mip_holds_the_mean_of_its_texels() {
-        let t = R16::new(4, 4, (0..16).map(|i| if i % 2 == 0 { 0 } else { 40000 }).collect());
+        let t = R16::new(
+            4,
+            4,
+            (0..16)
+                .map(|i| if i % 2 == 0 { 0 } else { 40000 })
+                .collect(),
+        );
         assert_eq!(t.mips.len(), 2);
         assert_eq!(t.mips[0].v, vec![20000; 4]);
         assert!((t.sample_lod(0.3, 0.6, 1.0) - 20000.0 / R16_MAX).abs() < 1e-9);
@@ -298,31 +369,62 @@ mod tests {
     #[test]
     fn a_wide_footprint_smooths_the_detail_and_a_zero_one_does_not() {
         let mut f = field();
-        let mut t = R16::new(64, 64, (0..64 * 64).map(|i| if (i % 64) % 2 == 0 { 0 } else { 65535 }).collect());
+        let mut t = R16::new(
+            64,
+            64,
+            (0..64 * 64)
+                .map(|i| if (i % 64) % 2 == 0 { 0 } else { 65535 })
+                .collect(),
+        );
         t.v[0] = 0;
         f.tiles[0] = Some(Arc::new(t));
         f.fractal_scale = 1.0;
         let (d, u, v) = ([1.0, 0.0, 0.0], 0.1003, 0.5);
         let sharp = f.detail(d, u, v, 0.0);
         let smooth = f.detail(d, u, v, 0.05);
-        assert!(sharp.abs() > 100.0, "the stripes are full height in the tile: {sharp}");
-        assert!(smooth.abs() < 30.0, "a wide footprint reads the mean: {smooth}");
+        assert!(
+            sharp.abs() > 100.0,
+            "the stripes are full height in the tile: {sharp}"
+        );
+        assert!(
+            smooth.abs() < 30.0,
+            "a wide footprint reads the mean: {smooth}"
+        );
     }
 
     #[test]
     fn a_coarse_sample_is_nearer_the_mean_of_its_cell_than_a_point_sample() {
         let mut f = field();
         // a tile of fine ripples (period 3 texels) over a slow ramp
-        let t = R16::new(64, 64, (0..64 * 64).map(|i| (20000 + (i % 64) * 300 + if (i % 64) % 3 == 0 { 9000 } else { 0 }) as u16).collect());
+        let t = R16::new(
+            64,
+            64,
+            (0..64 * 64)
+                .map(|i| (20000 + (i % 64) * 300 + if (i % 64) % 3 == 0 { 9000 } else { 0 }) as u16)
+                .collect(),
+        );
         f.tiles[0] = Some(Arc::new(t));
         f.fractal_scale = 1.0;
         let (d, u, v) = ([1.0, 0.0, 0.0], 0.1003, 0.5);
         // the half turn holds `hs` tiles of 64 texels: this footprint is about 12 texels wide
         let footprint = PI * 12.0 / (f.splat.1 as f64 / f.fractal_scale * 64.0);
-        let mean: f64 = (0..24).map(|i| f.detail(d, u + (i as f64 - 11.5) * footprint / 24.0 / (2.0 * PI), v, 0.0)).sum::<f64>() / 24.0;
+        let mean: f64 = (0..24)
+            .map(|i| {
+                f.detail(
+                    d,
+                    u + (i as f64 - 11.5) * footprint / 24.0 / (2.0 * PI),
+                    v,
+                    0.0,
+                )
+            })
+            .sum::<f64>()
+            / 24.0;
         let point = (f.detail(d, u, v, 0.0) - mean).abs();
         let mip = (f.detail(d, u, v, footprint) - mean).abs();
-        assert!(mip < point, "the filtered sample ({mip}) should be nearer the mean than the point sample ({point})");
+        assert!(
+            mip < point,
+            "the filtered sample ({mip}) should be nearer the mean than the point sample ({point})"
+        );
     }
 
     #[test]

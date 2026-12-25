@@ -39,7 +39,10 @@ pub fn to_world(pos: V3, heading: f64, local: V3) -> V3 {
 }
 
 pub fn to_local(pos: V3, heading: f64, p: V3) -> V3 {
-    let r = rot2([p[0] - pos[0], p[1] - pos[1]], -(heading - std::f64::consts::FRAC_PI_2));
+    let r = rot2(
+        [p[0] - pos[0], p[1] - pos[1]],
+        -(heading - std::f64::consts::FRAC_PI_2),
+    );
     [r[0], r[1], p[2] - pos[2]]
 }
 
@@ -48,7 +51,11 @@ fn col(w: &[f64; 12], j: usize) -> V3 {
 }
 
 fn xf(m: &[f64; 12], p: V3) -> V3 {
-    [m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3], m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7], m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11]]
+    [
+        m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3],
+        m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7],
+        m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11],
+    ]
 }
 
 /// A mattress box: centre, top z, unit long axis (x, y), long / wide extents.
@@ -82,16 +89,31 @@ pub fn mattress_slab(nodes: &[Node], near: Option<V3>, loose: bool) -> Option<Sl
             axes[j] = [c[0] / ln, c[1] / ln, c[2] / ln];
         }
         let mut order = [0usize, 1, 2];
-        order.sort_by(|&a, &b| ext[a].partial_cmp(&ext[b]).unwrap_or(std::cmp::Ordering::Equal));
+        order.sort_by(|&a, &b| {
+            ext[a]
+                .partial_cmp(&ext[b])
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         let (thin, wide, long_) = (order[0], order[1], order[2]);
-        let (lo_long, lo_wide) = if loose { (1.0, 0.3) } else { (SLAB_LONG[0], SLAB_WIDE[0]) };
-        if ext[thin] > SLAB_THIN || !(lo_long <= ext[long_] && ext[long_] <= SLAB_LONG[1]) || !(lo_wide <= ext[wide] && ext[wide] <= SLAB_WIDE[1]) {
+        let (lo_long, lo_wide) = if loose {
+            (1.0, 0.3)
+        } else {
+            (SLAB_LONG[0], SLAB_WIDE[0])
+        };
+        if ext[thin] > SLAB_THIN
+            || !(lo_long <= ext[long_] && ext[long_] <= SLAB_LONG[1])
+            || !(lo_wide <= ext[wide] && ext[wide] <= SLAB_WIDE[1])
+        {
             continue;
         }
         if axes[thin][2].abs() < 0.9 || axes[long_][2].abs() > 0.35 {
             continue;
         }
-        let mid = [(b[0] + b[3]) / 2.0, (b[1] + b[4]) / 2.0, (b[2] + b[5]) / 2.0];
+        let mid = [
+            (b[0] + b[3]) / 2.0,
+            (b[1] + b[4]) / 2.0,
+            (b[2] + b[5]) / 2.0,
+        ];
         let w = &n.world;
         let c = [
             w[0] * mid[0] + w[1] * mid[1] + w[2] * mid[2] + w[3],
@@ -103,7 +125,13 @@ pub fn mattress_slab(nodes: &[Node], near: Option<V3>, loose: bool) -> Option<Sl
         if ln == 0.0 {
             ln = 1.0;
         }
-        let slab = Slab { c, top: c[2] + ext[thin] / 2.0, ax: [a[0] / ln, a[1] / ln], long: ext[long_], wide: ext[wide] };
+        let slab = Slab {
+            c,
+            top: c[2] + ext[thin] / 2.0,
+            ax: [a[0] / ln, a[1] / ln],
+            long: ext[long_],
+            wide: ext[wide],
+        };
         found.push(slab);
         if best.is_none_or(|bs| slab.long * slab.wide > bs.long * bs.wide) {
             best = Some(slab);
@@ -151,11 +179,28 @@ pub fn bed_block(nodes: &[Node]) -> Option<Slab> {
         let ext = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
         let mut horiz = [ext[0], ext[1]];
         horiz.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        if ext[2] > 1.0 || !(SLAB_LONG[0] <= horiz[1] && horiz[1] <= SLAB_LONG[1]) || !(SLAB_WIDE[0] <= horiz[0] && horiz[0] <= SLAB_WIDE[1]) {
+        if ext[2] > 1.0
+            || !(SLAB_LONG[0] <= horiz[1] && horiz[1] <= SLAB_LONG[1])
+            || !(SLAB_WIDE[0] <= horiz[0] && horiz[0] <= SLAB_WIDE[1])
+        {
             continue;
         }
-        let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0];
-        let slab = Slab { c, top: hi[2], ax: if ext[0] >= ext[1] { [1.0, 0.0] } else { [0.0, 1.0] }, long: horiz[1], wide: horiz[0] };
+        let c = [
+            (lo[0] + hi[0]) / 2.0,
+            (lo[1] + hi[1]) / 2.0,
+            (lo[2] + hi[2]) / 2.0,
+        ];
+        let slab = Slab {
+            c,
+            top: hi[2],
+            ax: if ext[0] >= ext[1] {
+                [1.0, 0.0]
+            } else {
+                [0.0, 1.0]
+            },
+            long: horiz[1],
+            wide: horiz[0],
+        };
         if best.is_none_or(|bs| slab.long * slab.wide > bs.long * bs.wide) {
             best = Some(slab);
         }
@@ -168,7 +213,10 @@ pub fn slab_frame(slab: &Slab, entry_xy: [f64; 2]) -> (V3, f64) {
     let ax = slab.ax;
     let d = (entry_xy[0] - slab.c[0]) * ax[0] + (entry_xy[1] - slab.c[1]) * ax[1];
     let sign = if d >= 0.0 { 1.0 } else { -1.0 };
-    ([slab.c[0], slab.c[1], slab.top], (ax[1] * sign).atan2(ax[0] * sign))
+    (
+        [slab.c[0], slab.c[1], slab.top],
+        (ax[1] * sign).atan2(ax[0] * sign),
+    )
 }
 
 /// The lying pose of a body whose World root is at `pos` heading `heading`.
@@ -179,7 +227,11 @@ pub struct LiePose {
 }
 
 pub fn lie_pose(pos: V3, heading: f64) -> LiePose {
-    LiePose { eye: to_world(pos, heading, LIE_EYE), yaw: heading, pitch: LIE_LOOK[2].clamp(-1.0, 1.0).asin() }
+    LiePose {
+        eye: to_world(pos, heading, LIE_EYE),
+        yaw: heading,
+        pitch: LIE_LOOK[2].clamp(-1.0, 1.0).asin(),
+    }
 }
 
 /// 'l' / 'r' / 'b': from which side of the lying body the point `p` enters.
@@ -260,7 +312,11 @@ fn world_slab(slab: Option<Slab>, m: &[f64; 12]) -> Option<(V3, f64, [f64; 2])> 
     let s = slab?;
     let c = xf(m, s.c);
     let sc = (m[8] * m[8] + m[9] * m[9] + m[10] * m[10]).sqrt();
-    Some((c, c[2] + (s.top - s.c[2]) * sc, rot2(s.ax, m[4].atan2(m[0]))))
+    Some((
+        c,
+        c[2] + (s.top - s.c[2]) * sc,
+        rot2(s.ax, m[4].atan2(m[0])),
+    ))
 }
 
 /// The bed description of a seat: `modes`, `main`, `lie` (helper), `sit` (helper or None), `inferred`.
@@ -315,12 +371,27 @@ pub fn lie_feed(nodes: &[Node], bed: &BedInfo, matrix: &[f64; 12], exit_: V3) ->
         pos = [a[3], a[7], a[11]];
         heading = (a[7] - b[7]).atan2(a[3] - b[3]);
         mode = "slots";
-    } else if sw.is_some() || world_slab(mattress_slab(nodes, None, true).or_else(|| bed_block(nodes)), matrix).is_some() {
+    } else if sw.is_some()
+        || world_slab(
+            mattress_slab(nodes, None, true).or_else(|| bed_block(nodes)),
+            matrix,
+        )
+        .is_some()
+    {
         if sw.is_none() {
-            sw = world_slab(mattress_slab(nodes, None, true).or_else(|| bed_block(nodes)), matrix);
+            sw = world_slab(
+                mattress_slab(nodes, None, true).or_else(|| bed_block(nodes)),
+                matrix,
+            );
         }
         let (c, top, ax) = sw.unwrap();
-        let s = Slab { c, top, ax, long: 0.0, wide: 0.0 };
+        let s = Slab {
+            c,
+            top,
+            ax,
+            long: 0.0,
+            wide: 0.0,
+        };
         let (p, h) = slab_frame(&s, entry_xy);
         pos = p;
         heading = h;
@@ -338,7 +409,10 @@ pub fn lie_feed(nodes: &[Node], bed: &BedInfo, matrix: &[f64; 12], exit_: V3) ->
     let mut hw = 0.5;
     if let Some(bx) = render_box(nodes, matrix) {
         let lb = local_box(&bx, pos, heading);
-        out["box"] = json!([lb[0].iter().map(|v| round_n(*v, 3)).collect::<Vec<_>>(), lb[1].iter().map(|v| round_n(*v, 3)).collect::<Vec<_>>()]);
+        out["box"] = json!([
+            lb[0].iter().map(|v| round_n(*v, 3)).collect::<Vec<_>>(),
+            lb[1].iter().map(|v| round_n(*v, 3)).collect::<Vec<_>>()
+        ]);
         hw = (0.35f64).max((1.2f64).min((lb[1][0] - lb[0][0]) / 2.0));
     }
     if let Some((_, top, _)) = sw {
@@ -350,7 +424,13 @@ pub fn lie_feed(nodes: &[Node], bed: &BedInfo, matrix: &[f64; 12], exit_: V3) ->
         let a = compose(matrix, &pil.world);
         let b = compose(matrix, &mat.world);
         let d = -((a[3] - b[3]) * heading.cos() + (a[7] - b[7]) * heading.sin());
-        out["pillow"] = json!(if d > 0.05 { 1 } else if d < -0.05 { -1 } else { 0 });
+        out["pillow"] = json!(if d > 0.05 {
+            1
+        } else if d < -0.05 {
+            -1
+        } else {
+            0
+        });
     }
     Some(out)
 }
@@ -493,9 +573,17 @@ pub const ONE_SHOT_KINDS: [OneShotKind; 5] = [
             ("low_r1", "use_sit050_ntrl_a_enter_r1_01"),
             ("low_r2", "use_sit050_ntrl_a_enter_r2_01"),
         ],
-        exit: &[("low_b2", "use_sit050_ntrl_a_exit_b2_01"), ("low_f2", "use_sit050_ntrl_a_exit_f2_01")],
+        exit: &[
+            ("low_b2", "use_sit050_ntrl_a_exit_b2_01"),
+            ("low_f2", "use_sit050_ntrl_a_exit_f2_01"),
+        ],
     },
-    OneShotKind { idle_role: "seated", idle: "use_seat_front_idle", enter: &[("seat_front", "use_seat_front_enter")], exit: &[("seat_front", "use_seat_front_exit")] },
+    OneShotKind {
+        idle_role: "seated",
+        idle: "use_seat_front_idle",
+        enter: &[("seat_front", "use_seat_front_enter")],
+        exit: &[("seat_front", "use_seat_front_exit")],
+    },
 ];
 
 /// The role name of a one-shot clip: `enter_{variant}` or `exit_{variant}`.
@@ -572,9 +660,19 @@ pub fn one_shot(ch: &Character, kind: &OneShotKind, enter: bool, stem: &str) -> 
     for f in 0..=frames {
         let (p, heading) = clip_root(ch, &key, f as f64)?;
         let r = rot2([p[0] - hc[0], p[1] - hc[1]], turn);
-        root.push([hi[0] + r[0], hi[1] + r[1], hi[2] + p[2] - hc[2], wrap_angle(heading - std::f64::consts::FRAC_PI_2 + turn)]);
+        root.push([
+            hi[0] + r[0],
+            hi[1] + r[1],
+            hi[2] + p[2] - hc[2],
+            wrap_angle(heading - std::f64::consts::FRAC_PI_2 + turn),
+        ]);
     }
-    Some(OneShot { key, secs: cl.seconds, frames, root })
+    Some(OneShot {
+        key,
+        secs: cl.seconds,
+        frames,
+        root,
+    })
 }
 
 /// The one-shot catalogue: `{kinds: {idle_role: {enter: [{role, secs, rel}], exit: [...]}}}`.  `rel` is where the person stands at the
@@ -593,7 +691,10 @@ pub fn clip_table(ch: &Character) -> Value {
                 })
                 .collect()
         };
-        kinds.insert(kind.idle_role.to_string(), json!({"enter": list(true), "exit": list(false)}));
+        kinds.insert(
+            kind.idle_role.to_string(),
+            json!({"enter": list(true), "exit": list(false)}),
+        );
     }
     json!({"kinds": kinds})
 }
@@ -627,7 +728,9 @@ mod one_shot_tests {
                     assert!(seen.insert(role.clone()), "{role} twice");
                     let (k, e, s) = one_shot_named(&role).expect("named");
                     assert_eq!((k.idle_role, e, s), (kind.idle_role, enter, *stem));
-                    assert!(stem.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'));
+                    assert!(stem
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'));
                 }
             }
         }

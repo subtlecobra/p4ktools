@@ -31,7 +31,11 @@ pub fn intersects(a: &Bx, b: &Bx) -> bool {
 
 /// Ids of the doors of `others` (id, closed box) that the part moving from `parked` through `swept` crosses (sorted).
 pub fn path_doors(parked: &Bx, swept: &Bx, others: &[(i64, Bx)]) -> Vec<i64> {
-    let mut v: Vec<i64> = others.iter().filter(|(_, b)| intersects(b, swept) && !intersects(b, parked)).map(|(i, _)| *i).collect();
+    let mut v: Vec<i64> = others
+        .iter()
+        .filter(|(_, b)| intersects(b, swept) && !intersects(b, parked))
+        .map(|(i, _)| *i)
+        .collect();
     v.sort();
     v
 }
@@ -40,7 +44,11 @@ fn bx_of(v: &Value) -> Option<Bx> {
     let a = v.as_array()?;
     let p = |i: usize| -> Option<V3> {
         let r = a.get(i)?.as_array()?;
-        Some([r.first()?.as_f64()?, r.get(1)?.as_f64()?, r.get(2)?.as_f64()?])
+        Some([
+            r.first()?.as_f64()?,
+            r.get(1)?.as_f64()?,
+            r.get(2)?.as_f64()?,
+        ])
     };
     Some([p(0)?, p(1)?])
 }
@@ -57,7 +65,14 @@ pub fn link_lift_paths(items: &mut [Value], lift_ids: &[i64]) -> usize {
         let mut l: Vec<i64> = lift_ids
             .iter()
             .copied()
-            .filter(|i| doors.iter().any(|(j, b, s)| j == i && s.as_ref().is_some_and(|s| (s[1][2] - s[0][2]) - (b[1][2] - b[0][2]) >= LIFT_TRAVEL)))
+            .filter(|i| {
+                doors.iter().any(|(j, b, s)| {
+                    j == i
+                        && s.as_ref().is_some_and(|s| {
+                            (s[1][2] - s[0][2]) - (b[1][2] - b[0][2]) >= LIFT_TRAVEL
+                        })
+                })
+            })
             .collect();
         l.sort();
         l.dedup();
@@ -67,11 +82,18 @@ pub fn link_lift_paths(items: &mut [Value], lift_ids: &[i64]) -> usize {
     for i in &lifts {
         let (_, bx, sw) = doors.iter().find(|d| d.0 == *i).unwrap();
         let Some(sw) = sw else { continue };
-        let others: Vec<(i64, Bx)> = doors.iter().filter(|d| d.0 != *i && !lifts.contains(&d.0)).map(|d| (d.0, d.1)).collect();
+        let others: Vec<(i64, Bx)> = doors
+            .iter()
+            .filter(|d| d.0 != *i && !lifts.contains(&d.0))
+            .map(|d| (d.0, d.1))
+            .collect();
         let pd = path_doors(bx, sw, &others);
         if !pd.is_empty() {
             pairs += pd.len();
-            if let Some(it) = items.iter_mut().find(|it| it["k"] == "door" && it["id"].as_i64() == Some(*i)) {
+            if let Some(it) = items
+                .iter_mut()
+                .find(|it| it["k"] == "door" && it["id"].as_i64() == Some(*i))
+            {
                 it["pd"] = json!(pd);
             }
         }
@@ -105,7 +127,9 @@ pub fn car_path_doors(b: &Bx, a: &Mat, c: &Mat, doors: &[(i64, Bx)], skip: &[i64
     let ends = [box_xf(a, &inset(b)), box_xf(c, &inset(b))];
     let mut v: Vec<i64> = doors
         .iter()
-        .filter(|(i, bx)| !skip.contains(i) && intersects(bx, &sw) && !ends.iter().any(|e| intersects(bx, e)))
+        .filter(|(i, bx)| {
+            !skip.contains(i) && intersects(bx, &sw) && !ends.iter().any(|e| intersects(bx, e))
+        })
         .map(|(i, _)| *i)
         .collect();
     v.sort();
@@ -122,7 +146,10 @@ mod tests {
         let swept: Bx = [[0.0, 0.0, -3.0], [2.0, 2.0, 0.2]];
         let hatch: Bx = [[0.0, 0.0, -2.0], [2.0, 2.0, -1.8]];
         let wall: Bx = [[5.0, 0.0, -2.0], [6.0, 2.0, -1.0]];
-        assert_eq!(path_doors(&parked, &swept, &[(7, hatch), (8, wall)]), vec![7]);
+        assert_eq!(
+            path_doors(&parked, &swept, &[(7, hatch), (8, wall)]),
+            vec![7]
+        );
     }
 
     #[test]

@@ -26,8 +26,16 @@ use std::collections::HashMap;
 /// The start of the key of a head-up display.
 pub const KEY_PREFIX: &str = "hud.";
 /// The display of a helmet's visor, and the one the contact lens shows a bare head.
-const VISOR: Look = Look { canvas: "BuildingBlocks_Canvas.H_HUD_Visor_A", brand: "SC_VISOR", brands: "SC_VISOR,S_VISR_A" };
-const LENS: Look = Look { canvas: "BuildingBlocks_Canvas.H_HUD_Lens_A", brand: "SC_LENS", brands: "SC_LENS" };
+const VISOR: Look = Look {
+    canvas: "BuildingBlocks_Canvas.H_HUD_Visor_A",
+    brand: "SC_VISOR",
+    brands: "SC_VISOR,S_VISR_A",
+};
+const LENS: Look = Look {
+    canvas: "BuildingBlocks_Canvas.H_HUD_Lens_A",
+    brand: "SC_LENS",
+    brands: "SC_LENS",
+};
 const STYLE_PREFIX: &str = "BuildingBlocks_Style.";
 /// The last part of the key of a lens display.
 const LENS_PART: &str = "lens";
@@ -55,7 +63,14 @@ const NS_HUNGER: usize = 6;
 const NS_THIRST: usize = 7;
 const NS_DRUG: usize = 9;
 /// The body parts, as the injury figure names them and as the wear statistics do.
-const PARTS: [(&str, &str); 6] = [("head", "WearHead"), ("torso", "WearTorso"), ("leftarm", "WearLeftArm"), ("rightarm", "WearRightArm"), ("leftleg", "WearLeftLeg"), ("rightleg", "WearRightLeg")];
+const PARTS: [(&str, &str); 6] = [
+    ("head", "WearHead"),
+    ("torso", "WearTorso"),
+    ("leftarm", "WearLeftArm"),
+    ("rightarm", "WearRightArm"),
+    ("leftleg", "WearLeftLeg"),
+    ("rightleg", "WearRightLeg"),
+];
 /// The statuses that are injuries, from the least.
 const INJURIES: [&str; 3] = ["Injury", "MajorInjury", "DeadlyInjury"];
 /// The states of a status widget, as its bindings number them: the highest is the quiet one.
@@ -90,7 +105,10 @@ fn list_key(list: &[(String, u16)]) -> String {
     if list.is_empty() {
         return NOTHING.to_string();
     }
-    list.iter().map(|(class, n)| format!("{class}{COUNT_SEPARATOR}{n}")).collect::<Vec<_>>().join(&KIND_SEPARATOR.to_string())
+    list.iter()
+        .map(|(class, n)| format!("{class}{COUNT_SEPARATOR}{n}"))
+        .collect::<Vec<_>>()
+        .join(&KIND_SEPARATOR.to_string())
 }
 
 fn list_of(s: &str) -> Option<Vec<(String, u16)>> {
@@ -100,7 +118,11 @@ fn list_of(s: &str) -> Option<Vec<(String, u16)>> {
     s.split(KIND_SEPARATOR)
         .map(|kind| {
             let (class, n) = kind.split_once(COUNT_SEPARATOR)?;
-            (!class.is_empty() && class.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')).then(|| Some((class.to_string(), n.parse().ok()?)))?
+            (!class.is_empty()
+                && class
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+            .then(|| Some((class.to_string(), n.parse().ok()?)))?
         })
         .collect()
 }
@@ -127,11 +149,32 @@ pub struct Readout {
 impl Readout {
     pub fn key(&self) -> String {
         let n = |v: Option<u16>| v.map_or(UNKNOWN.to_string(), |v| v.to_string());
-        let temperature = self.temperature.map_or(UNKNOWN.to_string(), |t| format!("{}", (t * TENTHS).round() as i64));
-        let wear = self.wear.map_or(UNKNOWN.to_string(), |w| w.map(|v| v.to_string()).join("-"));
-        let change: String = self.change.iter().map(|&c| match c.signum() { 1 => 'u', -1 => 'd', _ => 'n' }).collect();
-        let [throwables, consumables] = self.items.as_ref().map_or([UNKNOWN; 2].map(String::from), |c| [list_key(&c.throwables), list_key(&c.consumables)]);
-        let lens = if self.lens { format!(".{LENS_PART}") } else { String::new() };
+        let temperature = self.temperature.map_or(UNKNOWN.to_string(), |t| {
+            format!("{}", (t * TENTHS).round() as i64)
+        });
+        let wear = self
+            .wear
+            .map_or(UNKNOWN.to_string(), |w| w.map(|v| v.to_string()).join("-"));
+        let change: String = self
+            .change
+            .iter()
+            .map(|&c| match c.signum() {
+                1 => 'u',
+                -1 => 'd',
+                _ => 'n',
+            })
+            .collect();
+        let [throwables, consumables] = self
+            .items
+            .as_ref()
+            .map_or([UNKNOWN; 2].map(String::from), |c| {
+                [list_key(&c.throwables), list_key(&c.consumables)]
+            });
+        let lens = if self.lens {
+            format!(".{LENS_PART}")
+        } else {
+            String::new()
+        };
         format!("{KEY_PREFIX}{}.{temperature}.{}.{}.{}.{wear}.{change}.{throwables}.{consumables}{lens}", n(self.health), n(self.hunger), n(self.thirst), n(self.drug))
     }
 
@@ -141,10 +184,17 @@ impl Readout {
         if lens {
             parts.pop();
         }
-        let [health, temperature, hunger, thirst, drug, wear, change, throwables, consumables] = parts[..] else { return None };
+        let [health, temperature, hunger, thirst, drug, wear, change, throwables, consumables] =
+            parts[..]
+        else {
+            return None;
+        };
         let items = match (throwables, consumables) {
             (UNKNOWN, UNKNOWN) => None,
-            _ => Some(Items { throwables: list_of(throwables)?, consumables: list_of(consumables)? }),
+            _ => Some(Items {
+                throwables: list_of(throwables)?,
+                consumables: list_of(consumables)?,
+            }),
         };
         fn value<T: std::str::FromStr>(s: &str) -> Option<Option<T>> {
             if s == UNKNOWN {
@@ -156,10 +206,21 @@ impl Readout {
         let wear = if wear == UNKNOWN {
             None
         } else {
-            let each: Vec<u16> = wear.split('-').map(|s| s.parse().ok()).collect::<Option<_>>()?;
+            let each: Vec<u16> = wear
+                .split('-')
+                .map(|s| s.parse().ok())
+                .collect::<Option<_>>()?;
             Some(each.try_into().ok()?)
         };
-        let directions: Vec<i8> = change.chars().map(|c| match c { 'u' => Some(1), 'd' => Some(-1), 'n' => Some(0), _ => None }).collect::<Option<_>>()?;
+        let directions: Vec<i8> = change
+            .chars()
+            .map(|c| match c {
+                'u' => Some(1),
+                'd' => Some(-1),
+                'n' => Some(0),
+                _ => None,
+            })
+            .collect::<Option<_>>()?;
         Some(Readout {
             health: value(health)?,
             temperature: value::<i16>(temperature)?.map(|t| f64::from(t) / TENTHS),
@@ -188,12 +249,25 @@ fn conditions_in(v: &Value, stat: &str, out: &mut Vec<Condition>) {
     match v {
         Value::Obj(o) => {
             let stat = v.get("statType").and_then(Value::as_str).unwrap_or(stat);
-            if let (Some(status), Some(trigger)) = (v.get("actorStatusType").and_then(Value::as_str), v.get("statusTrigger")) {
-                if let (Some(min), Some(max)) = (trigger.get("triggerMinThreshold").and_then(Value::as_f64), trigger.get("triggerMaxThreshold").and_then(Value::as_f64)) {
-                    out.push(Condition { stat: stat.to_string(), status: status.to_string(), min, max });
+            if let (Some(status), Some(trigger)) = (
+                v.get("actorStatusType").and_then(Value::as_str),
+                v.get("statusTrigger"),
+            ) {
+                if let (Some(min), Some(max)) = (
+                    trigger.get("triggerMinThreshold").and_then(Value::as_f64),
+                    trigger.get("triggerMaxThreshold").and_then(Value::as_f64),
+                ) {
+                    out.push(Condition {
+                        stat: stat.to_string(),
+                        status: status.to_string(),
+                        min,
+                        max,
+                    });
                 }
             }
-            o.fields.iter().for_each(|(_, f)| conditions_in(f, stat, out));
+            o.fields
+                .iter()
+                .for_each(|(_, f)| conditions_in(f, stat, out));
         }
         Value::List(l) => l.iter().for_each(|f| conditions_in(f, stat, out)),
         _ => {}
@@ -202,18 +276,26 @@ fn conditions_in(v: &Value, stat: &str, out: &mut Vec<Condition>) {
 
 fn conditions(d: &Dcb) -> Vec<Condition> {
     let mut out = vec![];
-    if let Some(data) = d.find_records(STATUS_RECORD, true).first().and_then(|&r| d.record(r).ok()).and_then(|r| d.record_data(&r, STATUS_DEPTH).ok()) {
+    if let Some(data) = d
+        .find_records(STATUS_RECORD, true)
+        .first()
+        .and_then(|&r| d.record(r).ok())
+        .and_then(|r| d.record_data(&r, STATUS_DEPTH).ok())
+    {
         conditions_in(&data, "", &mut out);
     }
     out
 }
 
 fn holds(all: &[Condition], stat: &str, status: &str, x: f64) -> bool {
-    all.iter().any(|c| c.stat == stat && c.status == status && x >= c.min && x <= c.max)
+    all.iter()
+        .any(|c| c.stat == stat && c.status == status && x >= c.min && x <= c.max)
 }
 
 fn threshold(all: &[Condition], stat: &str, status: &str) -> Option<(f64, f64)> {
-    all.iter().find(|c| c.stat == stat && c.status == status).map(|c| (c.min, c.max))
+    all.iter()
+        .find(|c| c.stat == stat && c.status == status)
+        .map(|c| (c.min, c.max))
 }
 
 /// The variables the canvases read for a readout.
@@ -244,34 +326,70 @@ fn variables(r: &Readout, all: &[Condition]) -> HashMap<String, Var> {
         status(NS_HEALTH, f64::from(h), alarm(h == 0), r.change[0]);
     }
     if let Some(t) = r.temperature {
-        let hurts = holds(all, "BodyTemperature", "Hypothermia", t) || holds(all, "BodyTemperature", "Hyperthermia", t);
+        let hurts = holds(all, "BodyTemperature", "Hypothermia", t)
+            || holds(all, "BodyTemperature", "Hyperthermia", t);
         status(NS_TEMPERATURE, t, alarm(hurts), r.change[1]);
     }
-    for (ns, v, stat, name, change) in [(NS_HUNGER, r.hunger, "Hunger", "Starved", r.change[2]), (NS_THIRST, r.thirst, "Thirst", "Dehydrated", r.change[3])] {
+    for (ns, v, stat, name, change) in [
+        (NS_HUNGER, r.hunger, "Hunger", "Starved", r.change[2]),
+        (NS_THIRST, r.thirst, "Thirst", "Dehydrated", r.change[3]),
+    ] {
         if let Some(v) = v {
-            status(ns, f64::from(v), alarm(holds(all, stat, name, f64::from(v))), change);
+            status(
+                ns,
+                f64::from(v),
+                alarm(holds(all, stat, name, f64::from(v))),
+                change,
+            );
         }
     }
     if let Some(v) = r.drug.filter(|&v| v > 0) {
         let x = f64::from(v);
-        let drunk = holds(all, "BloodDrugLevel", "Intoxicated", x) || holds(all, "BloodDrugLevel", "MildlyIntoxicated", x);
-        let main = if holds(all, "BloodDrugLevel", "Overdosed", x) { MAIN_ALARM } else if drunk { MAIN_WARNING } else { MAIN_NORMAL };
+        let drunk = holds(all, "BloodDrugLevel", "Intoxicated", x)
+            || holds(all, "BloodDrugLevel", "MildlyIntoxicated", x);
+        let main = if holds(all, "BloodDrugLevel", "Overdosed", x) {
+            MAIN_ALARM
+        } else if drunk {
+            MAIN_WARNING
+        } else {
+            MAIN_NORMAL
+        };
         status(NS_DRUG, x, main, 0);
     }
     if let Some(health) = r.health {
         // the most the health ring can show
-        set(format!("stateattributes/[{NS_HEALTH:04}]/statevalue4"), f64::from(health.max(100)));
-        set(format!("stateattributes/[{NS_HEALTH:04}]/state2"), NOT_BLEEDING);
+        set(
+            format!("stateattributes/[{NS_HEALTH:04}]/statevalue4"),
+            f64::from(health.max(100)),
+        );
+        set(
+            format!("stateattributes/[{NS_HEALTH:04}]/state2"),
+            NOT_BLEEDING,
+        );
     }
-    if let (Some((_, cold)), Some((hot, _))) = (threshold(all, "BodyTemperature", "Hypothermia"), threshold(all, "BodyTemperature", "Hyperthermia")) {
+    if let (Some((_, cold)), Some((hot, _))) = (
+        threshold(all, "BodyTemperature", "Hypothermia"),
+        threshold(all, "BodyTemperature", "Hyperthermia"),
+    ) {
         set("static.minbodytemp".into(), cold);
         set("static.maxbodytemp".into(), hot);
     }
     if let Some(wear) = r.wear {
         set(format!("stateattributes/[{NS_DAMAGE:04}]/active"), 1.0);
         for ((part, stat), worn) in PARTS.iter().zip(wear) {
-            let level = INJURIES.iter().enumerate().filter(|(_, s)| threshold(all, stat, s).is_some_and(|(min, _)| f64::from(worn) >= min)).map(|(i, _)| i + 1).max().unwrap_or(0);
-            set(format!("stateattributes/[{NS_DAMAGE:04}]/injuryinfo/{part}/severity"), level as f64);
+            let level = INJURIES
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| {
+                    threshold(all, stat, s).is_some_and(|(min, _)| f64::from(worn) >= min)
+                })
+                .map(|(i, _)| i + 1)
+                .max()
+                .unwrap_or(0);
+            set(
+                format!("stateattributes/[{NS_DAMAGE:04}]/injuryinfo/{part}/severity"),
+                level as f64,
+            );
         }
     }
     vars
@@ -279,14 +397,20 @@ fn variables(r: &Readout, all: &[Condition]) -> HashMap<String, Var> {
 
 /// The variables of one list of the items panel: the number of kinds, each kind of the list, and the one shown in full, which
 /// the panel reads under its own namespace.
-fn items(vars: &mut HashMap<String, Var>, (list, shown, place): (&str, &str, usize), kinds: &[(String, u16)]) {
+fn items(
+    vars: &mut HashMap<String, Var>,
+    (list, shown, place): (&str, &str, usize),
+    kinds: &[(String, u16)],
+) {
     vars.insert(list.to_string(), Var::Num(kinds.len() as f64));
     let mut put = |ns: String, (class, n): &(String, u16), equipped: bool| {
         vars.insert(format!("{ns}count"), Var::Num(f64::from(*n)));
         vars.insert(format!("{ns}entityclassname"), Var::Str(class.clone()));
         vars.insert(format!("{ns}isequipped"), Var::Bool(equipped));
     };
-    let Some(last) = kinds.len().checked_sub(1) else { return };
+    let Some(last) = kinds.len().checked_sub(1) else {
+        return;
+    };
     let pick = place.min(last);
     for (i, kind) in kinds.iter().enumerate() {
         put(format!("{list}/[{i:04}]/"), kind, i == pick);
@@ -298,7 +422,12 @@ fn items(vars: &mut HashMap<String, Var>, (list, shown, place): (&str, &str, usi
 
 /// A font by the name a font record has (`BlenderPro-Medium`) among the fonts of the archive (`Blender Pro Medium`).
 fn font_named<'a>(fonts: &'a [Font], name: &str) -> Option<&'a Font> {
-    let plain = |s: &str| s.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
+    let plain = |s: &str| {
+        s.chars()
+            .filter(char::is_ascii_alphanumeric)
+            .collect::<String>()
+            .to_ascii_lowercase()
+    };
     fonts.iter().find(|f| plain(&f.name) == plain(name))
 }
 
@@ -306,10 +435,19 @@ fn font_named<'a>(fonts: &'a [Font], name: &str) -> Option<&'a Font> {
 pub(crate) fn fonts_of(widgets: &mut [Json], fonts: &[Font]) -> Map<String, Json> {
     let mut used: HashMap<String, std::collections::BTreeSet<char>> = HashMap::new();
     for w in widgets.iter_mut() {
-        let Some(label) = w.get("label") else { continue };
-        let both: String = ["en", "es"].iter().filter_map(|l| label[*l].as_str()).collect();
+        let Some(label) = w.get("label") else {
+            continue;
+        };
+        let both: String = ["en", "es"]
+            .iter()
+            .filter_map(|l| label[*l].as_str())
+            .collect();
         let chars: Vec<char> = both.chars().chain(both.to_uppercase().chars()).collect();
-        let named = w["font"].as_str().filter(|n| !n.is_empty()).unwrap_or(DEFAULT_FONT).to_string();
+        let named = w["font"]
+            .as_str()
+            .filter(|n| !n.is_empty())
+            .unwrap_or(DEFAULT_FONT)
+            .to_string();
         used.entry(named.clone()).or_default().extend(chars);
         used.entry(named.clone()).or_default().insert(' ');
         w["font"] = json!(named);
@@ -317,8 +455,16 @@ pub(crate) fn fonts_of(widgets: &mut [Json], fonts: &[Font]) -> Map<String, Json
     used.into_iter()
         .filter_map(|(name, chars)| {
             let font = font_named(fonts, &name)?;
-            let glyphs: Map<String, Json> = font.glyphs.iter().filter(|g| chars.contains(&g.0)).map(|(c, a, p)| (c.to_string(), json!([a, p]))).collect();
-            Some((name, json!({"em": EM, "ascent": font.ascent, "descent": font.descent, "glyphs": glyphs})))
+            let glyphs: Map<String, Json> = font
+                .glyphs
+                .iter()
+                .filter(|g| chars.contains(&g.0))
+                .map(|(c, a, p)| (c.to_string(), json!([a, p])))
+                .collect();
+            Some((
+                name,
+                json!({"em": EM, "ascent": font.ascent, "descent": font.descent, "glyphs": glyphs}),
+            ))
         })
         .collect()
 }
@@ -330,10 +476,27 @@ pub fn hud_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json>
     let look = if readout.lens { &LENS } else { &VISOR };
     let root = d.find_records(look.canvas, true).first().copied()?;
     let pal = palette(d, &format!("{STYLE_PREFIX}{}", look.brand));
-    let ctx = Ctx { d, loc, brand: look.brands.to_string(), palette: pal, vars: variables(&readout, &conditions(d)), deep_styles: true, library_rows: false, inventory: false };
+    let ctx = Ctx {
+        d,
+        loc,
+        brand: look.brands.to_string(),
+        palette: pal,
+        vars: variables(&readout, &conditions(d)),
+        deep_styles: true,
+        library_rows: false,
+        inventory: false,
+    };
     let mut widgets = flatten(&ctx, root);
     let glyphs = fonts_of(&mut widgets, fonts);
-    let mut doc = doc_json(&ctx, key, look.canvas, look.brand, CANVAS_SIZE, widgets, BACKDROP);
+    let mut doc = doc_json(
+        &ctx,
+        key,
+        look.canvas,
+        look.brand,
+        CANVAS_SIZE,
+        widgets,
+        BACKDROP,
+    );
     doc["fonts"] = json!(glyphs);
     Some(doc)
 }
@@ -344,18 +507,51 @@ mod tests {
 
     #[test]
     fn a_key_round_trips_and_keeps_what_was_not_given() {
-        let r = Readout { health: Some(73), temperature: Some(36.5), hunger: None, thirst: Some(5), drug: Some(0), wear: Some([0, 14, 250, 0, 0, 0]), change: [-1, 0, 0, 1], items: None, lens: false };
+        let r = Readout {
+            health: Some(73),
+            temperature: Some(36.5),
+            hunger: None,
+            thirst: Some(5),
+            drug: Some(0),
+            wear: Some([0, 14, 250, 0, 0, 0]),
+            change: [-1, 0, 0, 1],
+            items: None,
+            lens: false,
+        };
         assert_eq!(r.key(), "hud.73.365.x.5.0.0-14-250-0-0-0.dnnu.x.x");
         assert_eq!(Readout::parse(&r.key()), Some(r));
-        assert_eq!(Readout::parse(&Readout::default().key()), Some(Readout::default()));
-        let held = Items { throwables: vec![("test_frag".into(), 4)], consumables: vec![] };
-        let items = Readout { items: Some(held), ..Readout::default() };
+        assert_eq!(
+            Readout::parse(&Readout::default().key()),
+            Some(Readout::default())
+        );
+        let held = Items {
+            throwables: vec![("test_frag".into(), 4)],
+            consumables: vec![],
+        };
+        let items = Readout {
+            items: Some(held),
+            ..Readout::default()
+        };
         assert_eq!(items.key(), "hud.x.x.x.x.x.x.nnnn.test_frag~4.0");
         assert_eq!(Readout::parse(&items.key()).as_ref(), Some(&items));
-        let bare = Readout { lens: true, ..items };
+        let bare = Readout {
+            lens: true,
+            ..items
+        };
         assert_eq!(bare.key(), "hud.x.x.x.x.x.x.nnnn.test_frag~4.0.lens");
         assert_eq!(Readout::parse(&bare.key()), Some(bare));
-        for bad in ["hud.lens", "hud.x.x.x.x.x.x.nnnn.x.x.visor", "hud.", "mfd.DRAK.Shields.100", "hud.1.2.3.4.5.6.nnnn", "hud.a.x.x.x.x.x.nnnn.x.x", "hud.x.x.x.x.x.x.nnn.x.x", "hud.x.x.x.x.x.x.nnnn.x.0", "hud.x.x.x.x.x.x.nnnn.a.0", "hud.x.x.x.x.x.x.nnnn.a/~1.0"] {
+        for bad in [
+            "hud.lens",
+            "hud.x.x.x.x.x.x.nnnn.x.x.visor",
+            "hud.",
+            "mfd.DRAK.Shields.100",
+            "hud.1.2.3.4.5.6.nnnn",
+            "hud.a.x.x.x.x.x.nnnn.x.x",
+            "hud.x.x.x.x.x.x.nnn.x.x",
+            "hud.x.x.x.x.x.x.nnnn.x.0",
+            "hud.x.x.x.x.x.x.nnnn.a.0",
+            "hud.x.x.x.x.x.x.nnnn.a/~1.0",
+        ] {
             assert_eq!(Readout::parse(bad), None, "{bad}");
         }
     }
@@ -363,25 +559,66 @@ mod tests {
     #[test]
     fn a_list_of_items_counts_its_kinds_and_shows_the_one_the_panel_reads() {
         let mut v = HashMap::new();
-        items(&mut v, THROWABLES, &[("test_flash".into(), 1), ("test_frag".into(), 3)]);
+        items(
+            &mut v,
+            THROWABLES,
+            &[("test_flash".into(), 1), ("test_frag".into(), 3)],
+        );
         assert_eq!(v.get("throwables"), Some(&Var::Num(2.0)));
         assert_eq!(v.get("throwables/[0001]/count"), Some(&Var::Num(3.0)));
-        assert_eq!(v.get("throwables/[0000]/isequipped"), Some(&Var::Bool(false)));
+        assert_eq!(
+            v.get("throwables/[0000]/isequipped"),
+            Some(&Var::Bool(false))
+        );
         let mut one = HashMap::new();
         items(&mut one, CONSUMABLES, &[("test_pen".into(), 2)]);
-        assert_eq!((one.get("count"), one.get("entityclassname")), (Some(&Var::Num(2.0)), Some(&Var::Str("test_pen".into()))));
+        assert_eq!(
+            (one.get("count"), one.get("entityclassname")),
+            (Some(&Var::Num(2.0)), Some(&Var::Str("test_pen".into())))
+        );
     }
 
     #[test]
     fn variables_leave_out_what_was_not_given_and_raise_the_alarm_in_a_threshold_range() {
         let all = [
-            Condition { stat: "Thirst".into(), status: "Dehydrated".into(), min: 0.0, max: 15.0 },
-            Condition { stat: "WearTorso".into(), status: "Injury".into(), min: 250.0, max: 500.0 },
-            Condition { stat: "WearTorso".into(), status: "MajorInjury".into(), min: 500.0, max: 700.0 },
+            Condition {
+                stat: "Thirst".into(),
+                status: "Dehydrated".into(),
+                min: 0.0,
+                max: 15.0,
+            },
+            Condition {
+                stat: "WearTorso".into(),
+                status: "Injury".into(),
+                min: 250.0,
+                max: 500.0,
+            },
+            Condition {
+                stat: "WearTorso".into(),
+                status: "MajorInjury".into(),
+                min: 500.0,
+                max: 700.0,
+            },
         ];
-        let v = variables(&Readout { thirst: Some(9), wear: Some([0, 600, 0, 0, 0, 0]), ..Readout::default() }, &all);
-        assert_eq!(v.get("stateattributes/[0007]/mainstate"), Some(&Var::Num(MAIN_ALARM)));
-        assert_eq!(v.get("stateattributes/[0004]/injuryinfo/torso/severity"), Some(&Var::Num(2.0)));
-        assert!(!v.contains_key("stateattributes/[0000]/active") && !v.contains_key("stateattributes/[0006]/active"));
+        let v = variables(
+            &Readout {
+                thirst: Some(9),
+                wear: Some([0, 600, 0, 0, 0, 0]),
+                ..Readout::default()
+            },
+            &all,
+        );
+        assert_eq!(
+            v.get("stateattributes/[0007]/mainstate"),
+            Some(&Var::Num(MAIN_ALARM))
+        );
+        assert_eq!(
+            v.get("stateattributes/[0004]/injuryinfo/torso/severity"),
+            Some(&Var::Num(2.0))
+        );
+        assert!(
+            !v.contains_key("stateattributes/[0000]/active")
+                && !v.contains_key("stateattributes/[0006]/active")
+        );
     }
 }

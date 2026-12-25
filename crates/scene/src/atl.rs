@@ -14,10 +14,10 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use indexmap::IndexMap;
+use p4k::P4k;
 use p4k_formats::cryxml::{self, Element};
 use p4k_formats::plainxml;
-use p4k::P4k;
-use indexmap::IndexMap;
 use rayon::prelude::*;
 use serde_json::{json, Value};
 
@@ -80,11 +80,18 @@ fn parse_into(root: &Element) -> Vec<Op> {
         match sec.tag.as_str() {
             "AudioTriggers" => {
                 for t in &sec.children {
-                    let Some(ev) = t.find("WwiseEvent") else { continue };
-                    let Some(name) = t.get("atl_name").filter(|s| !s.is_empty()) else { continue };
+                    let Some(ev) = t.find("WwiseEvent") else {
+                        continue;
+                    };
+                    let Some(name) = t.get("atl_name").filter(|s| !s.is_empty()) else {
+                        continue;
+                    };
                     let mut dv = Vec::new();
                     t.iter("ATLRTPCDependee", &mut dv);
-                    let deps: BTreeSet<String> = dv.iter().filter_map(|d| d.get("atl_name").map(str::to_string)).collect();
+                    let deps: BTreeSet<String> = dv
+                        .iter()
+                        .filter_map(|d| d.get("atl_name").map(str::to_string))
+                        .collect();
                     let pre = t.find("ATLPreload");
                     let mut rec = Trigger {
                         event: ev.get("wwise_name").map(str::to_string),
@@ -94,7 +101,11 @@ fn parse_into(root: &Element) -> Vec<Op> {
                         deps: deps.into_iter().collect(),
                         ..Default::default()
                     };
-                    for (k, slot) in [("wwise_radius_max", 0), ("wwise_duration_min", 1), ("wwise_duration_max", 2)] {
+                    for (k, slot) in [
+                        ("wwise_radius_max", 0),
+                        ("wwise_duration_min", 1),
+                        ("wwise_duration_max", 2),
+                    ] {
                         if let Some(v) = ev.get(k).filter(|s| !s.is_empty()).and_then(parse_f) {
                             match slot {
                                 0 => rec.rmax = Some(v),
@@ -112,7 +123,9 @@ fn parse_into(root: &Element) -> Vec<Op> {
                     r.iter("WwiseFile", &mut ws);
                     ops.push(Op::Preload(
                         r.get("atl_name").unwrap_or("None").to_string(),
-                        ws.iter().map(|w| w.get("wwise_name").unwrap_or("None").to_string()).collect(),
+                        ws.iter()
+                            .map(|w| w.get("wwise_name").unwrap_or("None").to_string())
+                            .collect(),
                     ));
                 }
             }
@@ -122,7 +135,12 @@ fn parse_into(root: &Element) -> Vec<Op> {
                         let g = |k| w.get(k).map(str::to_string);
                         ops.push(Op::Rtpc(
                             r.get("atl_name").unwrap_or("None").to_string(),
-                            Rtpc { wwise: g("wwise_name"), min: g("min"), max: g("max"), default: g("default") },
+                            Rtpc {
+                                wwise: g("wwise_name"),
+                                min: g("min"),
+                                max: g("max"),
+                                default: g("default"),
+                            },
                         ));
                     }
                 }
@@ -133,7 +151,9 @@ fn parse_into(root: &Element) -> Vec<Op> {
                     r.iter("ATLSwitchState", &mut ss);
                     ops.push(Op::Switch(
                         r.get("atl_name").unwrap_or("None").to_string(),
-                        ss.iter().map(|s| s.get("atl_name").unwrap_or("None").to_string()).collect(),
+                        ss.iter()
+                            .map(|s| s.get("atl_name").unwrap_or("None").to_string())
+                            .collect(),
                     ));
                 }
             }
@@ -189,19 +209,40 @@ impl Atl {
         let mut a = Atl::default();
         for _ in 0..r.count()? {
             let k = r.string()?;
-            let t = Trigger { event: r.opt_str()?, dur: r.opt_str()?, preload: r.opt_str()?, path: r.opt_str()?, deps: r.strs()?, rmax: r.opt_f64()?, dmin: r.opt_f64()?, dmax: r.opt_f64()? };
+            let t = Trigger {
+                event: r.opt_str()?,
+                dur: r.opt_str()?,
+                preload: r.opt_str()?,
+                path: r.opt_str()?,
+                deps: r.strs()?,
+                rmax: r.opt_f64()?,
+                dmin: r.opt_f64()?,
+                dmax: r.opt_f64()?,
+            };
             a.triggers.insert(k, t);
         }
         for which in 0..2 {
             for _ in 0..r.count()? {
                 let k = r.string()?;
                 let v = r.strs()?;
-                if which == 0 { a.preloads.insert(k, v); } else { a.switches.insert(k, v); }
+                if which == 0 {
+                    a.preloads.insert(k, v);
+                } else {
+                    a.switches.insert(k, v);
+                }
             }
         }
         for _ in 0..r.count()? {
             let k = r.string()?;
-            a.rtpcs.insert(k, Rtpc { wwise: r.opt_str()?, min: r.opt_str()?, max: r.opt_str()?, default: r.opt_str()? });
+            a.rtpcs.insert(
+                k,
+                Rtpc {
+                    wwise: r.opt_str()?,
+                    min: r.opt_str()?,
+                    max: r.opt_str()?,
+                    default: r.opt_str()?,
+                },
+            );
         }
         for _ in 0..r.count()? {
             a.common.insert(r.string()?);
@@ -216,7 +257,9 @@ impl Atl {
             .iter()
             .filter(|e| {
                 let low = e.name.to_lowercase();
-                low.ends_with(".xml") && (low.starts_with("data/libs/gameaudio/") || low.starts_with("data/libs/cigaudio/"))
+                low.ends_with(".xml")
+                    && (low.starts_with("data/libs/gameaudio/")
+                        || low.starts_with("data/libs/cigaudio/"))
             })
             .collect();
         let docs: Vec<Vec<Op>> = files
@@ -253,7 +296,11 @@ impl Atl {
             }
         }
         let total = out.triggers.len().max(1) as f64;
-        out.common = freq.into_iter().filter(|&(_, c)| c as f64 / total > COMMON).map(|(d, _)| d.to_string()).collect();
+        out.common = freq
+            .into_iter()
+            .filter(|&(_, c)| c as f64 / total > COMMON)
+            .map(|(d, _)| d.to_string())
+            .collect();
         out
     }
 
@@ -263,14 +310,23 @@ impl Atl {
 
     /// Bank file names (`X.bnk`) the trigger's preload request loads.
     pub fn banks(&self, trig: &Trigger) -> &[String] {
-        trig.preload.as_deref().and_then(|p| self.preloads.get(p)).map_or(&[], Vec::as_slice)
+        trig.preload
+            .as_deref()
+            .and_then(|p| self.preloads.get(p))
+            .map_or(&[], Vec::as_slice)
     }
 
     pub fn specific_rtpcs(&self, trig: &Trigger) -> Vec<String> {
         trig.deps
             .iter()
             .filter(|d| !self.common.contains(*d))
-            .map(|d| self.rtpcs.get(d).and_then(|r| r.wwise.clone()).filter(|w| !w.is_empty()).unwrap_or_else(|| d.clone()))
+            .map(|d| {
+                self.rtpcs
+                    .get(d)
+                    .and_then(|r| r.wwise.clone())
+                    .filter(|w| !w.is_empty())
+                    .unwrap_or_else(|| d.clone())
+            })
             .collect()
     }
 
@@ -294,11 +350,21 @@ impl Atl {
                 (k.clone(), Value::Object(m))
             })
             .collect();
-        let rt: serde_json::Map<String, Value> =
-            self.rtpcs.iter().map(|(k, r)| (k.clone(), json!({"wwise": r.wwise, "min": r.min, "max": r.max, "default": r.default}))).collect();
+        let rt: serde_json::Map<String, Value> = self
+            .rtpcs
+            .iter()
+            .map(|(k, r)| {
+                (
+                    k.clone(),
+                    json!({"wwise": r.wwise, "min": r.min, "max": r.max, "default": r.default}),
+                )
+            })
+            .collect();
         let mut common: Vec<&String> = self.common.iter().collect();
         common.sort();
-        let lists = |m: &IndexMap<String, Vec<String>>| Value::Object(m.iter().map(|(k, v)| (k.clone(), json!(v))).collect());
+        let lists = |m: &IndexMap<String, Vec<String>>| {
+            Value::Object(m.iter().map(|(k, v)| (k.clone(), json!(v))).collect())
+        };
         json!({"triggers": trig, "preloads": lists(&self.preloads), "rtpcs": rt, "switches": lists(&self.switches), "common": common})
     }
 }
@@ -310,18 +376,49 @@ mod cache_tests {
     #[test]
     fn atl_survives_the_cache_format() {
         let mut a = Atl::default();
-        a.triggers.insert("Play_X".into(), Trigger { event: Some("Play_X".into()), dur: Some("OneShot".into()), preload: None, path: Some("p".into()), deps: vec!["a".into(), "b".into()], rmax: Some(25.5), dmin: None, dmax: Some(0.0) });
+        a.triggers.insert(
+            "Play_X".into(),
+            Trigger {
+                event: Some("Play_X".into()),
+                dur: Some("OneShot".into()),
+                preload: None,
+                path: Some("p".into()),
+                deps: vec!["a".into(), "b".into()],
+                rmax: Some(25.5),
+                dmin: None,
+                dmax: Some(0.0),
+            },
+        );
         a.triggers.insert("Stop_X".into(), Trigger::default());
         a.preloads.insert("pre".into(), vec!["f.bnk".into()]);
         a.switches.insert("sw".into(), vec![]);
-        a.rtpcs.insert("r".into(), Rtpc { wwise: Some("w".into()), min: None, max: Some("1".into()), default: None });
+        a.rtpcs.insert(
+            "r".into(),
+            Rtpc {
+                wwise: Some("w".into()),
+                min: None,
+                max: Some("1".into()),
+                default: None,
+            },
+        );
         a.common.insert("zz".into());
         a.common.insert("aa".into());
         let b = a.to_bytes();
         let back = Atl::from_bytes(&b).unwrap();
         assert_eq!(back.triggers, a.triggers);
-        assert_eq!(back.triggers.keys().collect::<Vec<_>>(), vec!["Play_X", "Stop_X"]);
-        assert_eq!((back.preloads, back.switches, back.rtpcs, back.common), (a.preloads.clone(), a.switches.clone(), a.rtpcs.clone(), a.common.clone()));
+        assert_eq!(
+            back.triggers.keys().collect::<Vec<_>>(),
+            vec!["Play_X", "Stop_X"]
+        );
+        assert_eq!(
+            (back.preloads, back.switches, back.rtpcs, back.common),
+            (
+                a.preloads.clone(),
+                a.switches.clone(),
+                a.rtpcs.clone(),
+                a.common.clone()
+            )
+        );
         assert_eq!(Atl::from_bytes(&b).unwrap().to_bytes(), b);
         assert!(Atl::from_bytes(&b[..b.len() - 1]).is_none());
     }

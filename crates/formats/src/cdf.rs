@@ -47,13 +47,21 @@ pub fn parse_cdf(data: &[u8]) -> Result<Cdf> {
     let root = xmlq::parse_any(data)?;
     let model = root.find("Model");
     let mut out = Cdf {
-        model: model.map(|m| attr(m, "File").to_string()).unwrap_or_default(),
-        material: model.map(|m| attr(m, "Material").to_string()).unwrap_or_default(),
+        model: model
+            .map(|m| attr(m, "File").to_string())
+            .unwrap_or_default(),
+        material: model
+            .map(|m| attr(m, "Material").to_string())
+            .unwrap_or_default(),
         attachments: vec![],
     };
     for a in xmlq::iter(&root, "Attachment") {
-        let pos = floats(a.get("RelPosition"), 3).map(|v| [v[0], v[1], v[2]]).unwrap_or([0.0; 3]);
-        let rot = floats(a.get("RelRotation"), 4).map(|v| [v[0], v[1], v[2], v[3]]).unwrap_or([1.0, 0.0, 0.0, 0.0]);
+        let pos = floats(a.get("RelPosition"), 3)
+            .map(|v| [v[0], v[1], v[2]])
+            .unwrap_or([0.0; 3]);
+        let rot = floats(a.get("RelRotation"), 4)
+            .map(|v| [v[0], v[1], v[2], v[3]])
+            .unwrap_or([1.0, 0.0, 0.0, 0.0]);
         out.attachments.push(Attachment {
             atype: attr(a, "Type").to_string(),
             name: attr(a, "AName").to_string(),

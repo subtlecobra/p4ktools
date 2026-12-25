@@ -20,9 +20,9 @@
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
+use p4k::P4k;
 use p4k_formats::socpak::{self, compose, quat_scale_pos_matrix, Entity, SocZip};
 use p4k_formats::transit;
-use p4k::P4k;
 use rayon::prelude::*;
 use regex::Regex;
 use serde_json::{json, Value};
@@ -52,7 +52,10 @@ pub const EXACT_RULE: bool = false;
 
 fn cab_panel() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"(?i)TransitInteractionUIPanel_(Elevator|EmergencyServicesElevator)_Int").unwrap())
+    R.get_or_init(|| {
+        Regex::new(r"(?i)TransitInteractionUIPanel_(Elevator|EmergencyServicesElevator)_Int")
+            .unwrap()
+    })
 }
 
 fn arr3(v: &Value) -> Option<V3> {
@@ -68,11 +71,19 @@ fn arr4(v: &Value) -> Option<[f64; 4]> {
     if a.len() != 4 {
         return None;
     }
-    Some([a[0].as_f64()?, a[1].as_f64()?, a[2].as_f64()?, a[3].as_f64()?])
+    Some([
+        a[0].as_f64()?,
+        a[1].as_f64()?,
+        a[2].as_f64()?,
+        a[3].as_f64()?,
+    ])
 }
 
 fn stop_matrix_of(manager_m: &Mat, pos: V3, quat: [f64; 4]) -> Mat {
-    compose(manager_m, &quat_scale_pos_matrix(quat, [1.0, 1.0, 1.0], pos))
+    compose(
+        manager_m,
+        &quat_scale_pos_matrix(quat, [1.0, 1.0, 1.0], pos),
+    )
 }
 
 /// Angle in degrees between the rotations of two 12-float matrices (scale ignored; both are read as rotation + translation).
@@ -101,11 +112,18 @@ fn dist(a: V3, b: V3) -> f64 {
 
 /// `place`'s translation with `rot`'s rotation (12-float row-major 3x4 matrices).
 fn with_rotation(place: &Mat, rot: &Mat) -> Mat {
-    [rot[0], rot[1], rot[2], place[3], rot[4], rot[5], rot[6], place[7], rot[8], rot[9], rot[10], place[11]]
+    [
+        rot[0], rot[1], rot[2], place[3], rot[4], rot[5], rot[6], place[7], rot[8], rot[9],
+        rot[10], place[11],
+    ]
 }
 
 fn xf(m: &Mat, p: V3) -> V3 {
-    [m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3], m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7], m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11]]
+    [
+        m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3],
+        m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7],
+        m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11],
+    ]
 }
 
 /// One destination of a manager, read from the `transit::manager_info` JSON.
@@ -144,7 +162,9 @@ impl Dest<'_> {
 /// engine rule is CONFIRMED only for the initial placement.)  Without a door nearby the gateway
 /// rotation stays.
 fn stop_matrix(manager_m: &Mat, d: &Dest, doors: &[Mat]) -> Mat {
-    let (Some(gate), Some(gq)) = (d.gate(), d.gate_quat()) else { return stop_matrix_of(manager_m, d.pos(), d.quat()) };
+    let (Some(gate), Some(gq)) = (d.gate(), d.gate_quat()) else {
+        return stop_matrix_of(manager_m, d.pos(), d.quat());
+    };
     let gate_m = stop_matrix_of(manager_m, gate, gq);
     if doors.is_empty() || d.quat() == gq {
         return gate_m;
@@ -153,7 +173,11 @@ fn stop_matrix(manager_m: &Mat, d: &Dest, doors: &[Mat]) -> Mat {
     if rot_angle(&gate_m, &own) <= FACING_TOL {
         return gate_m;
     }
-    let near: Vec<(f64, &Mat)> = doors.iter().map(|dm| (dist(pos_of(dm), pos_of(&gate_m)), dm)).filter(|t| t.0 <= DOOR_ALIGN_RANGE).collect();
+    let near: Vec<(f64, &Mat)> = doors
+        .iter()
+        .map(|dm| (dist(pos_of(dm), pos_of(&gate_m)), dm))
+        .filter(|t| t.0 <= DOOR_ALIGN_RANGE)
+        .collect();
     if near.is_empty() {
         return gate_m;
     }
@@ -175,7 +199,12 @@ fn stop_matrix(manager_m: &Mat, d: &Dest, doors: &[Mat]) -> Mat {
 fn on_spline(place: &Mat, pt: Option<V3>) -> Mat {
     match pt {
         None => *place,
-        Some(p) => with_rotation(&[0.0, 0.0, 0.0, p[0], 0.0, 0.0, 0.0, p[1], 0.0, 0.0, 0.0, p[2]], place),
+        Some(p) => with_rotation(
+            &[
+                0.0, 0.0, 0.0, p[0], 0.0, 0.0, 0.0, p[1], 0.0, 0.0, 0.0, p[2],
+            ],
+            place,
+        ),
     }
 }
 
@@ -257,7 +286,12 @@ pub struct Plan {
 
 impl Plan {
     pub fn legs_json(&self) -> Value {
-        Value::Array(self.legs.iter().map(|r| Value::Array(r.iter().map(|(t, fa)| json!({"t": t, "fa": fa})).collect())).collect())
+        Value::Array(
+            self.legs
+                .iter()
+                .map(|r| Value::Array(r.iter().map(|(t, fa)| json!({"t": t, "fa": fa})).collect()))
+                .collect(),
+        )
     }
 }
 
@@ -297,7 +331,15 @@ impl ExtManager {
     }
 
     fn from_json(v: &Value) -> Option<ExtManager> {
-        let strs = |k: &str| -> Vec<String> { v[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default() };
+        let strs = |k: &str| -> Vec<String> {
+            v[k].as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
         Some(ExtManager {
             container: v["container"].as_str()?.to_string(),
             name: v["name"].as_str().map(str::to_string),
@@ -306,40 +348,79 @@ impl ExtManager {
             speed: v["speed"].as_f64(),
             pos_tags: strs("pos_tags"),
             neg_tags: strs("neg_tags"),
-            dests: v["dests"].as_array()?.iter().map(|x| x.as_str().map(str::to_string)).collect(),
+            dests: v["dests"]
+                .as_array()?
+                .iter()
+                .map(|x| x.as_str().map(str::to_string))
+                .collect(),
         })
     }
 }
 
 /// `$XDG_CACHE_HOME` or `~/.cache`, then `p4ktools/transit-v1-<size>-<mtime>.json`.
 pub fn cache_file(p4k: &P4k) -> Option<std::path::PathBuf> {
-    let base = std::env::var_os("XDG_CACHE_HOME").map(std::path::PathBuf::from).filter(|p| !p.as_os_str().is_empty()).or_else(|| {
-        std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache"))
-    })?;
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))?;
     let md = std::fs::metadata(&p4k.path).ok()?;
-    let mtime = md.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-    Some(base.join("p4ktools").join(format!("transit-v1-{}-{}.json", md.len(), mtime)))
+    let mtime = md
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    Some(
+        base.join("p4ktools")
+            .join(format!("transit-v1-{}-{}.json", md.len(), mtime)),
+    )
 }
 
 fn scan_one(p4k: &P4k, name: &str) -> Vec<ExtManager> {
-    let Some(entry) = p4k.get(name) else { return vec![] };
-    let Ok(data) = p4k.read(entry) else { return vec![] };
-    let Ok(z) = SocZip::open(&data) else { return vec![] };
-    let names: Vec<String> = z.namelist().filter(|n| n.ends_with(".soc") || n.ends_with(".entxml")).map(str::to_string).collect();
-    let has = |nm: &String| z.read(nm).map(|b| memchr::memmem::find(&b, b"TransitManager").is_some()).unwrap_or(false);
+    let Some(entry) = p4k.get(name) else {
+        return vec![];
+    };
+    let Ok(data) = p4k.read(entry) else {
+        return vec![];
+    };
+    let Ok(z) = SocZip::open(&data) else {
+        return vec![];
+    };
+    let names: Vec<String> = z
+        .namelist()
+        .filter(|n| n.ends_with(".soc") || n.ends_with(".entxml"))
+        .map(str::to_string)
+        .collect();
+    let has = |nm: &String| {
+        z.read(nm)
+            .map(|b| memchr::memmem::find(&b, b"TransitManager").is_some())
+            .unwrap_or(false)
+    };
     if !names.iter().any(has) {
         return vec![];
     }
     drop(z);
-    let Ok((ents, _)) = socpak::read_entities(&data, None, None) else { return vec![] };
+    let Ok((ents, _)) = socpak::read_entities(&data, None, None) else {
+        return vec![];
+    };
     let mut out = vec![];
     for e in ents {
         let Some(t) = &e.transit else { continue };
         if t["kind"] != "manager" {
             continue;
         }
-        let Some(interior) = t["interior"].as_str().filter(|s| !s.is_empty()) else { continue };
-        let strs = |k: &str| -> Vec<String> { t[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default() };
+        let Some(interior) = t["interior"].as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let strs = |k: &str| -> Vec<String> {
+            t[k].as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
         out.push(ExtManager {
             container: name.to_string(),
             name: Some(e.name.clone()),
@@ -348,7 +429,14 @@ fn scan_one(p4k: &P4k, name: &str) -> Vec<ExtManager> {
             speed: t["speed"].as_f64(),
             pos_tags: strs("pos_tags"),
             neg_tags: strs("neg_tags"),
-            dests: t["dests"].as_array().map(|a| a.iter().map(|d| d["name"].as_str().map(str::to_string)).collect()).unwrap_or_default(),
+            dests: t["dests"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .map(|d| d["name"].as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
         });
     }
     out
@@ -366,36 +454,70 @@ pub fn external_managers(p4k: &P4k) -> Vec<ExtManager> {
             }
         }
     }
-    let names: Vec<&str> = p4k.entries.iter().map(|e| e.name.as_ref()).filter(|n| n.ends_with(".socpak")).collect();
-    let mut out: Vec<ExtManager> = names.par_iter().flat_map_iter(|n| scan_one(p4k, n)).collect();
+    let names: Vec<&str> = p4k
+        .entries
+        .iter()
+        .map(|e| e.name.as_ref())
+        .filter(|n| n.ends_with(".socpak"))
+        .collect();
+    let mut out: Vec<ExtManager> = names
+        .par_iter()
+        .flat_map_iter(|n| scan_one(p4k, n))
+        .collect();
     out.sort_by(|a, b| (&a.container, &a.name).cmp(&(&b.container, &b.name)));
     if let Some(cf) = cf {
         if let Some(dir) = cf.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(&cf, serde_json::to_vec(&Value::Array(out.iter().map(ExtManager::to_json).collect())).unwrap_or_default());
+        let _ = std::fs::write(
+            &cf,
+            serde_json::to_vec(&Value::Array(out.iter().map(ExtManager::to_json).collect()))
+                .unwrap_or_default(),
+        );
     }
     out
 }
 
 /// The external managers (cache records) that serve a group of orphan destinations: tag filter satisfied AND a shared name key.
-pub fn match_external<'a>(managers: &'a [ExtManager], dest_tags: &[String], dest_names: &[Option<String>]) -> Vec<&'a ExtManager> {
+pub fn match_external<'a>(
+    managers: &'a [ExtManager],
+    dest_tags: &[String],
+    dest_names: &[Option<String>],
+) -> Vec<&'a ExtManager> {
     managers
         .iter()
-        .filter(|m| transit::serves(&m.pos_tags, &m.neg_tags, dest_tags) && m.dests.iter().flatten().any(|d| dest_names.iter().flatten().any(|n| n == d)))
+        .filter(|m| {
+            transit::serves(&m.pos_tags, &m.neg_tags, dest_tags)
+                && m.dests
+                    .iter()
+                    .flatten()
+                    .any(|d| dest_names.iter().flatten().any(|n| n == d))
+        })
         .collect()
 }
 
 // ---------------------------------------------------------------- planning
 fn strs_of(v: &Value) -> Vec<String> {
-    v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default()
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Elevator descriptions from what `collect_instances` gathered (`Stats::transit`, `transit_ents`, `transit_doors`).  Cars are not
 /// placed here (see `zone`'s `place_cars`).
 ///
 /// Stop placement: spline point (position) when the gateway names one, else the gateway place, both with `stop_matrix`'s rotation.
-pub fn plan(found: &[TransitRec], ents: &[(String, V3)], doors: &[Mat], p4k: Option<&P4k>, managers_lookup: Option<&dyn Fn() -> Vec<ExtManager>>) -> Vec<Plan> {
+pub fn plan(
+    found: &[TransitRec],
+    ents: &[(String, V3)],
+    doors: &[Mat],
+    p4k: Option<&P4k>,
+    managers_lookup: Option<&dyn Fn() -> Vec<ExtManager>>,
+) -> Vec<Plan> {
     let mut out: Vec<Plan> = vec![];
     let mut covered: HashSet<String> = HashSet::new();
     for rec in found {
@@ -403,7 +525,10 @@ pub fn plan(found: &[TransitRec], ents: &[(String, V3)], doors: &[Mat], p4k: Opt
         if info["kind"] != "manager" || info["interior"].as_str().is_none_or(str::is_empty) {
             continue;
         }
-        let dests: Vec<Dest> = info["dests"].as_array().map(|a| a.iter().map(Dest).collect()).unwrap_or_default();
+        let dests: Vec<Dest> = info["dests"]
+            .as_array()
+            .map(|a| a.iter().map(Dest).collect())
+            .unwrap_or_default();
         let spawn = info["spawn"].as_i64().unwrap_or(0).max(0) as usize;
         let mut stops = vec![];
         for (di, d) in dests.iter().enumerate() {
@@ -419,7 +544,15 @@ pub fn plan(found: &[TransitRec], ents: &[(String, V3)], doors: &[Mat], p4k: Opt
                 label: transit::label(d.name().unwrap_or("")),
                 m: stop_place(&rec.m, info, d, doors, at_gate),
                 gate: d.gate().map(|g| xf(&rec.m, g)),
-                calls: d.0["panels"].as_array().map(|a| a.iter().filter_map(|p| arr3(&p[0])).map(|p| xf(&rec.m, p)).collect()).unwrap_or_default(),
+                calls: d.0["panels"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|p| arr3(&p[0]))
+                            .map(|p| xf(&rec.m, p))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
                 spawn: di == spawn,
             });
         }
@@ -427,9 +560,16 @@ pub fn plan(found: &[TransitRec], ents: &[(String, V3)], doors: &[Mat], p4k: Opt
             continue;
         }
         let at = stops.iter().position(|s| s.spawn).unwrap_or(0);
-        let speed = info["speed"].as_f64().filter(|s| *s != 0.0).unwrap_or(DEFAULT_SPEED);
+        let speed = info["speed"]
+            .as_f64()
+            .filter(|s| *s != 0.0)
+            .unwrap_or(DEFAULT_SPEED);
         out.push(Plan {
-            name: rec.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| "TransitManager".to_string()),
+            name: rec
+                .name
+                .clone()
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| "TransitManager".to_string()),
             cab: info["interior"].as_str().unwrap().to_string(),
             accel: info["accel"].as_f64().unwrap_or(transit::DEFAULT_ACCEL),
             speed,
@@ -443,7 +583,9 @@ pub fn plan(found: &[TransitRec], ents: &[(String, V3)], doors: &[Mat], p4k: Opt
     // destinations whose manager is not in the zone
     let orphans: Vec<(&Value, &Mat, Option<&str>)> = found
         .iter()
-        .filter(|r| r.info["kind"] == "dest" && r.info["name"].as_str().is_none_or(|n| !covered.contains(n)))
+        .filter(|r| {
+            r.info["kind"] == "dest" && r.info["name"].as_str().is_none_or(|n| !covered.contains(n))
+        })
         .map(|r| (&r.info, &r.m, r.info["name"].as_str()))
         .collect();
     let mut groups: Vec<DoorGroup> = vec![];
@@ -461,7 +603,8 @@ pub fn plan(found: &[TransitRec], ents: &[(String, V3)], doors: &[Mat], p4k: Opt
             None => external_managers(p4k),
         };
         for (tags, members) in &groups {
-            let names: Vec<Option<String>> = members.iter().map(|m| m.2.map(str::to_string)).collect();
+            let names: Vec<Option<String>> =
+                members.iter().map(|m| m.2.map(str::to_string)).collect();
             let hit = match_external(&every, tags, &names);
             if hit.is_empty() || members.len() < 2 {
                 continue;
@@ -469,15 +612,35 @@ pub fn plan(found: &[TransitRec], ents: &[(String, V3)], doors: &[Mat], p4k: Opt
             let mg = hit[0];
             let mut stops = vec![];
             for (info, m, ename) in members {
-                let near: Vec<(&str, V3)> = ents.iter().filter(|(_, p)| dist(pos_of(m), *p) <= STOP_CALL_RANGE).map(|(c, p)| (c.as_str(), *p)).collect();
-                let mut gates: Vec<(f64, V3)> = near.iter().filter(|(c, _)| *c == "TransitGateway").map(|(_, p)| (dist(pos_of(m), *p), *p)).collect();
-                gates.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap().then_with(|| a.1.partial_cmp(&b.1).unwrap()));
+                let near: Vec<(&str, V3)> = ents
+                    .iter()
+                    .filter(|(_, p)| dist(pos_of(m), *p) <= STOP_CALL_RANGE)
+                    .map(|(c, p)| (c.as_str(), *p))
+                    .collect();
+                let mut gates: Vec<(f64, V3)> = near
+                    .iter()
+                    .filter(|(c, _)| *c == "TransitGateway")
+                    .map(|(_, p)| (dist(pos_of(m), *p), *p))
+                    .collect();
+                gates.sort_by(|a, b| {
+                    a.0.partial_cmp(&b.0)
+                        .unwrap()
+                        .then_with(|| a.1.partial_cmp(&b.1).unwrap())
+                });
                 let gate = gates.first().map(|g| g.1);
                 let at = match gate {
-                    Some(g) => [m[0], m[1], m[2], g[0], m[4], m[5], m[6], g[1], m[8], m[9], m[10], g[2]], // destination rotation, gateway place
+                    Some(g) => [
+                        m[0], m[1], m[2], g[0], m[4], m[5], m[6], g[1], m[8], m[9], m[10], g[2],
+                    ], // destination rotation, gateway place
                     None => **m,
                 };
-                let calls: Vec<V3> = near.iter().filter(|(c, _)| c.starts_with("TransitInteractionUIPanel") && c.contains("Ext")).map(|(_, p)| *p).collect();
+                let calls: Vec<V3> = near
+                    .iter()
+                    .filter(|(c, _)| {
+                        c.starts_with("TransitInteractionUIPanel") && c.contains("Ext")
+                    })
+                    .map(|(_, p)| *p)
+                    .collect();
                 let _ = ename;
                 stops.push(Stop {
                     name: info["name"].as_str().map(str::to_string),
@@ -489,7 +652,11 @@ pub fn plan(found: &[TransitRec], ents: &[(String, V3)], doors: &[Mat], p4k: Opt
                 });
             }
             out.push(Plan {
-                name: format!("{} (manager in {})", mg.name.clone().unwrap_or_else(|| "None".into()), mg.container.rsplit('/').next().unwrap()),
+                name: format!(
+                    "{} (manager in {})",
+                    mg.name.clone().unwrap_or_else(|| "None".into()),
+                    mg.container.rsplit('/').next().unwrap()
+                ),
                 cab: mg.interior.clone(),
                 accel: mg.accel,
                 speed: mg.speed.filter(|s| *s != 0.0).unwrap_or(DEFAULT_SPEED),
@@ -528,13 +695,20 @@ pub fn localise_labels(p4k: &P4k, plans: &mut [Plan]) {
     if keys.is_empty() {
         return;
     }
-    let Some(ent) = p4k.get("Data/Localization/english/global.ini") else { return };
+    let Some(ent) = p4k.get("Data/Localization/english/global.ini") else {
+        return;
+    };
     let Ok(raw) = p4k.read(ent) else { return };
     let raw = raw.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(&raw);
     let text = String::from_utf8_lossy(raw);
     // str.splitlines(): \n \r\n \r \x0b \x0c \x1c \x1d \x1e \x85
-    for line in text.split(['\n', '\r', '\u{0b}', '\u{0c}', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2028}', '\u{2029}']) {
-        let Some((k, v)) = line.split_once('=') else { continue };
+    for line in text.split([
+        '\n', '\r', '\u{0b}', '\u{0c}', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2028}',
+        '\u{2029}',
+    ]) {
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
         let k = k.trim().to_lowercase();
         let v = v.trim();
         if v.is_empty() {
@@ -556,7 +730,14 @@ pub fn car_panel_local(p: Option<V3>) -> V3 {
 
 /// Car-local position of the interior control panel from the car container's entities, or None.
 pub fn car_geometry(cab_ents: &[Entity]) -> Option<V3> {
-    cab_ents.iter().find(|e| e.cls.as_deref().is_some_and(|c| !c.is_empty() && cab_panel().is_match(c))).map(|e| pos_of(&e.matrix))
+    cab_ents
+        .iter()
+        .find(|e| {
+            e.cls
+                .as_deref()
+                .is_some_and(|c| !c.is_empty() && cab_panel().is_match(c))
+        })
+        .map(|e| pos_of(&e.matrix))
 }
 
 /// Rider volume in car-local coordinates from the AreaBox volumes the car container produced while it stood at `stop_matrix`:
@@ -577,7 +758,10 @@ pub fn car_box(volumes: &[(Value, Mat)], stop: &Mat) -> Option<[V3; 2]> {
             o
         };
         let full = compose(&inv, &compose(m, &local));
-        let (b0, b1) = (arr3(&vol["box"][0]).unwrap_or([0.0; 3]), arr3(&vol["box"][1]).unwrap_or([0.0; 3]));
+        let (b0, b1) = (
+            arr3(&vol["box"][0]).unwrap_or([0.0; 3]),
+            arr3(&vol["box"][1]).unwrap_or([0.0; 3]),
+        );
         for x in [b0[0], b1[0]] {
             for y in [b0[1], b1[1]] {
                 for z in [b0[2], b1[2]] {
@@ -590,7 +774,12 @@ pub fn car_box(volumes: &[(Value, Mat)], stop: &Mat) -> Option<[V3; 2]> {
             }
         }
     }
-    (lo[0] <= hi[0]).then(|| [[rnd(lo[0], 3), rnd(lo[1], 3), rnd(lo[2], 3)], [rnd(hi[0], 3), rnd(hi[1], 3), rnd(hi[2], 3)]])
+    (lo[0] <= hi[0]).then(|| {
+        [
+            [rnd(lo[0], 3), rnd(lo[1], 3), rnd(lo[2], 3)],
+            [rnd(hi[0], 3), rnd(hi[1], 3), rnd(hi[2], 3)],
+        ]
+    })
 }
 
 #[cfg(test)]
@@ -609,8 +798,14 @@ mod tests {
     fn rotation_swap() {
         let place = [1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 2.0, 0.0, 0.0, 1.0, 3.0];
         let rot = [0.0, -1.0, 0.0, 9.0, 1.0, 0.0, 0.0, 9.0, 0.0, 0.0, 1.0, 9.0];
-        assert_eq!(with_rotation(&place, &rot), [0.0, -1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 1.0, 3.0]);
-        assert_eq!(on_spline(&rot, Some([1.0, 2.0, 3.0])), [0.0, -1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 1.0, 3.0]);
+        assert_eq!(
+            with_rotation(&place, &rot),
+            [0.0, -1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 1.0, 3.0]
+        );
+        assert_eq!(
+            on_spline(&rot, Some([1.0, 2.0, 3.0])),
+            [0.0, -1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 1.0, 3.0]
+        );
     }
 
     #[test]
@@ -622,7 +817,14 @@ mod tests {
 
     #[test]
     fn travel_legs() {
-        let s = |x: f64| Stop { name: None, label: String::new(), m: [1.0, 0.0, 0.0, x, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], gate: None, calls: vec![], spawn: false };
+        let s = |x: f64| Stop {
+            name: None,
+            label: String::new(),
+            m: [1.0, 0.0, 0.0, x, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            gate: None,
+            calls: vec![],
+            spawn: false,
+        };
         let l = legs(&[s(0.0), s(10.0)], 10.0, 40.0);
         assert_eq!(l[0][0], (0.0, 0.5));
         assert!(l[0][1].0 > 1.9 && l[0][1].1 == 0.5);

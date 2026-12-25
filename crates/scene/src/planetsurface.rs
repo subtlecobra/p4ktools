@@ -40,19 +40,30 @@ pub fn splat_rgba(def: &Value) -> Option<(usize, usize, Vec<u8>)> {
     if arr.len() != w * h * 4 {
         return None;
     }
-    Some((w, h, arr.iter().map(|v| v.as_u64().unwrap_or(0).min(255) as u8).collect()))
+    Some((
+        w,
+        h,
+        arr.iter()
+            .map(|v| v.as_u64().unwrap_or(0).min(255) as u8)
+            .collect(),
+    ))
 }
 
 /// The width and height of the splat map (`data.globalSplatXY`), neither of them 0.
 pub fn splat_size(def: &Value) -> Option<(usize, usize)> {
     let xy = def["data"]["globalSplatXY"].as_array()?;
-    let (w, h) = (xy.first()?.as_u64()? as usize, xy.get(1)?.as_u64()? as usize);
+    let (w, h) = (
+        xy.first()?.as_u64()? as usize,
+        xy.get(1)?.as_u64()? as usize,
+    );
     (w > 0 && h > 0).then_some((w, h))
 }
 
 /// Mip 0 of `nearColorGlossLUT` (`which = "nearColorGlossLUT"`) or `bedrockColorGlossLUT`, as 128 x 128 RGBA.
 pub fn colour_lut(def: &Value, which: &str) -> Option<Vec<[u8; 4]>> {
-    colour_mip(def, which, "mip0").filter(|(side, _)| *side == LUT_SIDE).map(|(_, lut)| lut)
+    colour_mip(def, which, "mip0")
+        .filter(|(side, _)| *side == LUT_SIDE)
+        .map(|(_, lut)| lut)
 }
 
 /// One level (`mip0` .. `mip6`) of a colour LUT: its side and its `side * side` RGBA entries.
@@ -98,10 +109,19 @@ const R16_MAX: f64 = 65535.0;
 fn table_colour(lut: &[[u8; 4]], side: usize, u: f64, v: f64) -> [f64; 3] {
     let at = |v: f64| {
         let x = (v / 256.0 * side as f64 - 0.5).clamp(0.0, (side - 1) as f64);
-        (x.floor() as usize, (x.floor() as usize + 1).min(side - 1), x.fract())
+        (
+            x.floor() as usize,
+            (x.floor() as usize + 1).min(side - 1),
+            x.fract(),
+        )
     };
     let ((x0, x1, fx), (y0, y1, fy)) = (at(u), at(v));
-    let corners = [lut[y0 * side + x0], lut[y0 * side + x1], lut[y1 * side + x0], lut[y1 * side + x1]];
+    let corners = [
+        lut[y0 * side + x0],
+        lut[y0 * side + x1],
+        lut[y1 * side + x0],
+        lut[y1 * side + x1],
+    ];
     [0, 1, 2].map(|c| {
         let [a, b, d, e] = corners.map(|texel| f64::from(texel[c]));
         let top = a * (1.0 - fx) + b * fx;
@@ -114,7 +134,9 @@ fn table_colour(lut: &[[u8; 4]], side: usize, u: f64, v: f64) -> [f64; 3] {
 pub fn climate_colour_rgba(clim: &[u8], side: usize, lut: &[[u8; 4]]) -> Vec<u8> {
     let mut out = Vec::with_capacity(clim.len());
     for t in clim.as_chunks::<4>().0 {
-        out.extend(table_colour(lut, side, f64::from(t[0]), f64::from(t[1])).map(|c| c.round() as u8));
+        out.extend(
+            table_colour(lut, side, f64::from(t[0]), f64::from(t[1])).map(|c| c.round() as u8),
+        );
         out.push(255);
     }
     out
@@ -142,37 +164,72 @@ impl PlanetTables {
     pub fn load(def: &Value) -> Option<PlanetTables> {
         let (side, soil) = colour_mip(def, SOIL_LUT, TABLE_MIP)?;
         let (rock_side, bedrock) = colour_mip(def, BEDROCK_LUT, TABLE_MIP)?;
-        (rock_side == side).then_some(PlanetTables { side, soil, bedrock })
+        (rock_side == side).then_some(PlanetTables {
+            side,
+            soil,
+            bedrock,
+        })
     }
 
     /// The colours at the climate values `(R, G)`, each 0 to 255.
     pub fn at(&self, [u, v]: [f64; 2]) -> PlanetColours {
-        let linear = |lut: &[[u8; 4]]| table_colour(lut, self.side, u, v).map(|c| linear_of(c.round() as u8));
-        PlanetColours { soil: linear(&self.soil), bedrock: linear(&self.bedrock) }
+        let linear = |lut: &[[u8; 4]]| {
+            table_colour(lut, self.side, u, v).map(|c| linear_of(c.round() as u8))
+        };
+        PlanetColours {
+            soil: linear(&self.soil),
+            bedrock: linear(&self.bedrock),
+        }
     }
 }
 
 /// A linear colour channel (0..1) as an sRGB byte.
 pub fn srgb_byte(v: f64) -> u8 {
     let v = v.clamp(0.0, 1.0);
-    let s = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+    let s = if v <= 0.003_130_8 {
+        v * 12.92
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    };
     (s * 255.0).round() as u8
 }
 
 /// An sRGB byte as a linear colour channel (0..1).
 pub fn linear_of(byte: u8) -> f64 {
     let v = f64::from(byte) / 255.0;
-    if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    if v <= 0.040_45 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
 }
 
 /// Paints the texels of an equirectangular picture that lie under the ocean with the water's colour.
-fn flood(rgba: &mut [u8], w: usize, h: usize, elevation: (usize, usize, &[u8]), heights: (f64, f64), level_m: f64, water: [u8; 3]) {
+fn flood(
+    rgba: &mut [u8],
+    w: usize,
+    h: usize,
+    elevation: (usize, usize, &[u8]),
+    heights: (f64, f64),
+    level_m: f64,
+    water: [u8; 3],
+) {
     let (ew, eh, bytes) = elevation;
     let (scale, negative) = heights;
-    for (i, p) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate().take(w * h) {
+    for (i, p) in rgba
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .enumerate()
+        .take(w * h)
+    {
         let at = ((i / w) * eh / h * ew + (i % w) * ew / w) * 2;
-        let Some(v) = bytes.get(at..at + 2) else { continue };
-        if (f64::from(u16::from_le_bytes([v[0], v[1]])) / R16_MAX - negative) * scale < level_m - WATER_DEPTH_M {
+        let Some(v) = bytes.get(at..at + 2) else {
+            continue;
+        };
+        if (f64::from(u16::from_le_bytes([v[0], v[1]])) / R16_MAX - negative) * scale
+            < level_m - WATER_DEPTH_M
+        {
             p[..3].copy_from_slice(&water);
         }
     }
@@ -186,10 +243,17 @@ fn flood(rgba: &mut [u8], w: usize, h: usize, elevation: (usize, usize, &[u8]), 
 /// The ocean (the material's `Diffuse` over ground below `OceanRadius`, not when frozen) is this viewer's addition: the engine draws water as a
 /// sphere of its own. `None` for a gas giant, a V5
 /// body, or a body without a climate map or table of its own.
-pub fn distant_colour(p4k: &P4k, def: &Value, b: &BodyFiles, cap: usize) -> Option<(usize, usize, Vec<u8>)> {
+pub fn distant_colour(
+    p4k: &P4k,
+    def: &Value,
+    b: &BodyFiles,
+    cap: usize,
+) -> Option<(usize, usize, Vec<u8>)> {
     let sphere = &def["data"]["General"]["tSphere"];
     // the V5 shaders (Nyx I) do not use these tables
-    if sphere["bGasGiant"].as_bool().unwrap_or(false) || def["data"]["General"]["bV5Planet"] == V5_PLANET {
+    if sphere["bGasGiant"].as_bool().unwrap_or(false)
+        || def["data"]["General"]["bV5Planet"] == V5_PLANET
+    {
         return None;
     }
     let (side, lut) = colour_mip(def, SOIL_LUT, TABLE_MIP)?;
@@ -198,12 +262,27 @@ pub fn distant_colour(p4k: &P4k, def: &Value, b: &BodyFiles, cap: usize) -> Opti
     let (w, h, climate) = decode_rgba(&tex, cap)?;
     let mut rgba = climate_colour_rgba(&climate, side, &lut);
     let ocean = sky_info(p4k, def)["ocean"].take();
-    let water: Vec<f64> = ocean["colors"]["diffuse"].as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
+    let water: Vec<f64> = ocean["colors"]["diffuse"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_f64).collect())
+        .unwrap_or_default();
     if ocean["enabled"] == true && ocean["frozen"] != true && water.len() == 3 {
-        if let (Some(level), Some(scale), Some(path)) = (ocean["oceanRadius"].as_f64(), sphere["fScaleH"].as_f64(), maps["elev"].as_str()) {
+        if let (Some(level), Some(scale), Some(path)) = (
+            ocean["oceanRadius"].as_f64(),
+            sphere["fScaleH"].as_f64(),
+            maps["elev"].as_str(),
+        ) {
             if let Ok((ew, eh, bytes)) = elevation(p4k, path) {
                 let negative = sphere["fNegativeOffsetWorld"].as_f64().unwrap_or(0.5);
-                flood(&mut rgba, w, h, (ew, eh, &bytes), (scale, negative), level, [0, 1, 2].map(|c| srgb_byte(water[c])));
+                flood(
+                    &mut rgba,
+                    w,
+                    h,
+                    (ew, eh, &bytes),
+                    (scale, negative),
+                    level,
+                    [0, 1, 2].map(|c| srgb_byte(water[c])),
+                );
             }
         }
     }
@@ -218,9 +297,15 @@ pub const GROUND_LAYER_MASK: u8 = 31;
 pub fn ground_ids(def: &Value) -> Option<Vec<u8>> {
     let a = def["data"]["groundTexIDLUT"].as_array()?;
     let flat: Vec<u8> = if a.iter().all(|v| v.is_array()) {
-        a.iter().filter_map(Value::as_array).flatten().map(|v| v.as_u64().unwrap_or(0).min(255) as u8).collect()
+        a.iter()
+            .filter_map(Value::as_array)
+            .flatten()
+            .map(|v| v.as_u64().unwrap_or(0).min(255) as u8)
+            .collect()
     } else {
-        a.iter().map(|v| v.as_u64().unwrap_or(0).min(255) as u8).collect()
+        a.iter()
+            .map(|v| v.as_u64().unwrap_or(0).min(255) as u8)
+            .collect()
     };
     (flat.len() == LUT_SIDE * LUT_SIDE).then_some(flat)
 }
@@ -229,7 +314,11 @@ pub fn ground_ids(def: &Value) -> Option<Vec<u8>> {
 pub fn ground_layer_textures(def: &Value) -> Vec<String> {
     def["data"]["General"]["textureLayers"]["groundLayers"]
         .as_array()
-        .map(|a| a.iter().map(|l| l["textureName"].as_str().unwrap_or("").to_owned()).collect())
+        .map(|a| {
+            a.iter()
+                .map(|l| l["textureName"].as_str().unwrap_or("").to_owned())
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -281,7 +370,11 @@ pub fn class_colour(i: usize) -> [u8; 3] {
         4 => (x, 0.0, c),
         _ => (c, 0.0, x),
     };
-    [((r + m) * 255.0).round() as u8, ((g + m) * 255.0).round() as u8, ((b + m) * 255.0).round() as u8]
+    [
+        ((r + m) * 255.0).round() as u8,
+        ((g + m) * 255.0).round() as u8,
+        ((b + m) * 255.0).round() as u8,
+    ]
 }
 
 /// Opaque RGBA of the ecosystem class map (palette from [`class_colour`]).
@@ -306,8 +399,19 @@ pub struct Eco {
 /// Parse one `.eco` (plain JSON, EMPIRICAL: `GUID`, `name`, `Textures{...}`).
 pub fn parse_eco(d: &[u8]) -> Option<Eco> {
     let v: Value = serde_json::from_slice(d).ok()?;
-    let textures = v["Textures"].as_object().map(|o| o.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()).unwrap_or_default();
-    Some(Eco { guid: v["GUID"].as_str()?.to_lowercase(), name: v["name"].as_str().unwrap_or("").to_string(), textures })
+    let textures = v["Textures"]
+        .as_object()
+        .map(|o| {
+            o.iter()
+                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(Eco {
+        guid: v["GUID"].as_str()?.to_lowercase(),
+        name: v["name"].as_str().unwrap_or("").to_string(),
+        textures,
+    })
 }
 
 /// `crater_hill_01/crater_hill_01` from an `.eco`'s `elevationTexture`.  The tile lives in `Data/Textures/planets/terrain/`, with its height in
@@ -315,7 +419,12 @@ pub fn parse_eco(d: &[u8]) -> Option<Eco> {
 pub fn tile_stem(e: &Eco) -> Option<String> {
     let f = &e.textures.iter().find(|(k, _)| k == "elevationTexture")?.1;
     let f = f.replace('\\', "/");
-    Some(f.strip_suffix("_displ.r16").or_else(|| f.strip_suffix("_displ.dds")).unwrap_or(f.rsplit_once('.').map_or(&f, |x| x.0)).to_string())
+    Some(
+        f.strip_suffix("_displ.r16")
+            .or_else(|| f.strip_suffix("_displ.dds"))
+            .unwrap_or(f.rsplit_once('.').map_or(&f, |x| x.0))
+            .to_string(),
+    )
 }
 
 /// Mean height of a tile in metres, from its little endian R16 values: `(v / 65535 - 0.5) * 2000`.  CONFIRMED scale: the engine's
@@ -326,7 +435,12 @@ pub fn tile_mean(r16: &[u8]) -> Option<f64> {
     if n == 0 {
         return None;
     }
-    let sum: u64 = r16.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]]) as u64).sum();
+    let sum: u64 = r16
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes([c[0], c[1]]) as u64)
+        .sum();
     Some((sum as f64 / n as f64 / 65535.0 - 0.5) * 2000.0)
 }
 
@@ -342,24 +456,50 @@ pub struct ClassSlot<'a> {
 /// The engine's class table: `(slots, GUIDs it drops)`.  CONFIRMED against the engine: the
 /// GUIDs of `uniqueEcoSystemsGUIDs` are taken in order and only those that resolve to an ecosystem are appended, so a GUID with no
 /// `.eco` drops out and every later class moves down by one; `RegenerateContent` then pads to 16 with 0.
-pub fn class_slots<'a>(def: &Value, ecos: &'a HashMap<String, Eco>) -> (Vec<ClassSlot<'a>>, Vec<String>) {
-    let guids = def["data"]["General"]["uniqueEcoSystemsGUIDs"].as_array().cloned().unwrap_or_default();
+pub fn class_slots<'a>(
+    def: &Value,
+    ecos: &'a HashMap<String, Eco>,
+) -> (Vec<ClassSlot<'a>>, Vec<String>) {
+    let guids = def["data"]["General"]["uniqueEcoSystemsGUIDs"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     let (mut slots, mut dropped) = (vec![], vec![]);
-    for g in guids.iter().filter_map(Value::as_str).map(str::to_lowercase) {
+    for g in guids
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_lowercase)
+    {
         match ecos.get(&g) {
-            Some(e) if slots.len() < 16 => slots.push(ClassSlot { guid: Some(g), eco: Some(e), padded: false }),
+            Some(e) if slots.len() < 16 => slots.push(ClassSlot {
+                guid: Some(g),
+                eco: Some(e),
+                padded: false,
+            }),
             _ => dropped.push(g),
         }
     }
     while slots.len() < 16 {
-        slots.push(ClassSlot { guid: None, eco: None, padded: true });
+        slots.push(ClassSlot {
+            guid: None,
+            eco: None,
+            padded: true,
+        });
     }
     (slots, dropped)
 }
 
 /// The mean height of each class's tile: `means[class]`, None for a padded class or one without tile data.  `read` gives the mean of a stem.
-pub fn class_means(def: &Value, ecos: &HashMap<String, Eco>, read: impl Fn(&str) -> Option<f64>) -> Vec<Option<f64>> {
-    class_slots(def, ecos).0.iter().map(|s| s.eco.and_then(tile_stem).and_then(|t| read(&t))).collect()
+pub fn class_means(
+    def: &Value,
+    ecos: &HashMap<String, Eco>,
+    read: impl Fn(&str) -> Option<f64>,
+) -> Vec<Option<f64>> {
+    class_slots(def, ecos)
+        .0
+        .iter()
+        .map(|s| s.eco.and_then(tile_stem).and_then(|t| read(&t)))
+        .collect()
 }
 
 /// The part of the engine's per-class detail term that a whole-planet view can show, in metres per splat texel.
@@ -368,8 +508,20 @@ pub fn class_means(def: &Value, ecos: &HashMap<String, Eco>, read: impl Fn(&str)
 /// surrounding splat texels.  But a tile repeats every `fFractalScale` texels (2.3 on Daymar, about 4 km), about one vertex of the globe, so sampling
 /// its shape would only alias.  What survives at this scale is each class's mean, so that is drawn.  The 3 x 3 box is a viewer filter: the classes are
 /// dithered at texel scale, and the average over neighbours estimates their mix.  Unknown classes count as 0.
-pub fn detail_metres(classes: &[u8], w: usize, h: usize, means: &[Option<f64>], g_scale: f64) -> Vec<f32> {
-    let m = |x: usize, y: usize| means.get((classes[y * w + x] & 15) as usize).copied().flatten().unwrap_or(0.0);
+pub fn detail_metres(
+    classes: &[u8],
+    w: usize,
+    h: usize,
+    means: &[Option<f64>],
+    g_scale: f64,
+) -> Vec<f32> {
+    let m = |x: usize, y: usize| {
+        means
+            .get((classes[y * w + x] & 15) as usize)
+            .copied()
+            .flatten()
+            .unwrap_or(0.0)
+    };
     let mut out = Vec::with_capacity(w * h);
     for y in 0..h {
         for x in 0..w {
@@ -420,9 +572,16 @@ mod tests {
     #[test]
     fn the_planets_colours_come_from_the_soils_and_the_rocks_tables() {
         let level = |c: u8| serde_json::json!({"mip1": [[[c, c, c, 255], [c, c, c, 255]], [[c, c, c, 255], [c, c, c, 255]]]});
-        let def = json!({"data": {"nearColorGlossLUT": level(255), "bedrockColorGlossLUT": level(0)}});
+        let def =
+            json!({"data": {"nearColorGlossLUT": level(255), "bedrockColorGlossLUT": level(0)}});
         let colours = PlanetTables::load(&def).unwrap().at([10.0, 200.0]);
-        assert_eq!(colours, PlanetColours { soil: [1.0; 3], bedrock: [0.0; 3] });
+        assert_eq!(
+            colours,
+            PlanetColours {
+                soil: [1.0; 3],
+                bedrock: [0.0; 3]
+            }
+        );
         assert!(PlanetTables::load(&json!({"data": {"nearColorGlossLUT": level(255)}})).is_none());
     }
 
@@ -448,7 +607,9 @@ mod tests {
     fn def() -> Value {
         let mut lut: Vec<Value> = vec![];
         for r in 0..128 {
-            lut.push(json!((0..128).map(|c| json!([r, c, 7, 9])).collect::<Vec<_>>()));
+            lut.push(json!((0..128)
+                .map(|c| json!([r, c, 7, 9]))
+                .collect::<Vec<_>>()));
         }
         json!({"data": {"globalSplatXY": [2, 1], "splatMap": [20, 40, 0x30, 0, 255, 255, 0xf0, 0],
                "nearColorGlossLUT": {"mip0": lut}, "General": {"uniqueEcoSystemsGUIDs": ["AA-1", "bb-2"]}}})
@@ -460,7 +621,10 @@ mod tests {
         let (w, h, s) = splat_rgba(&d).unwrap();
         assert_eq!((w, h), (2, 1));
         let lut = colour_lut(&d, "nearColorGlossLUT").unwrap();
-        assert_eq!(lut_colour_rgba(&s, &lut), [20, 10, 7, 255, 127, 127, 7, 255]);
+        assert_eq!(
+            lut_colour_rgba(&s, &lut),
+            [20, 10, 7, 255, 127, 127, 7, 255]
+        );
         assert_eq!(classes(&s), [3, 15]);
         assert!(splat_rgba(&json!({"data": {"globalSplatXY": [2, 2], "splatMap": [1]}})).is_none());
     }
@@ -468,8 +632,16 @@ mod tests {
     #[test]
     fn climate_red_is_the_column_and_green_the_row() {
         // a 2 x 2 table: the red of an entry is its column, the green its row
-        let lut = [[0, 0, 7, 9], [200, 0, 7, 9], [0, 100, 7, 9], [200, 100, 7, 9]];
-        assert_eq!(climate_colour_rgba(&[0, 255, 0, 255, 255, 0, 0, 255], 2, &lut), [0, 100, 7, 255, 200, 0, 7, 255]);
+        let lut = [
+            [0, 0, 7, 9],
+            [200, 0, 7, 9],
+            [0, 100, 7, 9],
+            [200, 100, 7, 9],
+        ];
+        assert_eq!(
+            climate_colour_rgba(&[0, 255, 0, 255, 255, 0, 0, 255], 2, &lut),
+            [0, 100, 7, 255, 200, 0, 7, 255]
+        );
     }
 
     #[test]
@@ -483,22 +655,32 @@ mod tests {
     #[test]
     fn class_detail_uses_tile_means() {
         let e = parse_eco(br#"{"GUID":"aa","name":"n","Textures":{"elevationTexture":"crater_hill_01/crater_hill_01_displ.r16"}}"#).unwrap();
-        assert_eq!(tile_stem(&e).as_deref(), Some("crater_hill_01/crater_hill_01"));
+        assert_eq!(
+            tile_stem(&e).as_deref(),
+            Some("crater_hill_01/crater_hill_01")
+        );
         // canyon_coast_01's real extremes, from its _data.json
         assert!((tile_mean(&28835u16.to_le_bytes()).unwrap() + 120.012).abs() < 1e-3);
         assert!((tile_mean(&33423u16.to_le_bytes()).unwrap() - 20.005).abs() < 1e-3);
         assert_eq!(tile_mean(b""), None);
         let d = json!({"data": {"General": {"uniqueEcoSystemsGUIDs": ["AA", "bb"]}}});
         let ecos: HashMap<String, Eco> = [(e.guid.clone(), e)].into();
-        let m = class_means(&d, &ecos, |s| (s == "crater_hill_01/crater_hill_01").then_some(100.0));
+        let m = class_means(&d, &ecos, |s| {
+            (s == "crater_hill_01/crater_hill_01").then_some(100.0)
+        });
         assert_eq!((m[0], m[1], m.len()), (Some(100.0), None, 16));
         // an unresolved GUID before a resolved one: the resolved one moves up to class 0
         let d2 = json!({"data": {"General": {"uniqueEcoSystemsGUIDs": ["zz", "AA"]}}});
         let (slots, dropped) = class_slots(&d2, &ecos);
-        assert_eq!((slots[0].guid.as_deref(), slots[1].padded, dropped), (Some("aa"), true, vec!["zz".to_string()]));
+        assert_eq!(
+            (slots[0].guid.as_deref(), slots[1].padded, dropped),
+            (Some("aa"), true, vec!["zz".to_string()])
+        );
         assert_eq!(class_means(&d2, &ecos, |_| Some(5.0))[0], Some(5.0));
         // one class everywhere: its mean times fGScale, whatever the filter does
-        assert!(detail_metres(&[0; 12], 4, 3, &m, 2.0).iter().all(|v| *v == 200.0));
+        assert!(detail_metres(&[0; 12], 4, 3, &m, 2.0)
+            .iter()
+            .all(|v| *v == 200.0));
         // the box wraps in longitude and stops at the poles: a class-1 column counts as 0 for its neighbours on both sides
         let c = [1, 0, 0, 0, 1, 0, 0, 0];
         let g = detail_metres(&c, 4, 2, &m, 1.0);
@@ -509,7 +691,10 @@ mod tests {
 
     #[test]
     fn eco_files_and_legend() {
-        let e = parse_eco(br#"{"GUID":"AA-1","name":"flat","Textures":{"ecoSystemClimateTexture":"a/b.dds"}}"#).unwrap();
+        let e = parse_eco(
+            br#"{"GUID":"AA-1","name":"flat","Textures":{"ecoSystemClimateTexture":"a/b.dds"}}"#,
+        )
+        .unwrap();
         assert_eq!((e.guid.as_str(), e.name.as_str()), ("aa-1", "flat"));
         let d = def();
         let (_, _, s) = splat_rgba(&d).unwrap();
@@ -522,7 +707,14 @@ mod tests {
         assert_eq!(l["droppedGuids"], json!(["bb-2"]));
         assert!(row(1).is_none());
         let c3 = row(3).unwrap();
-        assert_eq!((c3["share"].clone(), c3["padded"].clone(), c3["name"].clone()), (json!(0.5), json!(true), Value::Null));
+        assert_eq!(
+            (
+                c3["share"].clone(),
+                c3["padded"].clone(),
+                c3["name"].clone()
+            ),
+            (json!(0.5), json!(true), Value::Null)
+        );
         assert_eq!(l["unmatchedClasses"], json!([3, 15]));
         assert_ne!(class_colour(0), class_colour(1));
         // a lone odd texel is voted away, the wrap joins the two edges

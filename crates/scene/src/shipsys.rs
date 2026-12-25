@@ -37,7 +37,9 @@ use p4k::P4k;
 /// A position and a direction, rounded to integers to be a key.
 type PlaceKey = ((i64, i64, i64), (i64, i64, i64));
 
-pub const TABS: [&str; 10] = ["PWR", "WPN", "THR", "SHLD", "COOL", "QT", "RADR", "MISL", "HIT", "PROX"];
+pub const TABS: [&str; 10] = [
+    "PWR", "WPN", "THR", "SHLD", "COOL", "QT", "RADR", "MISL", "HIT", "PROX",
+];
 pub const MAX_GUN_PIPS: usize = 8;
 pub const QUADRANT_FACES: [&str; 4] = ["FRONT", "RIGHT", "BACK", "LEFT"];
 
@@ -79,7 +81,14 @@ fn int_of(v: &Value) -> i64 {
 /// (generation, consumption, unit, em, ir, ranges) of Power in the first state of an ItemResourceComponentParams: unit is segments
 /// ('seg'), standard units ('std') or None.
 fn power(rc: &Value) -> Power {
-    let mut p = Power { gen: 0.0, con: 0.0, unit: None, em: 0.0, ir: 0.0, ranges: [0; 3] };
+    let mut p = Power {
+        gen: 0.0,
+        con: 0.0,
+        unit: None,
+        em: 0.0,
+        ir: 0.0,
+        ranges: [0; 3],
+    };
     for st in arr(g(rc, "states")) {
         if !truthy(st) {
             continue;
@@ -132,7 +141,11 @@ pub fn cross_section(vec: &Value) -> f64 {
 
 fn walk<'a>(nodes: &'a [TreeNode], path: &str, out: &mut Vec<(&'a TreeNode, String)>) {
     for n in nodes {
-        let here = if path.is_empty() { n.port.clone() } else { format!("{}/{}", path, n.port) };
+        let here = if path.is_empty() {
+            n.port.clone()
+        } else {
+            format!("{}/{}", path, n.port)
+        };
         out.push((n, here.clone()));
         walk(&n.children, &here, out);
     }
@@ -200,36 +213,78 @@ pub fn ship_systems_for_tree(stats: &ItemStats, cls: &str, tree: &[TreeNode]) ->
         if !seen.contains_key(c) {
             let d = stats.record(c, 12);
             let (rc, ic, hp) = match &d {
-                Some(d) => (comp(d, "ItemResourceComponentParams").clone(), comp(d, "ItemControlComponentParams").clone(), g(comp(d, "SHealthComponentParams"), "Health").clone()),
+                Some(d) => (
+                    comp(d, "ItemResourceComponentParams").clone(),
+                    comp(d, "ItemControlComponentParams").clone(),
+                    g(comp(d, "SHealthComponentParams"), "Health").clone(),
+                ),
                 None => (Value::Null, Value::Null, Value::Null),
             };
-            let thr = arr(g(&ic, "throttleParams")).first().map(|x| s(g(x, "__struct__")).to_string()).filter(|x| !x.is_empty());
-            seen.insert(c.to_string(), Seen { power: power(&rc), hp, thr, d });
+            let thr = arr(g(&ic, "throttleParams"))
+                .first()
+                .map(|x| s(g(x, "__struct__")).to_string())
+                .filter(|x| !x.is_empty());
+            seen.insert(
+                c.to_string(),
+                Seen {
+                    power: power(&rc),
+                    hp,
+                    thr,
+                    d,
+                },
+            );
         }
         let sn = &seen[c];
         let p = sn.power.clone();
         let name = {
             let nm = s(g(&ident, "name"));
-            if nm.is_empty() { c.to_string() } else { nm.to_string() }
+            if nm.is_empty() {
+                c.to_string()
+            } else {
+                nm.to_string()
+            }
         };
         match t {
             "PowerPlant" => {
-                plants.push(json!({"port": n.port, "cls": c, "name": name, "units": p.gen, "hp": sn.hp}));
+                plants.push(
+                    json!({"port": n.port, "cls": c, "name": name, "units": p.gen, "hp": sn.hp}),
+                );
                 total += p.gen as i64;
             }
             "FlightController" => {
-                c_engines += if p.unit == Some("seg") { p.con as i64 } else { 0 };
+                c_engines += if p.unit == Some("seg") {
+                    p.con as i64
+                } else {
+                    0
+                };
                 continue;
             }
             "LifeSupportGenerator" => {
-                other += if p.unit == Some("seg") { p.con as i64 } else { 0 };
+                other += if p.unit == Some("seg") {
+                    p.con as i64
+                } else {
+                    0
+                };
                 continue;
             }
             "WeaponGun" => guns += 1,
             "Shield" => {
-                let sg = sn.d.as_ref().map(|d| comp(d, "SCItemShieldGeneratorParams").clone()).unwrap_or(Value::Null);
-                c_shields += if p.unit == Some("seg") { p.con as i64 } else { 0 };
-                let pairs = |k: &str| -> Vec<Value> { arr(g(&sg, k)).iter().filter(|r| truthy(r)).map(|r| json!([f(g(r, "Min")), f(g(r, "Max"))])).collect() };
+                let sg =
+                    sn.d.as_ref()
+                        .map(|d| comp(d, "SCItemShieldGeneratorParams").clone())
+                        .unwrap_or(Value::Null);
+                c_shields += if p.unit == Some("seg") {
+                    p.con as i64
+                } else {
+                    0
+                };
+                let pairs = |k: &str| -> Vec<Value> {
+                    arr(g(&sg, k))
+                        .iter()
+                        .filter(|r| truthy(r))
+                        .map(|r| json!([f(g(r, "Min")), f(g(r, "Max"))]))
+                        .collect()
+                };
                 gens.push(json!({"cls": c, "name": name, "max": f(g(&sg, "MaxShieldHealth")), "regen": f(g(&sg, "MaxShieldRegen")),
                     "damaged_delay": f(g(&sg, "DamagedRegenDelay")), "downed_delay": f(g(&sg, "DownedRegenDelay")),
                     "resist": pairs("ShieldResistance"), "absorb": pairs("ShieldAbsorption")}));
@@ -238,27 +293,48 @@ pub fn ship_systems_for_tree(stats: &ItemStats, cls: &str, tree: &[TreeNode]) ->
         }
         let mut base = 0i64;
         if (t == "Cooler" || t == "Radar") && p.unit == Some("seg") {
-            base = if sn.thr.as_deref() == Some("ItemPowerSegmentThrottleParams") { 2 } else { p.ranges[0].max(1) }; // radar default 2; cooler low range start
+            base = if sn.thr.as_deref() == Some("ItemPowerSegmentThrottleParams") {
+                2
+            } else {
+                p.ranges[0].max(1)
+            }; // radar default 2; cooler low range start
             other += base;
         }
         comps.push(json!({"id": path, "port": n.port, "cls": c, "name": name, "type": t, "tab": tab.unwrap(), "hp": f(&sn.hp),
             "draw": if p.unit.is_some() { json!(p.con) } else { json!(0) }, "unit": p.unit, "em": p.em, "ir": p.ir, "ranges": p.ranges, "throttle": sn.thr, "base": base}));
     }
-    let c_weapons = if guns > 0 { guns.clamp(1, MAX_GUN_PIPS) as i64 } else { 0 };
+    let c_weapons = if guns > 0 {
+        guns.clamp(1, MAX_GUN_PIPS) as i64
+    } else {
+        0
+    };
     if c_engines == 0 && total != 0 {
         c_engines = 4;
     }
     comps.sort_by(|a, b| {
-        let key = |c: &Value| (TABS.iter().position(|t| *t == s(g(c, "tab"))).unwrap_or(0), s(g(c, "name")).to_string(), s(g(c, "id")).to_string());
+        let key = |c: &Value| {
+            (
+                TABS.iter().position(|t| *t == s(g(c, "tab"))).unwrap_or(0),
+                s(g(c, "name")).to_string(),
+                s(g(c, "id")).to_string(),
+            )
+        };
         key(a).cmp(&key(b))
     });
     let ctl = shield_ctl.as_deref().and_then(|c| stats.record(c, 12));
-    let em_p = ctl.as_ref().map(|c| comp(c, "SCItemShieldEmitterParams").clone()).unwrap_or(Value::Null);
+    let em_p = ctl
+        .as_ref()
+        .map(|c| comp(c, "SCItemShieldEmitterParams").clone())
+        .unwrap_or(Value::Null);
     let shields = if gens.is_empty() {
         Value::Null
     } else {
         let quad = s(g(&em_p, "FaceType")) == "Quadrant";
-        let face_type = if truthy(g(&em_p, "FaceType")) { g(&em_p, "FaceType").clone() } else { json!("Bubble") };
+        let face_type = if truthy(g(&em_p, "FaceType")) {
+            g(&em_p, "FaceType").clone()
+        } else {
+            json!("Bubble")
+        };
         let sum = |k: &str| gens.iter().map(|x| f(g(x, k))).sum::<f64>();
         let mx = |k: &str| gens.iter().map(|x| f(g(x, k))).fold(f64::MIN, f64::max);
         json!({"face_type": face_type, "faces": if quad { json!(QUADRANT_FACES) } else { json!(["ALL"]) }, "controller": shield_ctl,
@@ -266,8 +342,14 @@ pub fn ship_systems_for_tree(stats: &ItemStats, cls: &str, tree: &[TreeNode]) ->
             "realloc": f(g(&em_p, "MaxReallocation")), "cooldown": f(g(&em_p, "ReconfigurationCooldown")), "gens": gens})
     };
     let top = stats.record(cls, 9);
-    let sc = top.as_ref().map(|t| comp(t, "SSCSignatureSystemParams").clone()).unwrap_or(Value::Null);
-    let xs = g(g(g(&sc, "radarProperties"), "crossSectionParams"), "crossSection");
+    let sc = top
+        .as_ref()
+        .map(|t| comp(t, "SSCSignatureSystemParams").clone())
+        .unwrap_or(Value::Null);
+    let xs = g(
+        g(g(&sc, "radarProperties"), "crossSectionParams"),
+        "crossSection",
+    );
     let cs = if truthy(xs) { cross_section(xs) } else { 0.0 };
     json!({"ship": cls, "plants": plants, "total": total, "columns": {"weapons": c_weapons, "engines": c_engines, "shields": c_shields}, "other": other,
         "comps": comps, "shields": shields, "cs": cs, "tabs": TABS})
@@ -285,15 +367,37 @@ struct Edge {
 /// neighbouring triangles of the render mesh bend by more than 35 degrees plus the open boundary edges, longest first, at most
 /// `max_segments`.  Ship space axes as stored in the model (CryEngine: y forward, z up).  None when the class has no hull model or it
 /// cannot be read.
-pub fn hull_outline(ships: &Ships, p4k: &P4k, items: &ItemMaterials, cls: &str, max_segments: usize, tri_cap: usize) -> Option<Value> {
+pub fn hull_outline(
+    ships: &Ships,
+    p4k: &P4k,
+    items: &ItemMaterials,
+    cls: &str,
+    max_segments: usize,
+    tri_cap: usize,
+) -> Option<Value> {
     let rec = ships.ship_record(cls)?;
     let geo = rec.geometry.as_deref().filter(|g| !g.is_empty())?;
-    let ent = p4k.find_path(geo, ".cga").or_else(|| p4k.find_path(geo, ".cgf"))?;
+    let ent = p4k
+        .find_path(geo, ".cga")
+        .or_else(|| p4k.find_path(geo, ".cgf"))?;
     let mut reg = MatRegistry::with_options(p4k, 256, false, false);
     reg.items = Some(items);
-    let opts = Options { with_render: true, with_collision: false, max_render_tris: Some(tri_cap), with_frames: false, ..Options::default() };
-    let (_info, parts) = build_scene_named(&GeoSource::new(p4k), &ent.name, &opts, &mut reg).ok()?;
-    let q = |v: [f64; 3]| -> (i64, i64, i64) { ((v[0] * 50.0).round_ties_even() as i64, (v[1] * 50.0).round_ties_even() as i64, (v[2] * 50.0).round_ties_even() as i64) };
+    let opts = Options {
+        with_render: true,
+        with_collision: false,
+        max_render_tris: Some(tri_cap),
+        with_frames: false,
+        ..Options::default()
+    };
+    let (_info, parts) =
+        build_scene_named(&GeoSource::new(p4k), &ent.name, &opts, &mut reg).ok()?;
+    let q = |v: [f64; 3]| -> (i64, i64, i64) {
+        (
+            (v[0] * 50.0).round_ties_even() as i64,
+            (v[1] * 50.0).round_ties_even() as i64,
+            (v[2] * 50.0).round_ties_even() as i64,
+        )
+    };
     let mut edges: Vec<Edge> = vec![];
     let mut index: HashMap<PlaceKey, usize> = HashMap::new();
     let (mut lo, mut hi) = ([1e9f64; 3], [-1e9f64; 3]);
@@ -329,7 +433,12 @@ pub fn hull_outline(ships: &Ships, p4k: &P4k, items: &ItemMaterials, cls: &str, 
                 match index.get(&key) {
                     None => {
                         index.insert(key, edges.len());
-                        edges.push(Edge { u, w, n1: n, n2: None });
+                        edges.push(Edge {
+                            u,
+                            w,
+                            n1: n,
+                            n2: None,
+                        });
                     }
                     Some(&i) => {
                         if edges[i].n2.is_none() {
@@ -350,11 +459,19 @@ pub fn hull_outline(ships: &Ships, p4k: &P4k, items: &ItemMaterials, cls: &str, 
                 continue; // cos 35 degrees: a smooth edge
             }
         }
-        segs.push(((e.u[0] - e.w[0]).powi(2) + (e.u[1] - e.w[1]).powi(2) + (e.u[2] - e.w[2]).powi(2), e.u, e.w));
+        segs.push((
+            (e.u[0] - e.w[0]).powi(2) + (e.u[1] - e.w[1]).powi(2) + (e.u[2] - e.w[2]).powi(2),
+            e.u,
+            e.w,
+        ));
     }
     segs.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap()); // stable: ties keep the insertion order
     segs.truncate(max_segments);
-    let cen = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0];
+    let cen = [
+        (lo[0] + hi[0]) / 2.0,
+        (lo[1] + hi[1]) / 2.0,
+        (lo[2] + hi[2]) / 2.0,
+    ];
     let half = (0..3).map(|k| hi[k] - lo[k]).fold(f64::MIN, f64::max) / 2.0;
     let half = if half == 0.0 { 1.0 } else { half };
     let mut flat: Vec<i64> = vec![];
@@ -365,7 +482,9 @@ pub fn hull_outline(ships: &Ships, p4k: &P4k, items: &ItemMaterials, cls: &str, 
             }
         }
     }
-    let ext: Vec<f64> = (0..3).map(|k| crate::materials::rnd(hi[k] - lo[k], 2)).collect();
+    let ext: Vec<f64> = (0..3)
+        .map(|k| crate::materials::rnd(hi[k] - lo[k], 2))
+        .collect();
     let _ = (HashSet::<u8>::new(), Map::new());
     Some(json!({"seg": flat, "ext": ext}))
 }
@@ -380,14 +499,27 @@ const HOLOGRAM_LINE: f64 = 1.5;
 /// The picture of a `hull_outline` as the displays show the ship: its edges in white, seen from behind and above, the nose up
 /// and to the right.  `None` for an outline with no segment.
 pub fn outline_svg(outline: &Value) -> Option<String> {
-    let flat: Vec<f64> = outline.get("seg")?.as_array()?.iter().filter_map(Value::as_f64).collect();
+    let flat: Vec<f64> = outline
+        .get("seg")?
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_f64)
+        .collect();
     let (yaw, pitch) = (HOLOGRAM_YAW.to_radians(), HOLOGRAM_PITCH.to_radians());
     // ship space is y forward, z up; a picture's y runs down
     let seen = |p: &[f64]| {
-        let (x, y) = (p[0] * yaw.cos() + p[1] * yaw.sin(), p[1] * yaw.cos() - p[0] * yaw.sin());
+        let (x, y) = (
+            p[0] * yaw.cos() + p[1] * yaw.sin(),
+            p[1] * yaw.cos() - p[0] * yaw.sin(),
+        );
         [x, -(y * pitch.sin() + p[2] * pitch.cos())]
     };
-    let segments: Vec<[[f64; 2]; 2]> = flat.as_chunks::<6>().0.iter().map(|s| [seen(&s[..3]), seen(&s[3..])]).collect();
+    let segments: Vec<[[f64; 2]; 2]> = flat
+        .as_chunks::<6>()
+        .0
+        .iter()
+        .map(|s| [seen(&s[..3]), seen(&s[3..])])
+        .collect();
     let points = || segments.iter().flatten();
     let low = points().fold([f64::MAX; 2], |m, p| [m[0].min(p[0]), m[1].min(p[1])]);
     let high = points().fold([f64::MIN; 2], |m, p| [m[0].max(p[0]), m[1].max(p[1])]);
@@ -397,9 +529,22 @@ pub fn outline_svg(outline: &Value) -> Option<String> {
         return None;
     }
     let scale = (HOLOGRAM_PX - 2.0 * HOLOGRAM_LINE) / longest;
-    let at = |p: [f64; 2]| [(p[0] - low[0]) * scale + HOLOGRAM_LINE, (p[1] - low[1]) * scale + HOLOGRAM_LINE];
-    let path: String = segments.iter().map(|[a, b]| (at(*a), at(*b))).map(|(a, b)| format!("M{:.1} {:.1}L{:.1} {:.1}", a[0], a[1], b[0], b[1])).collect();
-    let [w, h] = [size[0] * scale + 2.0 * HOLOGRAM_LINE, size[1] * scale + 2.0 * HOLOGRAM_LINE].map(f64::ceil);
+    let at = |p: [f64; 2]| {
+        [
+            (p[0] - low[0]) * scale + HOLOGRAM_LINE,
+            (p[1] - low[1]) * scale + HOLOGRAM_LINE,
+        ]
+    };
+    let path: String = segments
+        .iter()
+        .map(|[a, b]| (at(*a), at(*b)))
+        .map(|(a, b)| format!("M{:.1} {:.1}L{:.1} {:.1}", a[0], a[1], b[0], b[1]))
+        .collect();
+    let [w, h] = [
+        size[0] * scale + 2.0 * HOLOGRAM_LINE,
+        size[1] * scale + 2.0 * HOLOGRAM_LINE,
+    ]
+    .map(f64::ceil);
     Some(format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}"><path d="{path}" fill="none" stroke="#fff" stroke-width="{HOLOGRAM_LINE}" stroke-linecap="round"/></svg>"##
     ))
@@ -411,14 +556,23 @@ mod tests {
 
     #[test]
     fn a_hologram_fits_its_picture() {
-        let svg = outline_svg(&json!({"seg": [-1000, 0, 0, 1000, 0, 0, 0, -1000, 0, 0, 1000, 0]})).unwrap();
-        assert!(svg.starts_with("<svg") && svg.contains("width=\"768\"") && svg.matches('M').count() == 2, "{svg}");
+        let svg = outline_svg(&json!({"seg": [-1000, 0, 0, 1000, 0, 0, 0, -1000, 0, 0, 1000, 0]}))
+            .unwrap();
+        assert!(
+            svg.starts_with("<svg")
+                && svg.contains("width=\"768\"")
+                && svg.matches('M').count() == 2,
+            "{svg}"
+        );
         assert_eq!(outline_svg(&json!({"seg": []})), None);
     }
 
     #[test]
     fn cross_section_mean_of_two_largest() {
-        assert_eq!(cross_section(&json!({"x": 6923, "y": 1731, "z": 8654})), (8654.0 + 6923.0) / 2.0);
+        assert_eq!(
+            cross_section(&json!({"x": 6923, "y": 1731, "z": 8654})),
+            (8654.0 + 6923.0) / 2.0
+        );
         assert_eq!(cross_section(&json!([1, 2, 3])), 2.5);
         assert_eq!(cross_section(&json!([1])), 0.0);
     }
@@ -428,7 +582,10 @@ mod tests {
         let rc = json!({"states": [null, {"deltas": [{"generation": {"resource": "Power", "resourceAmountPerSecond": {"units": 16}}}],
             "signatureParams": {"EMSignature": {"nominalSignature": 7920}}, "powerRanges": {"low": {"start": 1}, "medium": {"start": 2}, "high": {"start": 3}}}]});
         let p = power(&rc);
-        assert_eq!((p.gen, p.con, p.unit, p.em, p.ranges), (16.0, 0.0, Some("seg"), 7920.0, [1, 2, 3]));
+        assert_eq!(
+            (p.gen, p.con, p.unit, p.em, p.ranges),
+            (16.0, 0.0, Some("seg"), 7920.0, [1, 2, 3])
+        );
     }
 
     #[test]

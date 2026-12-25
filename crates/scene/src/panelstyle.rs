@@ -11,8 +11,8 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use p4k_formats::dds;
 use p4k::P4k;
+use p4k_formats::dds;
 use regex::Regex;
 
 use crate::mfd;
@@ -99,7 +99,11 @@ pub fn pixels_accent(rgba: &[u8], step: usize) -> String {
     let (mut sr, mut sg, mut sb, mut sw) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
     let mut i = 0;
     while i + 3 < rgba.len() {
-        let (r, g, b) = (rgba[i] as f64 / 255.0, rgba[i + 1] as f64 / 255.0, rgba[i + 2] as f64 / 255.0);
+        let (r, g, b) = (
+            rgba[i] as f64 / 255.0,
+            rgba[i + 1] as f64 / 255.0,
+            rgba[i + 2] as f64 / 255.0,
+        );
         let (_, s, v) = rgb_to_hsv(r, g, b);
         let w = s * v * v;
         sr += r * w;
@@ -120,7 +124,12 @@ pub fn brighten(hexcol: &str, vmin: f64) -> String {
     let (r, g, b) = hex6(&hexcol[1..]);
     let (h, s, v) = rgb_to_hsv(r, g, b);
     let (r, g, b) = hsv_to_rgb(h, s, v.max(vmin));
-    format!("#{:02x}{:02x}{:02x}", (r * 255.0) as i64, (g * 255.0) as i64, (b * 255.0) as i64)
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        (r * 255.0) as i64,
+        (g * 255.0) as i64,
+        (b * 255.0) as i64
+    )
 }
 
 /// Whether the lower-cased archive name starts with `prefix` and ends with `suffix` (both lower-case ASCII).
@@ -134,7 +143,10 @@ fn within(name: &str, prefix: &str, suffix: &str) -> bool {
         return l.starts_with(prefix) && l.ends_with(suffix);
     }
     let n = name.as_bytes();
-    n.len() >= prefix.len() && n.len() >= suffix.len() && n[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes()) && n[n.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
+    n.len() >= prefix.len()
+        && n.len() >= suffix.len()
+        && n[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+        && n[n.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
 }
 
 /// Background textures of the manufacturer's ModularKitStyles folders (`CODE` and `CODE_ENV`), door panel one first, ENV next.
@@ -153,7 +165,12 @@ fn kit_files(p4k: &P4k, code: &str) -> Vec<String> {
     }
     out.sort_by_cached_key(|n| {
         let l = n.to_lowercase();
-        (!l.contains("doorpanel"), !l.contains("_env"), !l.contains("bg") && !l.contains("background"), n.clone())
+        (
+            !l.contains("doorpanel"),
+            !l.contains("_env"),
+            !l.contains("bg") && !l.contains("background"),
+            n.clone(),
+        )
     });
     out
 }
@@ -171,9 +188,20 @@ pub fn maker_accent(p4k: &P4k, code: &str) -> String {
             .with_ext(".svg")
             .filter(|e| within(&e.name, &pre, ".svg"))
             .collect();
-        let bg: Vec<&p4k::Entry> = parts.iter().copied().filter(|e| e.name.to_lowercase().contains("background")).collect();
+        let bg: Vec<&p4k::Entry> = parts
+            .iter()
+            .copied()
+            .filter(|e| e.name.to_lowercase().contains("background"))
+            .collect();
         for sel in [bg, parts] {
-            let text: String = sel.iter().map(|e| p4k.read(e).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()).collect();
+            let text: String = sel
+                .iter()
+                .map(|e| {
+                    p4k.read(e)
+                        .map(|b| String::from_utf8_lossy(&b).into_owned())
+                        .unwrap_or_default()
+                })
+                .collect();
             let a = svg_accent(&text);
             if !a.is_empty() {
                 return a;
@@ -182,12 +210,16 @@ pub fn maker_accent(p4k: &P4k, code: &str) -> String {
     }
     for name in kit_files(p4k, code).iter().take(3) {
         let Some(ent) = p4k.get(name) else { continue };
-        let Ok(t) = DdsTexture::new(p4k, ent, false) else { continue };
+        let Ok(t) = DdsTexture::new(p4k, ent, false) else {
+            continue;
+        };
         if !["bc1", "bc2", "bc3"].contains(&t.format.name) || t.mips != 1 || t.first_stored != 0 {
             continue;
         }
         let Some(level) = t.level(0) else { continue };
-        let Ok(px) = dds::decode(t.format.name, &level, t.width, t.height) else { continue };
+        let Ok(px) = dds::decode(t.format.name, &level, t.width, t.height) else {
+            continue;
+        };
         let a = pixels_accent(&px, 7);
         if !a.is_empty() {
             return brighten(&a, 0.75);
@@ -204,17 +236,29 @@ pub struct PanelStyle<'a> {
 
 impl<'a> PanelStyle<'a> {
     pub fn new(p4k: &'a P4k) -> Self {
-        PanelStyle { p4k, acc: Mutex::new(HashMap::new()) }
+        PanelStyle {
+            p4k,
+            acc: Mutex::new(HashMap::new()),
+        }
     }
 
     /// (manufacturer code, accent hex) for the first hint (entity class, geometry path, hull path, ship title) that names a known maker.
     pub fn of(&self, hints: &[&str]) -> (String, String) {
         for h in hints {
-            let h = h.rsplit(':').next().unwrap_or("").rsplit(' ').next().unwrap_or("");
+            let h = h
+                .rsplit(':')
+                .next()
+                .unwrap_or("")
+                .rsplit(' ')
+                .next()
+                .unwrap_or("");
             let code = mfd::manufacturer(h, h);
             if !code.is_empty() {
                 let mut acc = self.acc.lock().unwrap();
-                let a = acc.entry(code.clone()).or_insert_with(|| maker_accent(self.p4k, &code)).clone();
+                let a = acc
+                    .entry(code.clone())
+                    .or_insert_with(|| maker_accent(self.p4k, &code))
+                    .clone();
                 return (code, a);
             }
         }
@@ -239,8 +283,17 @@ mod tests {
             "Data/UI/Textures/ModularKitStyles/\u{c9}t\u{e9}.DDS",
         ] {
             let l = name.to_lowercase();
-            assert_eq!(within(name, pre, suf), l.starts_with(pre) && l.ends_with(suf), "{}", name);
+            assert_eq!(
+                within(name, pre, suf),
+                l.starts_with(pre) && l.ends_with(suf),
+                "{}",
+                name
+            );
         }
-        assert!(within("Data/UI/Textures/Modular\u{212A}itStyles/x.dds", pre, suf));
+        assert!(within(
+            "Data/UI/Textures/Modular\u{212A}itStyles/x.dds",
+            pre,
+            suf
+        ));
     }
 }

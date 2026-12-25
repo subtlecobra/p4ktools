@@ -70,25 +70,51 @@ impl<'a> IvoFile<'a> {
         let n = u32_at(data, 8)? as usize;
         let tab = u32_at(data, 12)? as usize;
         if magic != IVO_MAGIC {
-            return Err(Error::NotIvo(if data.starts_with(b"CrCh") { "not an #ivo file (legacy CrCh chunk file)".into() } else { "not an #ivo file".into() }));
+            return Err(Error::NotIvo(if data.starts_with(b"CrCh") {
+                "not an #ivo file (legacy CrCh chunk file)".into()
+            } else {
+                "not an #ivo file".into()
+            }));
         }
         let mut raw = Vec::with_capacity(n);
         for i in 0..n {
             let o = tab + 16 * i;
-            raw.push((u32_at(data, o)?, u32_at(data, o + 4)?, u64_at(data, o + 8)? as usize));
+            raw.push((
+                u32_at(data, o)?,
+                u32_at(data, o + 4)?,
+                u64_at(data, o + 8)? as usize,
+            ));
         }
-        let maxo = raw.iter().map(|r| r.2).max().ok_or_else(|| Error::msg("max() arg is an empty sequence"))?;
+        let maxo = raw
+            .iter()
+            .map(|r| r.2)
+            .max()
+            .ok_or_else(|| Error::msg("max() arg is an empty sequence"))?;
         let mut offs: Vec<usize> = raw.iter().map(|r| r.2).collect();
         offs.sort_unstable();
         offs.push(if tab > maxo { tab } else { data.len() });
         let chunks = raw
             .iter()
             .map(|&(t, v, o)| {
-                let nxt = offs.iter().copied().filter(|&x| x > o).min().unwrap_or(data.len());
-                Chunk { ctype: t, version: v, offset: o, size: nxt.saturating_sub(o) }
+                let nxt = offs
+                    .iter()
+                    .copied()
+                    .filter(|&x| x > o)
+                    .min()
+                    .unwrap_or(data.len());
+                Chunk {
+                    ctype: t,
+                    version: v,
+                    offset: o,
+                    size: nxt.saturating_sub(o),
+                }
             })
             .collect();
-        Ok(IvoFile { data, version: ver, chunks })
+        Ok(IvoFile {
+            data,
+            version: ver,
+            chunks,
+        })
     }
 
     pub fn get(&self, ctype: u32) -> Option<&Chunk> {
@@ -179,18 +205,47 @@ pub fn parse_mesh(buf: &[u8], base: usize) -> Result<Mesh<'_>> {
         if si == 0 && sid != STREAM_INDEX {
             return Err(Error::msg("first stream is not the index stream"));
         }
-        streams.insert(sid, Stream { stride, off: p + 8, cnt });
+        streams.insert(
+            sid,
+            Stream {
+                stride,
+                off: p + 8,
+                cnt,
+            },
+        );
         p += 8 + stride * cnt;
         p += p.wrapping_neg() & 7;
     }
-    Ok(Mesh { buf, flags, n_verts, n_indices, bbox_min, bbox_max, vbox_min, vbox_max, vertex_format, subsets, streams })
+    Ok(Mesh {
+        buf,
+        flags,
+        n_verts,
+        n_indices,
+        bbox_min,
+        bbox_max,
+        vbox_min,
+        vbox_max,
+        vertex_format,
+        subsets,
+        streams,
+    })
 }
 
 impl<'a> Mesh<'a> {
     pub fn indices(&self) -> Result<Vec<u16>> {
-        let s = self.streams.get(&STREAM_INDEX).ok_or_else(|| Error::msg("KeyError: index stream"))?;
-        let b = self.buf.get(s.off..s.off + 2 * s.cnt).ok_or_else(|| Error::msg("unpack_from requires a larger buffer (indices)"))?;
-        Ok(b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect())
+        let s = self
+            .streams
+            .get(&STREAM_INDEX)
+            .ok_or_else(|| Error::msg("KeyError: index stream"))?;
+        let b = self
+            .buf
+            .get(s.off..s.off + 2 * s.cnt)
+            .ok_or_else(|| Error::msg("unpack_from requires a larger buffer (indices)"))?;
+        Ok(b.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect())
     }
 
     /// Vertex positions in the mesh's own space.
@@ -201,7 +256,9 @@ impl<'a> Mesh<'a> {
     /// loader): reproduces that box's extremes on all sampled meshes and the per-node bboxes of the node table.
     pub fn positions(&self) -> Result<Vec<[f64; 3]>> {
         if let Some(s) = self.streams.get(&STREAM_P3F_C4B_T2H) {
-            return (0..s.cnt).map(|i| f32s::<3>(self.buf, s.off + s.stride * i)).collect();
+            return (0..s.cnt)
+                .map(|i| f32s::<3>(self.buf, s.off + s.stride * i))
+                .collect();
         }
         if let Some(s) = self.streams.get(&STREAM_P3S_C4B_T2H) {
             let mut c = [0.0; 3];
@@ -213,7 +270,11 @@ impl<'a> Mesh<'a> {
             let mut out = Vec::with_capacity(s.cnt);
             for i in 0..s.cnt {
                 let o = s.off + s.stride * i;
-                let (x, y, z) = (i16_at(self.buf, o)? as f64, i16_at(self.buf, o + 2)? as f64, i16_at(self.buf, o + 4)? as f64);
+                let (x, y, z) = (
+                    i16_at(self.buf, o)? as f64,
+                    i16_at(self.buf, o + 2)? as f64,
+                    i16_at(self.buf, o + 4)? as f64,
+                );
                 out.push([c[0] + x * sc[0], c[1] + y * sc[1], c[2] + z * sc[2]]);
             }
             return Ok(out);
@@ -235,7 +296,9 @@ impl<'a> Mesh<'a> {
     /// Offsets: P3F_C4B_T2H (stride 20) -> +16, P3S_C4B_T2H (stride 16) -> +12.  EMPIRICAL: the values at +12 / +16 are sane
     /// tiling coordinates on the sampled assets while +8 decodes to NaN half floats.
     pub fn uvs(&self) -> Result<Vec<[f64; 2]>> {
-        let Some((s, uo, _)) = self.vertex_stream() else { return Ok(vec![]) };
+        let Some((s, uo, _)) = self.vertex_stream() else {
+            return Ok(vec![]);
+        };
         (0..s.cnt)
             .map(|i| {
                 let o = s.off + s.stride * i + uo;
@@ -249,11 +312,16 @@ impl<'a> Mesh<'a> {
     /// Offsets: P3F_C4B_T2H (stride 20) -> +12, P3S_C4B_T2H (stride 16) -> +8 (the 4 bytes between the position and the UVs).
     /// EMPIRICAL: position of the field only; the channel order is not confirmed here.
     pub fn colors(&self) -> Result<Vec<[u8; 4]>> {
-        let Some((s, _, co)) = self.vertex_stream() else { return Ok(vec![]) };
+        let Some((s, _, co)) = self.vertex_stream() else {
+            return Ok(vec![]);
+        };
         (0..s.cnt)
             .map(|i| {
                 let o = s.off + s.stride * i + co;
-                self.buf.get(o..o + 4).map(|b| [b[0], b[1], b[2], b[3]]).ok_or_else(|| Error::msg("colour out of range"))
+                self.buf
+                    .get(o..o + 4)
+                    .map(|b| [b[0], b[1], b[2], b[3]])
+                    .ok_or_else(|| Error::msg("colour out of range"))
             })
             .collect()
     }
@@ -353,7 +421,11 @@ pub fn decode_packed_tangent(w: u32) -> (f64, f64, f64, u32) {
 }
 
 pub fn cross(a: V3, b: V3) -> V3 {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 
 pub fn unit(v: V3) -> V3 {
@@ -374,14 +446,26 @@ pub fn frame_from_tangent_words(w0: u32, w1: u32) -> Frame {
     let t = [tx, ty, tz];
     let n = unit(cross(t, [bx, by, bz]));
     let s = if flip != 0 { -1.0 } else { 1.0 };
-    Frame { n: [s * n[0], s * n[1], s * n[2]], t, h: s }
+    Frame {
+        n: [s * n[0], s * n[1], s * n[2]],
+        t,
+        h: s,
+    }
 }
 
 /// Rotate v by the unit quaternion q = (x, y, z, w).
 fn qrot(q: [f64; 4], v: V3) -> V3 {
     let [x, y, z, w] = q;
-    let (tx, ty, tz) = (2.0 * (y * v[2] - z * v[1]), 2.0 * (z * v[0] - x * v[2]), 2.0 * (x * v[1] - y * v[0]));
-    [v[0] + w * tx + (y * tz - z * ty), v[1] + w * ty + (z * tx - x * tz), v[2] + w * tz + (x * ty - y * tx)]
+    let (tx, ty, tz) = (
+        2.0 * (y * v[2] - z * v[1]),
+        2.0 * (z * v[0] - x * v[2]),
+        2.0 * (x * v[1] - y * v[0]),
+    );
+    [
+        v[0] + w * tx + (y * tz - z * ty),
+        v[1] + w * ty + (z * tx - x * tz),
+        v[2] + w * tz + (x * ty - y * tx),
+    ]
 }
 
 fn unit4(q: [f64; 4]) -> [f64; 4] {
@@ -398,13 +482,26 @@ fn unit4(q: [f64; 4]) -> [f64; 4] {
 /// tangent = q * (1, 0, 0), bitangent = q * (0, 1, 0): INFERRED.
 /// handed: +1 when B = N x T would reproduce the stored bitangent, -1 when mirrored.
 pub fn frame_from_qtangent(raw: [i16; 4]) -> Frame {
-    let q = unit4([raw[0] as f64 / 32767.0, raw[1] as f64 / 32767.0, raw[2] as f64 / 32767.0, raw[3] as f64 / 32767.0]);
+    let q = unit4([
+        raw[0] as f64 / 32767.0,
+        raw[1] as f64 / 32767.0,
+        raw[2] as f64 / 32767.0,
+        raw[3] as f64 / 32767.0,
+    ]);
     let n = qrot(q, [0.0, 0.0, 1.0]);
     let t = qrot(q, [1.0, 0.0, 0.0]);
     let b = qrot(q, [0.0, 1.0, 0.0]);
     let n = [-n[0], -n[1], -n[2]];
     let c = cross(n, t);
-    Frame { n, t, h: if c[0] * b[0] + c[1] * b[1] + c[2] * b[2] >= 0.0 { 1.0 } else { -1.0 } }
+    Frame {
+        n,
+        t,
+        h: if c[0] * b[0] + c[1] * b[1] + c[2] * b[2] >= 0.0 {
+            1.0
+        } else {
+            -1.0
+        },
+    }
 }
 
 /// Per-vertex frame decoder over a mesh's own streams (decodes on demand: a caller that keeps a subset of the vertices does not
@@ -425,7 +522,9 @@ impl<'a> FrameReader<'a> {
         } else if let Some(s) = m.streams.get(&STREAM_QTANGENT) {
             Some(FrameReader::QTangent(m.buf, *s))
         } else {
-            m.streams.get(&STREAM_NORMALS_F3).map(|s| FrameReader::NormalsF3(m.buf, *s))
+            m.streams
+                .get(&STREAM_NORMALS_F3)
+                .map(|s| FrameReader::NormalsF3(m.buf, *s))
         }
     }
 
@@ -437,11 +536,20 @@ impl<'a> FrameReader<'a> {
             }
             FrameReader::QTangent(b, s) => {
                 let o = s.off + s.stride * i;
-                Ok(frame_from_qtangent([i16_at(b, o)?, i16_at(b, o + 2)?, i16_at(b, o + 4)?, i16_at(b, o + 6)?]))
+                Ok(frame_from_qtangent([
+                    i16_at(b, o)?,
+                    i16_at(b, o + 2)?,
+                    i16_at(b, o + 4)?,
+                    i16_at(b, o + 6)?,
+                ]))
             }
             FrameReader::NormalsF3(b, s) => {
                 let o = s.off + s.stride * i;
-                Ok(Frame { n: unit(f32s::<3>(b, o)?), t: [0.0; 3], h: 0.0 })
+                Ok(Frame {
+                    n: unit(f32s::<3>(b, o)?),
+                    t: [0.0; 3],
+                    h: 0.0,
+                })
             }
         }
     }
@@ -473,7 +581,9 @@ pub struct Node {
 }
 
 fn cstr_list(b: &[u8]) -> Vec<String> {
-    b.split(|&c| c == 0).map(|x| String::from_utf8_lossy(x).into_owned()).collect()
+    b.split(|&c| c == 0)
+        .map(|x| String::from_utf8_lossy(x).into_owned())
+        .collect()
 }
 
 fn u16_list(data: &[u8], o: usize, n: usize) -> Result<Vec<u16>> {
@@ -505,10 +615,14 @@ pub fn parse_nodes(data: &[u8], chunk: &Chunk) -> Result<Vec<Node>> {
         let r = p0 + 0xD0 * i;
         let nchild = u16_at(data, r + 0xA4)? as usize;
         let nmat = u8_at(data, r + 0xA7)? as usize;
-        let sl = |v: &Vec<u16>, a: usize, n: usize| v[a.min(v.len())..(a + n).min(v.len())].to_vec();
+        let sl =
+            |v: &Vec<u16>, a: usize, n: usize| v[a.min(v.len())..(a + n).min(v.len())].to_vec();
         nodes.push(Node {
             index: i,
-            name: names.get(i).cloned().unwrap_or_else(|| format!("node{}", i)),
+            name: names
+                .get(i)
+                .cloned()
+                .unwrap_or_else(|| format!("node{}", i)),
             props: props.get(i).cloned().unwrap_or_default(),
             world: f32s::<12>(data, r)?,
             local: f32s::<12>(data, r + 0x30)?,
@@ -560,14 +674,29 @@ pub fn xform(m: &[f64; 12], p: V3) -> V3 {
 /// matrices of the models are rigid).  A zero tangent (no tangent stream) stays zero.  A mirroring matrix flips the handedness
 /// (the cross product of two rotated vectors is mirrored).
 pub fn rotate_frame(m: &[f64; 12], f: Frame) -> Frame {
-    let rot = |v: V3| unit([m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[4] * v[0] + m[5] * v[1] + m[6] * v[2], m[8] * v[0] + m[9] * v[1] + m[10] * v[2]]);
+    let rot = |v: V3| {
+        unit([
+            m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
+            m[4] * v[0] + m[5] * v[1] + m[6] * v[2],
+            m[8] * v[0] + m[9] * v[1] + m[10] * v[2],
+        ])
+    };
     let nn = rot(f.n);
     if f.h == 0.0 {
-        return Frame { n: nn, t: f.t, h: f.h };
+        return Frame {
+            n: nn,
+            t: f.t,
+            h: f.h,
+        };
     }
     let tt = rot(f.t);
-    let det = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8]) + m[2] * (m[4] * m[9] - m[5] * m[8]);
-    Frame { n: nn, t: tt, h: if det < 0.0 { -f.h } else { f.h } }
+    let det = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8])
+        + m[2] * (m[4] * m[9] - m[5] * m[8]);
+    Frame {
+        n: nn,
+        t: tt,
+        h: if det < 0.0 { -f.h } else { f.h },
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -609,16 +738,29 @@ pub fn parse_physics_groups(data: &[u8], chunk: &Chunk) -> Result<Vec<PhysEntry>
     let mut ents = Vec::with_capacity(total.min(1 << 20));
     for i in 0..total {
         let o = base + 0x50 + 8 * i;
-        ents.push((u32_at(data, o)? as usize, u16_at(data, o + 4)?, u16_at(data, o + 6)?));
+        ents.push((
+            u32_at(data, o)? as usize,
+            u16_at(data, o + 4)?,
+            u16_at(data, o + 6)?,
+        ));
     }
     let mut pos = base + 0x50 + 8 * total;
     let mut out = Vec::new();
     let mut k = 0;
     for g in 0..10u32 {
         for i in 0..cnt[g as usize] {
-            let (sz, node, proxy) = *ents.get(k).ok_or_else(|| Error::msg("IndexError: list index out of range"))?;
+            let (sz, node, proxy) = *ents
+                .get(k)
+                .ok_or_else(|| Error::msg("IndexError: list index out of range"))?;
             k += 1;
-            out.push(PhysEntry { group: g, index: i, offset: pos, size: sz, node, proxy });
+            out.push(PhysEntry {
+                group: g,
+                index: i,
+                offset: pos,
+                size: sz,
+                node,
+                proxy,
+            });
             pos += sz;
         }
     }
@@ -628,12 +770,32 @@ pub fn parse_physics_groups(data: &[u8], chunk: &Chunk) -> Result<Vec<PhysEntry>
 /// Decoded collision geometry (geometry-local coordinates).
 #[derive(Debug, Clone)]
 pub enum GeomKind {
-    Box { basis: [f64; 9], oriented: u32, center: V3, size: V3 },
-    Sphere { center: V3, radius: f64 },
+    Box {
+        basis: [f64; 9],
+        oriented: u32,
+        center: V3,
+        size: V3,
+    },
+    Sphere {
+        center: V3,
+        radius: f64,
+    },
     /// capsule = false: cylinder
-    Cyl { center: V3, axis: V3, radius: f64, half_height: f64, capsule: bool },
-    Mesh { verts: Vec<V3>, tris: Vec<[u32; 3]> },
-    Cluster { verts: Vec<V3>, tris: Vec<[u32; 3]> },
+    Cyl {
+        center: V3,
+        axis: V3,
+        radius: f64,
+        half_height: f64,
+        capsule: bool,
+    },
+    Mesh {
+        verts: Vec<V3>,
+        tris: Vec<[u32; 3]>,
+    },
+    Cluster {
+        verts: Vec<V3>,
+        tris: Vec<[u32; 3]>,
+    },
     Unsupported(u32),
 }
 
@@ -682,9 +844,17 @@ pub fn parse_phys_geometry(data: &[u8], off: usize) -> Result<Geom> {
     let kind = match t {
         // box: embedded primitive box, 0x44 B: Basis 3x3 (row-major floats),
         // int bOriented, center(3f), size(3f) (half extents), u32 (=1).  Size verified from the 140-byte box blobs.
-        0 => GeomKind::Box { basis: f32s::<9>(data, p)?, oriented: u32_at(data, p + 36)?, center: f32s::<3>(data, p + 40)?, size: f32s::<3>(data, p + 52)? },
+        0 => GeomKind::Box {
+            basis: f32s::<9>(data, p)?,
+            oriented: u32_at(data, p + 36)?,
+            center: f32s::<3>(data, p + 40)?,
+            size: f32s::<3>(data, p + 52)?,
+        },
         // sphere: center(3f) r(f) then the bounding primitive box
-        4 => GeomKind::Sphere { center: f32s::<3>(data, p)?, radius: f32_at(data, p + 12)? },
+        4 => GeomKind::Sphere {
+            center: f32s::<3>(data, p)?,
+            radius: f32_at(data, p + 12)?,
+        },
         // cylinder / capsule: center(3f) axis(3f) r(f) hh(f), u32 (=0x12), box
         // EMPIRICAL: the field order was swapped (hh, r) until checked against the render meshes of 92 single-cylinder models:
         // median bounding-box error 0.248 m as (hh, r), 0.009 m as (r, hh); e.g. ext_delta_pipe_strght_80m_a is 80 m long with
@@ -692,7 +862,13 @@ pub fn parse_phys_geometry(data: &[u8], off: usize) -> Result<Geom> {
         // swapped): same order assumed; whether hh excludes the end caps is UNVERIFIED (tess_cyl adds r beyond hh).
         5 | 6 => {
             let v = f32s::<8>(data, p)?;
-            GeomKind::Cyl { center: [v[0], v[1], v[2]], axis: [v[3], v[4], v[5]], radius: v[6], half_height: v[7], capsule: t == 6 }
+            GeomKind::Cyl {
+                center: [v[0], v[1], v[2]],
+                axis: [v[3], v[4], v[5]],
+                radius: v[6],
+                half_height: v[7],
+                capsule: t == 6,
+            }
         }
         // triangle mesh (everything inline)
         1 => {
@@ -715,17 +891,33 @@ pub fn parse_phys_geometry(data: &[u8], off: usize) -> Result<Geom> {
                 p += nt;
             }
             if flags & 1 != 0 || flags & 2 != 0 {
-                return Err(verr(format!("external vertex/index mesh (flags={:#x}) not supported", flags)));
+                return Err(verr(format!(
+                    "external vertex/index mesh (flags={:#x}) not supported",
+                    flags
+                )));
             }
-            let verts = (0..nv).map(|i| f32s::<3>(data, p + 12 * i)).collect::<Result<Vec<_>>>()?;
+            let verts = (0..nv)
+                .map(|i| f32s::<3>(data, p + 12 * i))
+                .collect::<Result<Vec<_>>>()?;
             p += 12 * nv;
-            let idx = (0..3 * nt).map(|i| u16_at(data, p + 2 * i)).collect::<Result<Vec<_>>>()?;
-            let tris = idx.as_chunks::<3>().0.iter().map(|c| [c[0] as u32, c[1] as u32, c[2] as u32]).collect();
+            let idx = (0..3 * nt)
+                .map(|i| u16_at(data, p + 2 * i))
+                .collect::<Result<Vec<_>>>()?;
+            let tris = idx
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|c| [c[0] as u32, c[1] as u32, c[2] as u32])
+                .collect();
             GeomKind::Mesh { verts, tris }
         }
         _ => GeomKind::Unsupported(t),
     };
-    Ok(Geom { kind, mat, surface_idx: Some(surface_idx) })
+    Ok(Geom {
+        kind,
+        mat,
+        surface_idx: Some(surface_idx),
+    })
 }
 
 /// Cluster mesh (version -2 layout).
@@ -737,14 +929,25 @@ pub fn parse_cluster_mesh(data: &[u8], off: usize) -> Result<Geom> {
     let magic = u32_at(data, off)?;
     let ver = i64_at(data, off + 12)?;
     if magic != 0xCAFEBABE || ver != -2 {
-        return Err(verr(format!("cluster mesh magic/version {:#x}/{}", magic, ver)));
+        return Err(verr(format!(
+            "cluster mesh magic/version {:#x}/{}",
+            magic, ver
+        )));
     }
     let n0 = i64_at(data, off + 20)? as usize;
     let n1 = i64_at(data, off + 28)? as usize;
     let n2 = i64_at(data, off + 36)? as usize;
     let n3 = i64_at(data, off + 44)? as usize;
-    let scale = [f64_at(data, off + 68)?, f64_at(data, off + 76)?, f64_at(data, off + 84)?];
-    let org = [f64_at(data, off + 92)?, f64_at(data, off + 100)?, f64_at(data, off + 108)?];
+    let scale = [
+        f64_at(data, off + 68)?,
+        f64_at(data, off + 76)?,
+        f64_at(data, off + 84)?,
+    ];
+    let org = [
+        f64_at(data, off + 92)?,
+        f64_at(data, off + 100)?,
+        f64_at(data, off + 108)?,
+    ];
     let pv = off + 116;
     let pi = pv + 8 * n0;
     let pt = pi + n1;
@@ -768,12 +971,19 @@ pub fn parse_cluster_mesh(data: &[u8], off: usize) -> Result<Geom> {
         for t in 0..nidx / 3 {
             let mut tri = [0u32; 3];
             for (k, v) in tri.iter_mut().enumerate() {
-                *v = vs + u8_at(data, pi + is + 3 * t + k).map_err(|_| Error::msg("IndexError: index out of range"))? as u32;
+                *v = vs
+                    + u8_at(data, pi + is + 3 * t + k)
+                        .map_err(|_| Error::msg("IndexError: index out of range"))?
+                        as u32;
             }
             tris.push(tri);
         }
     }
-    Ok(Geom { kind: GeomKind::Cluster { verts, tris }, mat: Some(mat), surface_idx: None })
+    Ok(Geom {
+        kind: GeomKind::Cluster { verts, tris },
+        mat: Some(mat),
+        surface_idx: None,
+    })
 }
 
 /// Rotate v by the quaternion q = (x, y, z, w), normalising it first.
@@ -799,9 +1009,16 @@ pub fn parse_distance_field(data: &[u8], off: usize, size: usize) -> Result<Geom
     let magic = u32_at(data, off)?;
     let gtype = u32_at(data, off + 4)?;
     if magic != 0xDEADBEB5 || gtype != 0x18 {
-        return Err(verr(format!("distance field magic/type {:#x}/{:#x}", magic, gtype)));
+        return Err(verr(format!(
+            "distance field magic/type {:#x}/{:#x}",
+            magic, gtype
+        )));
     }
-    let (dx, dy, dz) = (i64_at(data, off + 56)?, i64_at(data, off + 64)?, i64_at(data, off + 72)?);
+    let (dx, dy, dz) = (
+        i64_at(data, off + 56)?,
+        i64_at(data, off + 64)?,
+        i64_at(data, off + 72)?,
+    );
     let quat = f32s::<4>(data, off + 28)?;
     let pos = f32s::<3>(data, off + 44)?;
     let mut p = off + 80 + (4 * dx * dy * dz) as usize;
@@ -822,12 +1039,22 @@ pub fn parse_distance_field(data: &[u8], off: usize, size: usize) -> Result<Geom
     }
     let nv = u32_at(data, p + 4)? as usize;
     p += 8;
-    let raw = (0..3 * nv).map(|i| f32_at(data, p + 4 * i)).collect::<Result<Vec<_>>>()?;
+    let raw = (0..3 * nv)
+        .map(|i| f32_at(data, p + 4 * i))
+        .collect::<Result<Vec<_>>>()?;
     p += 12 * nv;
     let ni = u32_at(data, p)? as usize;
-    let idx = (0..ni).map(|i| u32_at(data, p + 4 + 4 * i)).collect::<Result<Vec<_>>>()?;
-    if !ni.is_multiple_of(3) || idx.iter().max().is_some_and(|&m| m as usize >= nv) || p + 4 + 4 * ni > off + size {
-        return Err(verr(format!("distance field mesh counts out of range (V={}, I={})", nv, ni)));
+    let idx = (0..ni)
+        .map(|i| u32_at(data, p + 4 + 4 * i))
+        .collect::<Result<Vec<_>>>()?;
+    if !ni.is_multiple_of(3)
+        || idx.iter().max().is_some_and(|&m| m as usize >= nv)
+        || p + 4 + 4 * ni > off + size
+    {
+        return Err(verr(format!(
+            "distance field mesh counts out of range (V={}, I={})",
+            nv, ni
+        )));
     }
     let verts = (0..nv)
         .map(|i| {
@@ -835,8 +1062,17 @@ pub fn parse_distance_field(data: &[u8], off: usize, size: usize) -> Result<Geom
             [pos[0] + r[0], pos[1] + r[1], pos[2] + r[2]]
         })
         .collect();
-    let tris = idx.as_chunks::<3>().0.iter().map(|c| [c[0], c[1], c[2]]).collect();
-    Ok(Geom { kind: GeomKind::Mesh { verts, tris }, mat: None, surface_idx: None })
+    let tris = idx
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|c| [c[0], c[1], c[2]])
+        .collect();
+    Ok(Geom {
+        kind: GeomKind::Mesh { verts, tris },
+        mat: None,
+        surface_idx: None,
+    })
 }
 
 pub struct Cgf {
@@ -865,12 +1101,31 @@ pub fn parse_cgf(data: &[u8], physics: bool) -> Result<Cgf> {
             let (g, err) = match r {
                 Some(Ok(g)) => (Some(g), None),
                 // keep going, report in the viewer (the message is prefixed with the error class name)
-                Some(Err(Error::Msg(m))) => (None, Some(if m.starts_with("ValueError") || m.starts_with("IndexError") { m } else { format!("error: {}", m) })),
+                Some(Err(Error::Msg(m))) => (
+                    None,
+                    Some(
+                        if m.starts_with("ValueError") || m.starts_with("IndexError") {
+                            m
+                        } else {
+                            format!("error: {}", m)
+                        },
+                    ),
+                ),
                 Some(Err(Error::NotIvo(m))) => (None, Some(m)),
-                None => (None, Some(format!("group {} ({}) not decoded", e.group, group_name(e.group)))),
+                None => (
+                    None,
+                    Some(format!(
+                        "group {} ({}) not decoded",
+                        e.group,
+                        group_name(e.group)
+                    )),
+                ),
             };
             out.push((e, g, err));
         }
     }
-    Ok(Cgf { nodes, physics: out })
+    Ok(Cgf {
+        nodes,
+        physics: out,
+    })
 }

@@ -24,7 +24,16 @@ const MAX_DEPTH: usize = 160;
 
 /// An XML-safe tag / attribute name for `s` (invalid characters become '_', a leading digit gets a prefix).
 pub fn xml_name(s: &str) -> String {
-    let t: String = s.chars().map(|c| if c.is_alphanumeric() || c == '_' || c == '.' || c == '-' || c == ':' { c } else { '_' }).collect();
+    let t: String = s
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '_' || c == '.' || c == '-' || c == ':' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
     let t = if t.is_empty() { "_".to_string() } else { t };
     let first = t.chars().next().unwrap();
     if first.is_numeric() || first == '-' || first == '.' {
@@ -35,11 +44,19 @@ pub fn xml_name(s: &str) -> String {
 }
 
 pub fn esc_attr(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\n', "&#10;").replace('\r', "&#13;").replace('\t', "&#9;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\n', "&#10;")
+        .replace('\r', "&#13;")
+        .replace('\t', "&#9;")
 }
 
 pub fn esc_text(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// C `printf("%.{p}g")` of a finite value.
@@ -57,11 +74,24 @@ fn fmt_g(v: f64, p: usize) -> String {
         }
     };
     let body = if exp < -4 || exp >= p as i32 {
-        let m = if digits.len() > 1 { format!("{}.{}", &digits[..1], &digits[1..]) } else { digits.clone() };
-        format!("{}e{}{:02}", strip(&m), if exp < 0 { '-' } else { '+' }, exp.abs())
+        let m = if digits.len() > 1 {
+            format!("{}.{}", &digits[..1], &digits[1..])
+        } else {
+            digits.clone()
+        };
+        format!(
+            "{}e{}{:02}",
+            strip(&m),
+            if exp < 0 { '-' } else { '+' },
+            exp.abs()
+        )
     } else if exp >= 0 {
         let int_len = exp as usize + 1;
-        let s = if digits.len() > int_len { format!("{}.{}", &digits[..int_len], &digits[int_len..]) } else { digits.clone() };
+        let s = if digits.len() > int_len {
+            format!("{}.{}", &digits[..int_len], &digits[int_len..])
+        } else {
+            digits.clone()
+        };
         strip(&s)
     } else {
         strip(&format!("0.{}{}", "0".repeat((-exp - 1) as usize), digits))
@@ -92,7 +122,11 @@ fn sub_key(v: f64) -> String {
             format!("0.{}{}", "0".repeat((-exp - 1) as usize), digits)
         }
     } else {
-        let m = if digits.len() > 1 { format!("{}.{}", &digits[..1], &digits[1..]) } else { digits.clone() };
+        let m = if digits.len() > 1 {
+            format!("{}.{}", &digits[..1], &digits[1..])
+        } else {
+            digits.clone()
+        };
         format!("{}e{}{:02}", m, if exp < 0 { '-' } else { '+' }, exp.abs())
     };
     if neg {
@@ -182,7 +216,8 @@ impl<'a> Writer<'a> {
                 if *s == NULL_PTR {
                     "null".into()
                 } else {
-                    (self.weak_name)(*s, *i).unwrap_or_else(|| format!("@{}[{}]", self.sname(*s), i))
+                    (self.weak_name)(*s, *i)
+                        .unwrap_or_else(|| format!("@{}[{}]", self.sname(*s), i))
                 }
             }
             (T_STRONG, Value::Strong(s, i)) => {
@@ -202,7 +237,14 @@ impl<'a> Writer<'a> {
     }
 
     /// One struct instance at absolute offset `off` as an element `tag`.
-    fn instance(&mut self, tag: &str, si: usize, off: usize, depth: usize, extra: &str) -> Result<()> {
+    fn instance(
+        &mut self,
+        tag: &str,
+        si: usize,
+        off: usize,
+        depth: usize,
+        extra: &str,
+    ) -> Result<()> {
         let d = self.d;
         self.elements += 1;
         let lay = d.prop_layout(si)?;
@@ -215,14 +257,21 @@ impl<'a> Writer<'a> {
                 if !(c == CONV_SINGLE && t == T_STRONG) {
                     continue;
                 }
-                let (a, _b) = (u32_at(d.bytes(), off + po)?, u32_at(d.bytes(), off + po + 4)?);
+                let (a, _b) = (
+                    u32_at(d.bytes(), off + po)?,
+                    u32_at(d.bytes(), off + po + 4)?,
+                );
                 if a == NULL_PTR {
                     attrs.push_str(&format!(" {}=\"null\"", xml_name(&l.name)));
                 }
                 continue;
             }
             let v = d.read_inline(t, off + po)?;
-            attrs.push_str(&format!(" {}=\"{}\"", xml_name(&l.name), esc_attr(&self.value(t, &v))));
+            attrs.push_str(&format!(
+                " {}=\"{}\"",
+                xml_name(&l.name),
+                esc_attr(&self.value(t, &v))
+            ));
         }
         let head = format!("<{}{}{}", tag, extra, attrs);
         if !self.line(depth, &format!("{}>", head)) {
@@ -254,7 +303,15 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    fn member(&mut self, nm: &str, s: usize, t: u16, c: u16, off: usize, depth: usize) -> Result<()> {
+    fn member(
+        &mut self,
+        nm: &str,
+        s: usize,
+        t: u16,
+        c: u16,
+        off: usize,
+        depth: usize,
+    ) -> Result<()> {
         let d = self.d;
         let tag = xml_name(nm);
         if c == CONV_SINGLE {
@@ -265,7 +322,13 @@ impl<'a> Writer<'a> {
             let (a, b) = (u32_at(d.bytes(), off)?, u32_at(d.bytes(), off + 4)?);
             if a != NULL_PTR {
                 let extra = format!(" __type=\"{}\" __idx=\"{}\"", esc_attr(&self.sname(a)), b);
-                self.instance(&tag, a as usize, d.instance_offset(a as usize, b as usize)?, depth, &extra)?;
+                self.instance(
+                    &tag,
+                    a as usize,
+                    d.instance_offset(a as usize, b as usize)?,
+                    depth,
+                    &extra,
+                )?;
             }
             return Ok(());
         }
@@ -283,19 +346,33 @@ impl<'a> Writer<'a> {
                 if self.truncated {
                     break;
                 }
-                self.instance(&xml_name(&self.sname(s as u32)), s, d.instance_offset(s, first + k)?, depth + 1, "")?;
+                self.instance(
+                    &xml_name(&self.sname(s as u32)),
+                    s,
+                    d.instance_offset(s, first + k)?,
+                    depth + 1,
+                    "",
+                )?;
             }
         } else if t == T_STRONG {
             for k in 0..cnt {
                 if self.truncated {
                     break;
                 }
-                let Value::Strong(a, b) = d.array_items(T_STRONG, first + k, 1)?.remove(0) else { unreachable!() };
+                let Value::Strong(a, b) = d.array_items(T_STRONG, first + k, 1)?.remove(0) else {
+                    unreachable!()
+                };
                 if a == NULL_PTR {
                     self.line(depth + 1, "<null/>");
                 } else {
                     let extra = format!(" __type=\"{}\" __idx=\"{}\"", esc_attr(&self.sname(a)), b);
-                    self.instance(&xml_name(&self.sname(a)), a as usize, d.instance_offset(a as usize, b as usize)?, depth + 1, &extra)?;
+                    self.instance(
+                        &xml_name(&self.sname(a)),
+                        a as usize,
+                        d.instance_offset(a as usize, b as usize)?,
+                        depth + 1,
+                        &extra,
+                    )?;
                 }
             }
         } else {
@@ -318,15 +395,43 @@ impl<'a> Writer<'a> {
 
 /// (xml text, info) for record `i` of reader `d`.  `ref_name(guid text) -> record name | None` and `weak_name(struct index, instance
 /// index) -> record name | None` name the targets of references and weak pointers; `limit` caps the number of characters.
-pub fn record_xml(d: &Dcb, i: usize, ref_name: Option<Lookup>, weak_name: Option<WeakLookup>, limit: usize) -> Result<(String, XmlInfo)> {
+pub fn record_xml(
+    d: &Dcb,
+    i: usize,
+    ref_name: Option<Lookup>,
+    weak_name: Option<WeakLookup>,
+    limit: usize,
+) -> Result<(String, XmlInfo)> {
     let none_ref = |_: &str| None;
     let none_weak = |_: u32, _: u32| None;
     let rec = d.record(i)?;
-    let mut w = Writer { d, ref_name: ref_name.unwrap_or(&none_ref), weak_name: weak_name.unwrap_or(&none_weak), limit, out: vec![], size: 0, stack: vec![], truncated: false, elements: 0 };
-    w.out.push("<?xml version=\"1.0\" encoding=\"utf-8\"?>".into());
-    let extra = format!(" __type=\"{}\" __ref=\"{}\" __path=\"{}\"", esc_attr(&rec.struct_name), rec.guid, esc_attr(&rec.file));
+    let mut w = Writer {
+        d,
+        ref_name: ref_name.unwrap_or(&none_ref),
+        weak_name: weak_name.unwrap_or(&none_weak),
+        limit,
+        out: vec![],
+        size: 0,
+        stack: vec![],
+        truncated: false,
+        elements: 0,
+    };
+    w.out
+        .push("<?xml version=\"1.0\" encoding=\"utf-8\"?>".into());
+    let extra = format!(
+        " __type=\"{}\" __ref=\"{}\" __path=\"{}\"",
+        esc_attr(&rec.struct_name),
+        rec.guid,
+        esc_attr(&rec.file)
+    );
     let off = d.instance_offset(rec.struct_idx as usize, rec.instance as usize)?;
-    w.instance(&xml_name(&rec.name), rec.struct_idx as usize, off, 0, &extra)?;
+    w.instance(
+        &xml_name(&rec.name),
+        rec.struct_idx as usize,
+        off,
+        0,
+        &extra,
+    )?;
     if w.truncated {
         w.out.push(format!("<!-- output cut at {} characters; the record is larger: raise the limit to see more -->", w.limit));
         for (tag, depth) in w.stack.iter().rev() {
@@ -334,7 +439,11 @@ pub fn record_xml(d: &Dcb, i: usize, ref_name: Option<Lookup>, weak_name: Option
         }
     }
     let text = format!("{}\n", w.out.join("\n"));
-    let info = XmlInfo { truncated: w.truncated, elements: w.elements, chars: text.chars().count() };
+    let info = XmlInfo {
+        truncated: w.truncated,
+        elements: w.elements,
+        chars: text.chars().count(),
+    };
     Ok((text, info))
 }
 

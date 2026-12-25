@@ -211,7 +211,12 @@ fn parse_ground(v: &Value) -> GroundCover {
 fn parse_brush(v: &Value) -> Brush {
     let mut particles: Vec<BrushParticle> = v["arrayBrushParticles"]
         .as_array()
-        .map(|a| a.iter().filter(|p| p.is_object()).map(parse_particle).collect())
+        .map(|a| {
+            a.iter()
+                .filter(|p| p.is_object())
+                .map(parse_particle)
+                .collect()
+        })
         .unwrap_or_default();
     if v["structBrushParticle"].is_object() {
         particles.push(parse_particle(&v["structBrushParticle"]));
@@ -253,11 +258,21 @@ fn parse_group(v: &Value) -> Option<ObjectPresetGroup> {
     let dist = &v["Procedural Distribution"];
     let ground = dist["GroundCoverProperties"]
         .as_array()
-        .map(|a| a.iter().filter(|g| g.is_object()).map(parse_ground).collect())
+        .map(|a| {
+            a.iter()
+                .filter(|g| g.is_object())
+                .map(parse_ground)
+                .collect()
+        })
         .unwrap_or_default();
     let brush = v["BrushProperties"]
         .as_array()
-        .map(|a| a.iter().filter(|b| b.is_object()).map(parse_brush).collect())
+        .map(|a| {
+            a.iter()
+                .filter(|b| b.is_object())
+                .map(parse_brush)
+                .collect()
+        })
         .unwrap_or_default();
     Some(ObjectPresetGroup {
         name: s(&v["name"]),
@@ -284,7 +299,12 @@ pub fn parse_opr(d: &[u8]) -> Option<ObjectPreset> {
     }
     let groups = v["ObjectPresetGroups"]
         .as_array()
-        .map(|a| a.iter().filter(|g| g.is_object()).filter_map(parse_group).collect())
+        .map(|a| {
+            a.iter()
+                .filter(|g| g.is_object())
+                .filter_map(parse_group)
+                .collect()
+        })
         .unwrap_or_default();
     Some(ObjectPreset {
         guid,
@@ -364,7 +384,9 @@ impl ObjectPreset {
 }
 
 /// Parsed presets keyed by lower case GUID, from `(path, bytes)` pairs (the caller decides what to read).
-pub fn index_bytes(names: impl Iterator<Item = (String, Vec<u8>)>) -> HashMap<String, ObjectPreset> {
+pub fn index_bytes(
+    names: impl Iterator<Item = (String, Vec<u8>)>,
+) -> HashMap<String, ObjectPreset> {
     let mut out: HashMap<String, ObjectPreset> = HashMap::new();
     for (_name, bytes) in names {
         if let Some(p) = parse_opr(&bytes) {
@@ -460,16 +482,25 @@ mod tests {
         assert!(p.b_center_spawn);
         assert_eq!(p.groups.len(), 1);
         let g = &p.groups[0];
-        assert_eq!((g.name.as_str(), g.category.as_str(), g.probability), ("gc", "ground_cover", 50.0));
+        assert_eq!(
+            (g.name.as_str(), g.category.as_str(), g.probability),
+            ("gc", "ground_cover", 50.0)
+        );
         assert_eq!((g.min_elevation, g.max_elevation), (1.0, 2.0));
         assert_eq!((g.min_slope, g.max_slope), (0.1, 0.2));
         assert_eq!((g.min_spawn_mask, g.max_spawn_mask), (0.3, 0.4));
         assert_eq!(g.ground.len(), 1);
         let i = &g.ground[0];
         assert_eq!(i.path, "a/a.cgf");
-        assert_eq!((i.instances, i.lod_ratio, i.view_distance_ratio), (5, 70, 30));
+        assert_eq!(
+            (i.instances, i.lod_ratio, i.view_distance_ratio),
+            (5, 70, 30)
+        );
         assert_eq!((i.min_scale, i.max_scale), (0.5, 1.5));
-        assert_eq!((i.z_offset, i.xy_offset, i.plane_max_dist_error), (0.9, 2.0, 0.2));
+        assert_eq!(
+            (i.z_offset, i.xy_offset, i.plane_max_dist_error),
+            (0.9, 2.0, 0.2)
+        );
         assert!(i.align_to_surface);
         assert_eq!(g.brush.len(), 1);
         let b = &g.brush[0];
@@ -480,7 +511,10 @@ mod tests {
         assert_eq!((b.random_offset_min, b.random_offset_max), (0.0, 4.0));
         assert_eq!((b.min_slope, b.max_slope), (0.2, 0.8));
         assert_eq!(b.particles.len(), 1);
-        assert_eq!((b.particles[0].library.as_str(), b.particles[0].probability), ("lib", 20.0));
+        assert_eq!(
+            (b.particles[0].library.as_str(), b.particles[0].probability),
+            ("lib", 20.0)
+        );
         assert_eq!(b.particles[0].offset, [1.0, 2.0, 3.0]);
         assert!(b.particles[0].prime);
         assert_eq!((b.particles[0].mip_level, b.particles[0].scale), (2, 4.0));
@@ -490,7 +524,9 @@ mod tests {
     #[test]
     fn rejects_non_json_and_zero_guids() {
         assert!(parse_opr(b"not json").is_none());
-        assert!(parse_opr(br#"{"GUID":"00000000-0000-0000-0000-000000000000","name":"n"}"#).is_none());
+        assert!(
+            parse_opr(br#"{"GUID":"00000000-0000-0000-0000-000000000000","name":"n"}"#).is_none()
+        );
         let p = parse_opr(br#"{"GUID":"x","name":"n","ObjectPresetGroups":[{}]}"#).unwrap();
         assert_eq!(p.groups.len(), 1);
         assert_eq!(p.groups[0].probability, 100.0);
@@ -503,7 +539,10 @@ mod tests {
         let items = p.scatter_items();
         assert_eq!(items.len(), 2);
         let (gc, br) = (&items[0], &items[1]);
-        assert_eq!((gc.path.as_str(), gc.instances, gc.probability), ("a/a.cgf", 5, 50.0));
+        assert_eq!(
+            (gc.path.as_str(), gc.instances, gc.probability),
+            ("a/a.cgf", 5, 50.0)
+        );
         assert_eq!((gc.min_slope, gc.max_slope), (0.1, 0.2));
         assert_eq!((gc.min_spawn_mask, gc.max_spawn_mask), (0.3, 0.4));
         assert!(!gc.random_rotation && gc.align_to_surface);
@@ -511,7 +550,10 @@ mod tests {
         assert_eq!(br.path, "b/b.cgf");
         assert_eq!((br.xy_offset, br.z_offset), (2.0, 1.0));
         assert!(br.random_rotation && br.align_to_surface);
-        assert_eq!((br.rotation_range, br.min_slope, br.max_slope), (360.0, 0.2, 0.8));
+        assert_eq!(
+            (br.rotation_range, br.min_slope, br.max_slope),
+            (360.0, 0.2, 0.8)
+        );
     }
 
     #[test]

@@ -6,19 +6,38 @@ fn dst(ty: u32, idx: u32, mask: u32) -> Vec<u32> {
     vec![2 | (mask << 4) | (ty << 12) | (1 << 20), idx]
 }
 fn src(ty: u32, idx: u32, swz: [u32; 4]) -> Vec<u32> {
-    vec![2 | (1 << 2) | ((swz[0] | swz[1] << 2 | swz[2] << 4 | swz[3] << 6) << 4) | (ty << 12) | (1 << 20), idx]
+    vec![
+        2 | (1 << 2)
+            | ((swz[0] | swz[1] << 2 | swz[2] << 4 | swz[3] << 6) << 4)
+            | (ty << 12)
+            | (1 << 20),
+        idx,
+    ]
 }
 fn sel1(ty: u32, idx: u32, c: u32) -> Vec<u32> {
     vec![2 | (2 << 2) | (c << 4) | (ty << 12) | (1 << 20), idx]
 }
 fn imm(v: [f32; 4]) -> Vec<u32> {
-    vec![2 | (4 << 12), v[0].to_bits(), v[1].to_bits(), v[2].to_bits(), v[3].to_bits()]
+    vec![
+        2 | (4 << 12),
+        v[0].to_bits(),
+        v[1].to_bits(),
+        v[2].to_bits(),
+        v[3].to_bits(),
+    ]
 }
 fn immi(v: [u32; 4]) -> Vec<u32> {
     vec![2 | (4 << 12), v[0], v[1], v[2], v[3]]
 }
 fn cb(slot: u32, reg: u32, swz: [u32; 4]) -> Vec<u32> {
-    vec![2 | (1 << 2) | ((swz[0] | swz[1] << 2 | swz[2] << 4 | swz[3] << 6) << 4) | (8 << 12) | (2 << 20), slot, reg]
+    vec![
+        2 | (1 << 2)
+            | ((swz[0] | swz[1] << 2 | swz[2] << 4 | swz[3] << 6) << 4)
+            | (8 << 12)
+            | (2 << 20),
+        slot,
+        reg,
+    ]
 }
 /// Operand without component selection (resources, samplers).
 fn plain(ty: u32, idx: u32) -> Vec<u32> {
@@ -99,7 +118,14 @@ fn rdef_globals() -> Vec<u8> {
     let ty_off = var_off + 80;
     let res_off = ty_off + 72;
     let str_off = res_off + 32;
-    let (n_globals, n_color, n_scale, n_float4, n_float, n_creator) = (str_off, str_off + 8, str_off + 15, str_off + 22, str_off + 29, str_off + 35);
+    let (n_globals, n_color, n_scale, n_float4, n_float, n_creator) = (
+        str_off,
+        str_off + 8,
+        str_off + 15,
+        str_off + 22,
+        str_off + 29,
+        str_off + 35,
+    );
     put(&mut d, &[1, cb_off, 1, res_off, 0x0500, 0, n_creator]);
     put(&mut d, &[0x31315244, 60, 24, 32, 40, 36, 12, 0]);
     // cbuffer desc: name, var count, var offset, size, flags, type
@@ -108,8 +134,14 @@ fn rdef_globals() -> Vec<u8> {
     put(&mut d, &[n_color, 0, 16, 2, ty_off, 0, 0, 0, 0, 0]);
     put(&mut d, &[n_scale, 16, 4, 0, ty_off + 36, 0, 0, 0, 0, 0]);
     // types: class|type<<16, rows|cols<<16, elements|members<<16, member offset, 4 unused, name
-    put(&mut d, &[1 | (3 << 16), 1 | (4 << 16), 0, 0, 0, 0, 0, 0, n_float4]);
-    put(&mut d, &[(3 << 16), 1 | (1 << 16), 0, 0, 0, 0, 0, 0, n_float]);
+    put(
+        &mut d,
+        &[1 | (3 << 16), 1 | (4 << 16), 0, 0, 0, 0, 0, 0, n_float4],
+    );
+    put(
+        &mut d,
+        &[(3 << 16), 1 | (1 << 16), 0, 0, 0, 0, 0, 0, n_float],
+    );
     // resource binding: name, type, ret, dim, samples, bind point, count, flags
     put(&mut d, &[n_globals, 0, 0, 0, 0, 0, 1, 0]);
     d.extend(b"Globals\0gColor\0gScale\0float4\0float\0test\0");
@@ -132,15 +164,38 @@ fn stripped_pixel_shader_degrades_to_register_names() {
         inst(101, 0, &[dst(2, 0, 15)]),
         inst_lit(104, 0, &[], &[1]),
         inst(0, 0, &[dst(0, 0, 1), sel1(1, 1, 0), sel1(1, 1, 1)]),
-        inst(50, 0, &[dst(2, 0, 15), src(0, 0, XXXX), imm([2.0; 4]), imm([1.0; 4])]),
+        inst(
+            50,
+            0,
+            &[dst(2, 0, 15), src(0, 0, XXXX), imm([2.0; 4]), imm([1.0; 4])],
+        ),
         inst(62, 0, &[]),
     ];
     let s = run(&[(b"SHEX", shex(0, &prog))]);
     assert_eq!((s.stage.as_str(), s.model.as_str()), ("ps", "5_0"));
-    assert!(s.disassembly.contains("dcl_input_ps linear v1.xy"), "{}", s.disassembly);
-    assert!(s.disassembly.contains("add r0.x, v1.x, v1.y"), "{}", s.disassembly);
-    assert!(s.disassembly.contains("mad o0.xyzw, r0.xxxx, l(2.000000, 2.000000, 2.000000, 2.000000), l(1.000000"), "{}", s.disassembly);
-    assert!(s.hlsl.contains("o.v0 = (i.v1.x + i.v1.y).xxxx * (float4)2.0 + (float4)1.0;"), "{}", s.hlsl);
+    assert!(
+        s.disassembly.contains("dcl_input_ps linear v1.xy"),
+        "{}",
+        s.disassembly
+    );
+    assert!(
+        s.disassembly.contains("add r0.x, v1.x, v1.y"),
+        "{}",
+        s.disassembly
+    );
+    assert!(
+        s.disassembly.contains(
+            "mad o0.xyzw, r0.xxxx, l(2.000000, 2.000000, 2.000000, 2.000000), l(1.000000"
+        ),
+        "{}",
+        s.disassembly
+    );
+    assert!(
+        s.hlsl
+            .contains("o.v0 = (i.v1.x + i.v1.y).xxxx * (float4)2.0 + (float4)1.0;"),
+        "{}",
+        s.hlsl
+    );
     assert!(s.warnings.is_empty(), "{:?}", s.warnings);
 }
 
@@ -163,9 +218,23 @@ fn control_flow_keeps_multiply_written_registers() {
     let s = run(&[(b"SHEX", shex(0, &prog))]);
     let h = &s.hlsl;
     assert!(h.contains("if (i.v0.x < 0.5) {"), "{}", h);
-    assert!(h.contains("r1.x = r1.x + 1.0;") && h.contains("} else {") && h.contains("r1.x = r1.x * 2.0;"), "{}", h);
-    assert!(h.contains("r1 = i.v0;") && h.contains("o.v0 = r1;"), "{}", h);
-    assert!(s.disassembly.contains("if_nz r0.x") && s.disassembly.contains("endif"), "{}", s.disassembly);
+    assert!(
+        h.contains("r1.x = r1.x + 1.0;")
+            && h.contains("} else {")
+            && h.contains("r1.x = r1.x * 2.0;"),
+        "{}",
+        h
+    );
+    assert!(
+        h.contains("r1 = i.v0;") && h.contains("o.v0 = r1;"),
+        "{}",
+        h
+    );
+    assert!(
+        s.disassembly.contains("if_nz r0.x") && s.disassembly.contains("endif"),
+        "{}",
+        s.disassembly
+    );
 }
 
 #[test]
@@ -186,23 +255,49 @@ fn integer_loop_is_typed_and_comparison_folded_into_break() {
     let s = run(&[(b"SHEX", shex(0, &prog))]);
     let h = &s.hlsl;
     assert!(h.contains("int4 r0;"), "{}", h);
-    assert!(h.contains("while (true) {") && h.contains("if (r0.x >= 4) break;") && h.contains("r0.x = r0.x + 1;"), "{}", h);
+    assert!(
+        h.contains("while (true) {")
+            && h.contains("if (r0.x >= 4) break;")
+            && h.contains("r0.x = r0.x + 1;"),
+        "{}",
+        h
+    );
     assert!(h.contains("o.v0 = float(r0.x).xxxx;"), "{}", h);
 }
 
 #[test]
 fn unknown_opcode_is_reported_and_decoding_continues() {
-    let prog = vec![inst(54, 0, &[dst(0, 0, 1), imm([1.0; 4])]), vec![500 | (2 << 24), 0xdead_beef], inst(62, 0, &[])];
+    let prog = vec![
+        inst(54, 0, &[dst(0, 0, 1), imm([1.0; 4])]),
+        vec![500 | (2 << 24), 0xdead_beef],
+        inst(62, 0, &[]),
+    ];
     let s = run(&[(b"SHEX", shex(1, &prog))]);
-    assert!(s.warnings.iter().any(|w| w.contains("unknown opcode 500")), "{:?}", s.warnings);
-    assert!(s.disassembly.contains("unknown_op_500") && s.disassembly.trim_end().ends_with("ret"), "{}", s.disassembly);
+    assert!(
+        s.warnings.iter().any(|w| w.contains("unknown opcode 500")),
+        "{:?}",
+        s.warnings
+    );
+    assert!(
+        s.disassembly.contains("unknown_op_500") && s.disassembly.trim_end().ends_with("ret"),
+        "{}",
+        s.disassembly
+    );
     assert_eq!(s.stage, "vs");
 }
 
 #[test]
 fn reflection_names_cbuffer_variables_and_signature_fields() {
     let prog = vec![
-        inst(89, 0, &[vec![2 | (1 << 2) | (0xe4 << 4) | (8 << 12) | (2 << 20), 0, 2]]),
+        inst(
+            89,
+            0,
+            &[vec![
+                2 | (1 << 2) | (0xe4 << 4) | (8 << 12) | (2 << 20),
+                0,
+                2,
+            ]],
+        ),
         inst(98, 2, &[dst(1, 0, 3)]),
         inst(101, 0, &[dst(2, 0, 15)]),
         inst_lit(104, 0, &[], &[1]),
@@ -218,10 +313,26 @@ fn reflection_names_cbuffer_variables_and_signature_fields() {
     ]);
     let h = &s.hlsl;
     assert!(h.contains("cbuffer Globals : register(b0)"), "{}", h);
-    assert!(h.contains("float4 gColor; // offset 0") && h.contains("float gScale; // offset 16"), "{}", h);
-    assert!(h.contains("float2 TEXCOORD0 : TEXCOORD0; // v0.xy"), "{}", h);
-    assert!(h.contains("o.SV_Target = gColor * i.TEXCOORD0.xyxy * gScale.xxxx;"), "{}", h);
-    assert!(s.disassembly.contains("// cbuffer Globals"), "{}", s.disassembly);
+    assert!(
+        h.contains("float4 gColor; // offset 0") && h.contains("float gScale; // offset 16"),
+        "{}",
+        h
+    );
+    assert!(
+        h.contains("float2 TEXCOORD0 : TEXCOORD0; // v0.xy"),
+        "{}",
+        h
+    );
+    assert!(
+        h.contains("o.SV_Target = gColor * i.TEXCOORD0.xyxy * gScale.xxxx;"),
+        "{}",
+        h
+    );
+    assert!(
+        s.disassembly.contains("// cbuffer Globals"),
+        "{}",
+        s.disassembly
+    );
 }
 
 #[test]
@@ -232,14 +343,32 @@ fn texture_sample_becomes_method_call() {
         inst(98, 2, &[dst(1, 0, 3)]),
         inst(101, 0, &[dst(2, 0, 15)]),
         inst_lit(104, 0, &[], &[1]),
-        inst(69, 0, &[dst(0, 0, 15), src(1, 0, XYXY), src(7, 0, XYZW), plain(6, 0)]),
+        inst(
+            69,
+            0,
+            &[dst(0, 0, 15), src(1, 0, XYXY), src(7, 0, XYZW), plain(6, 0)],
+        ),
         inst(54, 0, &[dst(2, 0, 15), src(0, 0, XYZW)]),
         inst(62, 0, &[]),
     ];
     let s = run(&[(b"SHEX", shex(0, &prog))]);
-    assert!(s.disassembly.contains("sample_indexable(texture2d)(float,float,float,float) r0.xyzw, v0.xyxy, t0.xyzw, s0"), "{}", s.disassembly);
-    assert!(s.hlsl.contains("o.v0 = t0.Sample(s0, i.v0.xy);"), "{}", s.hlsl);
-    assert!(s.hlsl.contains("Texture2D<float4> t0 : register(t0);"), "{}", s.hlsl);
+    assert!(
+        s.disassembly.contains(
+            "sample_indexable(texture2d)(float,float,float,float) r0.xyzw, v0.xyxy, t0.xyzw, s0"
+        ),
+        "{}",
+        s.disassembly
+    );
+    assert!(
+        s.hlsl.contains("o.v0 = t0.Sample(s0, i.v0.xy);"),
+        "{}",
+        s.hlsl
+    );
+    assert!(
+        s.hlsl.contains("Texture2D<float4> t0 : register(t0);"),
+        "{}",
+        s.hlsl
+    );
 }
 
 #[test]
@@ -252,7 +381,11 @@ fn mutated_blobs_never_panic() {
         inst(21, 0, &[]),
         inst(62, 0, &[]),
     ];
-    let base = container(&[(b"RDEF", rdef_globals()), (b"ISGN", sig(&[("TEXCOORD", 0, 0, 3, 0, 3, 3)])), (b"SHEX", shex(0, &prog))]);
+    let base = container(&[
+        (b"RDEF", rdef_globals()),
+        (b"ISGN", sig(&[("TEXCOORD", 0, 0, 3, 0, 3, 3)])),
+        (b"SHEX", shex(0, &prog)),
+    ]);
     let mut x = 12345u32;
     for _ in 0..3000 {
         let mut b = base.clone();

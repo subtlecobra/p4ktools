@@ -32,13 +32,19 @@ fn floats(s: Option<&str>, n: usize) -> Option<Vec<f64>> {
 
 fn tags(parent: Option<&Element>) -> Vec<String> {
     match parent {
-        Some(p) => iter(p, "record").into_iter().filter_map(|r| r.get("value").filter(|v| !v.is_empty()).map(str::to_string)).collect(),
+        Some(p) => iter(p, "record")
+            .into_iter()
+            .filter_map(|r| r.get("value").filter(|v| !v.is_empty()).map(str::to_string))
+            .collect(),
         None => vec![],
     }
 }
 
 fn tag_ids(root: &Element) -> Vec<String> {
-    findall(root, "Tags/Tag").into_iter().filter_map(|t| t.get("TagId").filter(|v| !v.is_empty()).map(str::to_string)).collect()
+    findall(root, "Tags/Tag")
+        .into_iter()
+        .filter_map(|t| t.get("TagId").filter(|v| !v.is_empty()).map(str::to_string))
+        .collect()
 }
 
 /// `{'kind': 'dest', 'name': key, 'tags': [guid]}` for a `TransitDestination` entity, else None.
@@ -72,7 +78,10 @@ pub fn manager_info(root: &Element) -> Option<Value> {
     let (mut pos_tags, mut neg_tags) = (vec![], vec![]);
     if let Some(p) = p {
         let ci = p.find("carriageInterior");
-        interior = ci.and_then(|c| c.get("path")).filter(|s| !s.is_empty()).map(str::to_string);
+        interior = ci
+            .and_then(|c| c.get("path"))
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         if let Some(a) = p.get("carriageAcceleration").filter(|s| !s.is_empty()) {
             if let Some(v) = float_text(a) {
                 accel = v;
@@ -89,7 +98,10 @@ pub fn manager_info(root: &Element) -> Option<Value> {
     // `dests` is built during the walk, the spawn index is validated against the final count afterwards
     for sc in &scs {
         for dat in iter(sc, "TransitSplineDatum") {
-            let pts: Vec<Option<Vec<f64>>> = findall(dat, "ControlPoint").into_iter().map(|cp| floats(cp.get("position"), 3)).collect();
+            let pts: Vec<Option<Vec<f64>>> = findall(dat, "ControlPoint")
+                .into_iter()
+                .map(|cp| floats(cp.get("position"), 3))
+                .collect();
             splines.push(json!({
                 "pos": floats(dat.get("pos"), 3).unwrap_or(vec![0.0, 0.0, 0.0]),
                 "quat": floats(dat.get("rot"), 4).unwrap_or(vec![1.0, 0.0, 0.0, 0.0]),
@@ -103,7 +115,9 @@ pub fn manager_info(root: &Element) -> Option<Value> {
             }
         }
         for d in iter(sc, "Destination") {
-            let Some(pos) = floats(d.get("destinationPos"), 3) else { continue };
+            let Some(pos) = floats(d.get("destinationPos"), 3) else {
+                continue;
+            };
             let quat = floats(d.get("destinationQuat"), 4).unwrap_or(vec![1.0, 0.0, 0.0, 0.0]);
             let gw = d.find("Gateway");
             let mut panels: Vec<Value> = vec![];
@@ -111,16 +125,26 @@ pub fn manager_info(root: &Element) -> Option<Value> {
                 for pr in gw.children.iter().filter(|c| c.tag == "Peripheral") {
                     if pr.get("eType") == Some("0") {
                         if let Some(pp) = floats(pr.get("peripheralPos"), 3) {
-                            panels.push(json!([pp, floats(pr.get("peripheralQuat"), 4).unwrap_or(vec![1.0, 0.0, 0.0, 0.0])]));
+                            panels.push(json!([
+                                pp,
+                                floats(pr.get("peripheralQuat"), 4)
+                                    .unwrap_or(vec![1.0, 0.0, 0.0, 0.0])
+                            ]));
                         }
                     }
                 }
             }
             let gate = gw.and_then(|g| floats(g.get("gatewayPos"), 3));
-            let gate_quat = gw.map(|g| floats(g.get("gatewayQuat"), 4).unwrap_or(vec![1.0, 0.0, 0.0, 0.0]));
+            let gate_quat =
+                gw.map(|g| floats(g.get("gatewayQuat"), 4).unwrap_or(vec![1.0, 0.0, 0.0, 0.0]));
             let limbo = gw.and_then(|g| floats(g.get("limboPos"), 3));
             let chain: Vec<&str> = match gw {
-                Some(g) => g.get("Entity").filter(|s| !s.is_empty()).unwrap_or("").split(',').collect(),
+                Some(g) => g
+                    .get("Entity")
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("")
+                    .split(',')
+                    .collect(),
                 None => vec![],
             };
             dests.push(json!({
@@ -133,7 +157,10 @@ pub fn manager_info(root: &Element) -> Option<Value> {
             }));
         }
         if let Some(sl) = iter(sc, "SpawnLocation").first() {
-            if let Some(v) = sl.get("gatewayIndex").and_then(|s| s.trim().parse::<i64>().ok()) {
+            if let Some(v) = sl
+                .get("gatewayIndex")
+                .and_then(|s| s.trim().parse::<i64>().ok())
+            {
                 spawn = v;
             }
         }
@@ -151,8 +178,10 @@ pub fn manager_info(root: &Element) -> Option<Value> {
     if !(0 <= spawn && (spawn as usize) < dests.len()) {
         spawn = 0;
     }
-    Some(json!({"kind": "manager", "interior": interior, "accel": accel, "pos_tags": pos_tags, "neg_tags": neg_tags, "tags": tag_ids(root),
-        "dests": dests, "spawn": spawn, "speed": speed, "splines": splines, "spawn_spec": spawn_spec}))
+    Some(
+        json!({"kind": "manager", "interior": interior, "accel": accel, "pos_tags": pos_tags, "neg_tags": neg_tags, "tags": tag_ids(root),
+        "dests": dests, "spawn": spawn, "speed": speed, "splines": splines, "spawn_spec": spawn_spec}),
+    )
 }
 
 /// True when a manager's tag filter accepts a destination with these tags (INFERRED: every positive tag present, no negative one).
@@ -165,7 +194,10 @@ pub fn serves(pos_tags: &[String], neg_tags: &[String], dest_tags: &[String]) ->
 /// prefixes and the underscores.
 pub fn label(key: &str) -> String {
     let mut s = key.strip_prefix('@').unwrap_or(key);
-    s = s.strip_prefix("ui_interactor_").or_else(|| s.strip_prefix("ui_")).unwrap_or(s);
+    s = s
+        .strip_prefix("ui_interactor_")
+        .or_else(|| s.strip_prefix("ui_"))
+        .unwrap_or(s);
     s = s.strip_prefix("elevator_").unwrap_or(s);
     let s = s.replace('_', " ");
     let s = s.trim();

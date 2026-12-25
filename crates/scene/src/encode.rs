@@ -57,7 +57,10 @@ pub fn encode_parts(parts: &[Part], colours: bool) -> (Vec<Value>, Value) {
         enc.insert("v".into(), json!(b64(&va)));
         enc.insert("i".into(), json!(b64(&ia)));
         if !pt.uv.is_empty() {
-            enc.insert("uv".into(), json!(b64(&f32_bytes(pt.uv.iter().flatten().copied()))));
+            enc.insert(
+                "uv".into(),
+                json!(b64(&f32_bytes(pt.uv.iter().flatten().copied()))),
+            );
         }
         if !pt.nrm.is_empty() && pt.nrm.len() == pt.verts.len() {
             let mut na = Vec::new();
@@ -74,7 +77,11 @@ pub fn encode_parts(parts: &[Part], colours: bool) -> (Vec<Value>, Value) {
                 enc.insert("tg".into(), json!(b64(&ta)));
             }
         }
-        if colours && !pt.vc.is_empty() && pt.vc.len() == pt.verts.len() && pt.vc.iter().any(|c| *c != [0xFF; 4]) {
+        if colours
+            && !pt.vc.is_empty()
+            && pt.vc.len() == pt.verts.len()
+            && pt.vc.iter().any(|c| *c != [0xFF; 4])
+        {
             // vertex colour r,g,b,a bytes (ivo::bgra_to_rgba): LayerBlend %DECALS decal UV
             enc.insert("c".into(), json!(b64(&pt.vc.concat())));
         }
@@ -85,7 +92,11 @@ pub fn encode_parts(parts: &[Part], colours: bool) -> (Vec<Value>, Value) {
         }
         out.push(Value::Object(enc));
     }
-    let bbox = if mn[0] > mx[0] { json!([[-1, -1, -1], [1, 1, 1]]) } else { json!([mn, mx]) };
+    let bbox = if mn[0] > mx[0] {
+        json!([[-1, -1, -1], [1, 1, 1]])
+    } else {
+        json!([mn, mx])
+    };
     (out, bbox)
 }
 
@@ -139,10 +150,20 @@ mod tests {
 
     #[test]
     fn minimal_part_layout() {
-        let p = Part { name: "a".into(), kind: "render".into(), node: 3, verts: vec![[1.0, 2.0, 3.0]], tris: vec![[0, 0, 0]], ..Default::default() };
+        let p = Part {
+            name: "a".into(),
+            kind: "render".into(),
+            node: 3,
+            verts: vec![[1.0, 2.0, 3.0]],
+            tris: vec![[0, 0, 0]],
+            ..Default::default()
+        };
         let (enc, bbox) = encode_parts(&[p], false);
         assert_eq!(enc[0]["nv"], 1);
-        assert_eq!(enc[0]["v"], b64(&[0, 0, 128, 63, 0, 0, 0, 64, 0, 0, 64, 64]));
+        assert_eq!(
+            enc[0]["v"],
+            b64(&[0, 0, 128, 63, 0, 0, 0, 64, 0, 0, 64, 64])
+        );
         assert_eq!(bbox, json!([[1.0, 2.0, 3.0], [1.0, 2.0, 3.0]]));
         assert!(enc[0].get("uv").is_none() && enc[0].get("mat").is_none());
         assert_eq!(encode_parts(&[], false).1, json!([[-1, -1, -1], [1, 1, 1]]));

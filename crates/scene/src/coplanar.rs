@@ -42,14 +42,22 @@ fn dot(a: V3, b: V3) -> f64 {
 }
 
 fn cross(a: V3, b: V3) -> V3 {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 
 /// A face of corners `p` with its unit normal; `None` for one too small.
 fn face(p: [V3; 3]) -> Option<Face> {
     let n = cross(sub(p[1], p[0]), sub(p[2], p[0]));
     let len = dot(n, n).sqrt();
-    (len >= MIN_DOUBLE_AREA).then(|| Face { p, n: n.map(|x| x / len), level: 0 })
+    (len >= MIN_DOUBLE_AREA).then(|| Face {
+        p,
+        n: n.map(|x| x / len),
+        level: 0,
+    })
 }
 
 /// The axis a normal is closest to.
@@ -72,7 +80,8 @@ fn overlap(a: &Face, b: &Face) -> bool {
     let one_plane = |q: V3| dot(sub(q, b.p[0]), b.n).abs() <= PLANE_M;
     dot(a.n, b.n).abs() >= PARALLEL
         && a.p.iter().copied().all(one_plane)
-        && (samples(a).into_iter().any(|q| inside(q, b)) || samples(b).into_iter().any(|q| inside(q, a)))
+        && (samples(a).into_iter().any(|q| inside(q, b))
+            || samples(b).into_iter().any(|q| inside(q, a)))
 }
 
 /// The cells a face is filed in: its normal's axis, the distance of its plane along that axis, and its box in the other two.
@@ -93,11 +102,21 @@ fn cells(f: &Face) -> (usize, i64, [i64; 2], [i64; 2]) {
 pub fn separate(surfaces: &mut [Surface]) {
     let mut faces: Vec<Vec<Option<Face>>> = surfaces
         .iter()
-        .map(|s| s.parts.iter().flat_map(|(v, t)| t.iter().map(|t| face(t.map(|i| v[i as usize])))).collect())
+        .map(|s| {
+            s.parts
+                .iter()
+                .flat_map(|(v, t)| t.iter().map(|t| face(t.map(|i| v[i as usize]))))
+                .collect()
+        })
         .collect();
     let area: Vec<f64> = faces
         .iter()
-        .map(|l| l.iter().flatten().map(|f| dot(cross(sub(f.p[1], f.p[0]), sub(f.p[2], f.p[0])), f.n)).sum())
+        .map(|l| {
+            l.iter()
+                .flatten()
+                .map(|f| dot(cross(sub(f.p[1], f.p[0]), sub(f.p[2], f.p[0])), f.n))
+                .sum()
+        })
         .collect();
     let mut order: Vec<usize> = (0..surfaces.len()).collect();
     order.sort_by(|&a, &b| area[b].total_cmp(&area[a]).then(a.cmp(&b)));
@@ -166,31 +185,59 @@ mod tests {
 
     /// A square of side `side` at height `z`, looking up, or down with `down`.
     fn square(x: f64, side: f64, z: f64, down: bool) -> (Vec<V3>, Vec<[u32; 3]>) {
-        let v = vec![[x, 0.0, z], [x + side, 0.0, z], [x + side, side, z], [x, side, z]];
-        (v, if down { vec![[0, 2, 1], [0, 3, 2]] } else { vec![[0, 1, 2], [0, 2, 3]] })
+        let v = vec![
+            [x, 0.0, z],
+            [x + side, 0.0, z],
+            [x + side, side, z],
+            [x, side, z],
+        ];
+        (
+            v,
+            if down {
+                vec![[0, 2, 1], [0, 3, 2]]
+            } else {
+                vec![[0, 1, 2], [0, 2, 3]]
+            },
+        )
     }
 
     fn heights(mut meshes: Vec<(Vec<V3>, Vec<[u32; 3]>)>) -> Vec<f64> {
-        let mut surfaces: Vec<Surface> = meshes.iter_mut().map(|(v, t)| Surface { parts: vec![(v, t.as_slice())] }).collect();
+        let mut surfaces: Vec<Surface> = meshes
+            .iter_mut()
+            .map(|(v, t)| Surface {
+                parts: vec![(v, t.as_slice())],
+            })
+            .collect();
         separate(&mut surfaces);
         meshes.iter().map(|(v, _)| v[0][2]).collect()
     }
 
     #[test]
     fn a_band_on_a_wall_is_lifted_off_it_and_one_on_the_band_further() {
-        let z = heights(vec![square(1.0, 1.0, 0.0, false), square(0.0, 10.0, 0.0, false), square(1.2, 0.5, 0.0, false)]);
+        let z = heights(vec![
+            square(1.0, 1.0, 0.0, false),
+            square(0.0, 10.0, 0.0, false),
+            square(1.2, 0.5, 0.0, false),
+        ]);
         assert_eq!(z, vec![LIFT_M, 0.0, 2.0 * LIFT_M]);
     }
 
     #[test]
     fn a_face_back_to_back_moves_to_its_own_side() {
-        let z = heights(vec![square(0.0, 10.0, 0.0, false), square(1.0, 1.0, 0.0, true)]);
+        let z = heights(vec![
+            square(0.0, 10.0, 0.0, false),
+            square(1.0, 1.0, 0.0, true),
+        ]);
         assert_eq!(z, vec![0.0, -LIFT_M]);
     }
 
     #[test]
     fn faces_apart_or_side_by_side_stay() {
-        let z = heights(vec![square(0.0, 10.0, 0.0, false), square(1.0, 1.0, 0.01, false), square(10.0, 1.0, 0.0, false)]);
+        let z = heights(vec![
+            square(0.0, 10.0, 0.0, false),
+            square(1.0, 1.0, 0.01, false),
+            square(10.0, 1.0, 0.0, false),
+        ]);
         assert_eq!(z, vec![0.0, 0.01, 0.0]);
     }
 }

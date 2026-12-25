@@ -49,21 +49,111 @@ pub const KINDS: [(&str, &str); 7] = [
 /// weapon stats are built from the crafted properties and combined by multiplying per field; 1.0 = unchanged, lower = better).
 pub fn stat_defs() -> Vec<StatDef> {
     let mut v = vec![
-        stat_def("m:alpha", "Damage per shot", "", "mul", &["GPP_Weapon_Damage"]),
-        stat_def("m:rate", "Fire rate", "rpm", "mul", &["GPP_Weapon_FireRate"]),
-        stat_def("m:dps", "Damage per second", "", "mul", &["GPP_Weapon_Damage", "GPP_Weapon_FireRate"]),
-        stat_def("m:spread_min", "Spread (min)", "deg", "mul", &["GPP_Weapon_Spread"]),
-        stat_def("m:spread_max", "Spread (max)", "deg", "mul", &["GPP_Weapon_Spread"]),
-        stat_def("m:recoil_mm", "Recoil kick", "mm", "mul", &["GPP_Weapon_Recoil_Kick"]),
-        stat_def("m:aim_recoil_deg", "Aim recoil (pitch)", "deg", "mul", &["GPP_Weapon_Recoil_Handling"]),
-        stat_def("m:aim_recoil", "Aim recoil", "x", "mul", &["GPP_Weapon_Recoil_Handling"]),
-        stat_def("m:recoil_kick", "Recoil kick factor", "x", "mul", &["GPP_Weapon_Recoil_Kick"]),
-        stat_def("m:recoil_handling", "Recoil handling factor", "x", "mul", &["GPP_Weapon_Recoil_Handling"]),
-        stat_def("m:recoil_smooth", "Recoil smoothness factor", "x", "mul", &["GPP_Weapon_Recoil_Smoothness"]),
-        stat_def("r:Max shield health", "Max shield health", "", "mul", &["GPP_Shield_MaxHealth"]),
-        stat_def("r:Generates Power", "Power generated", "power segments", "add", &["GPP_ItemResource_PowerGeneration"]),
-        stat_def("r:Generates Coolant", "Coolant generated", "units/s", "mul", &["GPP_ItemResource_CoolantGeneration"]),
-        stat_def("r:Drive speed", "Quantum drive speed", "m/s", "mul", &["GPP_Quantum_Speed"]),
+        stat_def(
+            "m:alpha",
+            "Damage per shot",
+            "",
+            "mul",
+            &["GPP_Weapon_Damage"],
+        ),
+        stat_def(
+            "m:rate",
+            "Fire rate",
+            "rpm",
+            "mul",
+            &["GPP_Weapon_FireRate"],
+        ),
+        stat_def(
+            "m:dps",
+            "Damage per second",
+            "",
+            "mul",
+            &["GPP_Weapon_Damage", "GPP_Weapon_FireRate"],
+        ),
+        stat_def(
+            "m:spread_min",
+            "Spread (min)",
+            "deg",
+            "mul",
+            &["GPP_Weapon_Spread"],
+        ),
+        stat_def(
+            "m:spread_max",
+            "Spread (max)",
+            "deg",
+            "mul",
+            &["GPP_Weapon_Spread"],
+        ),
+        stat_def(
+            "m:recoil_mm",
+            "Recoil kick",
+            "mm",
+            "mul",
+            &["GPP_Weapon_Recoil_Kick"],
+        ),
+        stat_def(
+            "m:aim_recoil_deg",
+            "Aim recoil (pitch)",
+            "deg",
+            "mul",
+            &["GPP_Weapon_Recoil_Handling"],
+        ),
+        stat_def(
+            "m:aim_recoil",
+            "Aim recoil",
+            "x",
+            "mul",
+            &["GPP_Weapon_Recoil_Handling"],
+        ),
+        stat_def(
+            "m:recoil_kick",
+            "Recoil kick factor",
+            "x",
+            "mul",
+            &["GPP_Weapon_Recoil_Kick"],
+        ),
+        stat_def(
+            "m:recoil_handling",
+            "Recoil handling factor",
+            "x",
+            "mul",
+            &["GPP_Weapon_Recoil_Handling"],
+        ),
+        stat_def(
+            "m:recoil_smooth",
+            "Recoil smoothness factor",
+            "x",
+            "mul",
+            &["GPP_Weapon_Recoil_Smoothness"],
+        ),
+        stat_def(
+            "r:Max shield health",
+            "Max shield health",
+            "",
+            "mul",
+            &["GPP_Shield_MaxHealth"],
+        ),
+        stat_def(
+            "r:Generates Power",
+            "Power generated",
+            "power segments",
+            "add",
+            &["GPP_ItemResource_PowerGeneration"],
+        ),
+        stat_def(
+            "r:Generates Coolant",
+            "Coolant generated",
+            "units/s",
+            "mul",
+            &["GPP_ItemResource_CoolantGeneration"],
+        ),
+        stat_def(
+            "r:Drive speed",
+            "Quantum drive speed",
+            "m/s",
+            "mul",
+            &["GPP_Quantum_Speed"],
+        ),
         stat_def("r:Health", "Health", "hp", "mul", &["GPP_Health_MaxHealth"]),
     ];
     v.extend(craft_stats());
@@ -78,7 +168,11 @@ pub fn range_value(rng: &Value, q: f64) -> Option<f64> {
     if q < s_ || q > e {
         return None;
     }
-    Some(if e <= s_ { a } else { a + (b - a) * (q - s_) / (e - s_) })
+    Some(if e <= s_ {
+        a
+    } else {
+        a + (b - a) * (q - s_) / (e - s_)
+    })
 }
 
 /// (value, additive) of a property modifier at quality `q` (clamped to 0..1000): the first range that contains it; a quality in no range
@@ -141,13 +235,20 @@ pub fn value_function(rule: &str, base: f64, q: f64, add: f64) -> f64 {
 /// count.  INFERRED: slot factors of one property multiply (`factor`); `factor_sum` is the alternative reading; additive ones add.
 pub fn simulate(bp: &Value, qualities: &Map<String, Value>) -> Map<String, Value> {
     let mut out: Vec<(String, f64, f64, f64)> = vec![];
-    let dq = if bp.get("default_quality").is_some() { f(&bp["default_quality"]) } else { 500.0 };
+    let dq = if bp.get("default_quality").is_some() {
+        f(&bp["default_quality"])
+    } else {
+        500.0
+    };
     for (i, slot) in arr(g(bp, "slots")).iter().enumerate() {
         let q = qualities.get(&i.to_string()).map_or(dq, f);
         for m in arr(g(slot, "mods")) {
             let gpp = s(g(m, "gpp"));
             let want_add = rule_of(gpp) == "add";
-            let ranges: Vec<&Value> = arr(g(m, "ranges")).iter().filter(|r| truthy(&r[4]) == want_add).collect();
+            let ranges: Vec<&Value> = arr(g(m, "ranges"))
+                .iter()
+                .filter(|r| truthy(&r[4]) == want_add)
+                .collect();
             if ranges.is_empty() {
                 continue;
             }
@@ -168,16 +269,29 @@ pub fn simulate(bp: &Value, qualities: &Map<String, Value>) -> Map<String, Value
             }
         }
     }
-    out.into_iter().map(|(k, a, b, c)| (k, json!({"factor": a, "factor_sum": b, "add": c}))).collect()
+    out.into_iter()
+        .map(|(k, a, b, c)| (k, json!({"factor": a, "factor_sum": b, "add": c})))
+        .collect()
 }
 
 /// Stats with the crafting effects: `{stat id: new value}` for every stat in `base` that `stat_defs` ties to a property in `effects`: the
 /// base goes through `value_function` of each of the stat's properties.  `combine` = 'product' or 'sum'.
-pub fn apply_effects(effects: &Map<String, Value>, defs: &[StatDef], base: &Map<String, Value>, combine: &str) -> Map<String, Value> {
-    let key = if combine == "sum" { "factor_sum" } else { "factor" };
+pub fn apply_effects(
+    effects: &Map<String, Value>,
+    defs: &[StatDef],
+    base: &Map<String, Value>,
+    combine: &str,
+) -> Map<String, Value> {
+    let key = if combine == "sum" {
+        "factor_sum"
+    } else {
+        "factor"
+    };
     let mut out = Map::new();
     for d in defs {
-        let Some(b) = base.get(&d.id).filter(|b| !b.is_null()) else { continue };
+        let Some(b) = base.get(&d.id).filter(|b| !b.is_null()) else {
+            continue;
+        };
         if !d.gpps.iter().any(|g_| effects.contains_key(*g_)) {
             continue;
         }
@@ -216,7 +330,9 @@ pub fn pretty_category(name: &str) -> String {
         if i > 0 {
             let (a, b) = (cs[i - 1], cs[i]);
             let c1 = a.is_ascii_lowercase() && (b.is_ascii_uppercase() || b.is_ascii_digit());
-            let c2 = a.is_ascii_uppercase() && b.is_ascii_uppercase() && cs.get(i + 1).is_some_and(|c| c.is_ascii_lowercase());
+            let c2 = a.is_ascii_uppercase()
+                && b.is_ascii_uppercase()
+                && cs.get(i + 1).is_some_and(|c| c.is_ascii_lowercase());
             if c1 || c2 {
                 sp.push(' ');
             }
@@ -228,8 +344,14 @@ pub fn pretty_category(name: &str) -> String {
         Some(c) => c.to_uppercase().collect::<String>() + &it.as_str().to_lowercase(),
         None => String::new(),
     };
-    let fps = Regex::new(r"^Fps\b").unwrap().replace(&cap, "FPS").to_string();
-    Regex::new(r"\b[sS](\d)\b").unwrap().replace_all(&fps, "S$1").to_string()
+    let fps = Regex::new(r"^Fps\b")
+        .unwrap()
+        .replace(&cap, "FPS")
+        .to_string();
+    Regex::new(r"\b[sS](\d)\b")
+        .unwrap()
+        .replace_all(&fps, "S$1")
+        .to_string()
 }
 
 /// Kind id of an output item from its AttachDef.Type, else from its blueprint category.
@@ -237,7 +359,8 @@ pub fn kind_of(att_type: &str, category: &str) -> &'static str {
     match att_type {
         "WeaponPersonal" => return "fps_weapon",
         "WeaponAttachment" => return "fps_attachment",
-        "WeaponGun" | "Missile" | "Bomb" | "MissileLauncher" | "BombLauncher" | "Turret" | "TurretBase" => return "ship_weapon",
+        "WeaponGun" | "Missile" | "Bomb" | "MissileLauncher" | "BombLauncher" | "Turret"
+        | "TurretBase" => return "ship_weapon",
         _ => {}
     }
     if att_type.starts_with("Char_Armor") {
@@ -257,7 +380,10 @@ pub fn time_seconds(t: &Value) -> f64 {
     if !t.is_object() {
         return 0.0;
     }
-    f(g(t, "days")) * 86400.0 + f(g(t, "hours")) * 3600.0 + f(g(t, "minutes")) * 60.0 + f(g(t, "seconds"))
+    f(g(t, "days")) * 86400.0
+        + f(g(t, "hours")) * 3600.0
+        + f(g(t, "minutes")) * 60.0
+        + f(g(t, "seconds"))
 }
 
 pub fn time_text(sec: f64) -> String {
@@ -266,7 +392,12 @@ pub fn time_text(sec: f64) -> String {
         return format!("{} s", sec);
     }
     let (h, m, s_) = (sec / 3600, sec / 60 % 60, sec % 60);
-    [(h, "h"), (m, "min"), (s_, "s")].iter().filter(|(n, _)| *n != 0).map(|(n, u)| format!("{} {}", n, u)).collect::<Vec<_>>().join(" ")
+    [(h, "h"), (m, "min"), (s_, "s")]
+        .iter()
+        .filter(|(n, _)| *n != 0)
+        .map(|(n, u)| format!("{} {}", n, u))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 // ------------------------------------------------------------------------------------------------------------------ reading
@@ -301,7 +432,11 @@ fn short_of(name: Option<String>) -> Option<String> {
 
 impl<'a> Reader<'a> {
     pub fn new(items: &'a ItemMaterials, stats: &'a ItemStats<'a>) -> Self {
-        Reader { items, stats, by_struct: records_by_struct(items) }
+        Reader {
+            items,
+            stats,
+            by_struct: records_by_struct(items),
+        }
     }
 
     fn d(&self) -> &p4k_formats::dcb::Dcb {
@@ -324,8 +459,10 @@ impl<'a> Reader<'a> {
     pub fn entity_info(&self, cls: &str) -> Option<Value> {
         let data = self.stats.record(cls, 6)?;
         let att = g(comp(&data, "SAttachableComponentParams"), "AttachDef");
-        Some(json!({"type": if truthy(g(att, "Type")) { g(att, "Type").clone() } else { json!("") }, "subtype": if truthy(g(att, "SubType")) { g(att, "SubType").clone() } else { json!("") },
-                    "size": g(att, "Size"), "grade": g(att, "Grade")}))
+        Some(
+            json!({"type": if truthy(g(att, "Type")) { g(att, "Type").clone() } else { json!("") }, "subtype": if truthy(g(att, "SubType")) { g(att, "SubType").clone() } else { json!("") },
+                    "size": g(att, "Size"), "grade": g(att, "Grade")}),
+        )
     }
 
     fn mods(&self, context: &Value) -> Vec<Value> {
@@ -334,7 +471,10 @@ impl<'a> Reader<'a> {
             if struct_of(c) != "CraftingCostContext_ResultGameplayPropertyModifiers" {
                 continue;
             }
-            for m in items(g(g(c, "gameplayPropertyModifiers"), "gameplayPropertyModifiers")) {
+            for m in items(g(
+                g(c, "gameplayPropertyModifiers"),
+                "gameplayPropertyModifiers",
+            )) {
                 let gpp = self.short(g(m, "gameplayPropertyRecord"));
                 let mut ranges = vec![];
                 for r in items(g(m, "valueRanges")) {
@@ -343,8 +483,22 @@ impl<'a> Reader<'a> {
                     ranges.push(json!([
                         dv("startQuality", json!(0)),
                         dv("endQuality", json!(1000)),
-                        dv(if add { "additiveModifierAtStart" } else { "modifierAtStart" }, json!(1.0)),
-                        dv(if add { "additiveModifierAtEnd" } else { "modifierAtEnd" }, json!(1.0)),
+                        dv(
+                            if add {
+                                "additiveModifierAtStart"
+                            } else {
+                                "modifierAtStart"
+                            },
+                            json!(1.0)
+                        ),
+                        dv(
+                            if add {
+                                "additiveModifierAtEnd"
+                            } else {
+                                "modifierAtEnd"
+                            },
+                            json!(1.0)
+                        ),
                         if add { 1 } else { 0 }
                     ]));
                 }
@@ -357,13 +511,23 @@ impl<'a> Reader<'a> {
     }
 
     fn leaf(&self, o: &Value) -> Value {
-        let mult = items(g(o, "context")).find(|c| struct_of(c) == "CraftingCostContext_QuantityMultiplier").map(|c| g(c, "multiplier").clone()).unwrap_or(Value::Null);
-        let minq = if o.get("minQuality").is_some() { g(o, "minQuality").clone() } else { json!(0) };
+        let mult = items(g(o, "context"))
+            .find(|c| struct_of(c) == "CraftingCostContext_QuantityMultiplier")
+            .map(|c| g(c, "multiplier").clone())
+            .unwrap_or(Value::Null);
+        let minq = if o.get("minQuality").is_some() {
+            g(o, "minQuality").clone()
+        } else {
+            json!(0)
+        };
         if o.get("resource").is_some() {
             return json!({"kind": "resource", "ref": self.jshort(g(o, "resource")), "qty": g(g(o, "quantity"), "standardCargoUnits"), "min_q": minq, "mult": mult});
         }
         if o.get("entityClass").is_some() {
-            let r = self.short(g(o, "entityClass")).unwrap_or_default().replace(RECORD, "");
+            let r = self
+                .short(g(o, "entityClass"))
+                .unwrap_or_default()
+                .replace(RECORD, "");
             return json!({"kind": "item", "ref": r, "qty": g(o, "quantity"), "min_q": minq, "mult": mult});
         }
         json!({"kind": if o.get("__struct__").is_some() { g(o, "__struct__").clone() } else { json!("?") }, "ref": null, "qty": null, "min_q": 0, "mult": mult})
@@ -371,7 +535,10 @@ impl<'a> Reader<'a> {
 
     fn leaves(&self, node: &Value) -> Vec<Value> {
         if struct_of(node) == "CraftingCost_Select" {
-            arr(g(node, "options")).iter().flat_map(|o| self.leaves(o)).collect()
+            arr(g(node, "options"))
+                .iter()
+                .flat_map(|o| self.leaves(o))
+                .collect()
         } else {
             vec![self.leaf(node)]
         }
@@ -420,7 +587,11 @@ impl<'a> Reader<'a> {
         let t = tiers.first().unwrap_or(&Value::Null);
         let costs = g(g(t, "recipe"), "costs");
         let research = g(t, "research");
-        let info = if !out_cls.is_empty() { self.entity_info(&out_cls) } else { None };
+        let info = if !out_cls.is_empty() {
+            self.entity_info(&out_cls)
+        } else {
+            None
+        };
         let ig = |k: &str| info.as_ref().map_or(Value::Null, |x| g(x, k).clone());
         let sstr = |k: &str| info.as_ref().map_or(json!(""), |x| g(x, k).clone());
         Some(json!({
@@ -439,7 +610,11 @@ impl<'a> Reader<'a> {
     }
 
     fn short_name(&self, i: usize) -> String {
-        let n = self.d().record_name(i).map(|c| c.into_owned()).unwrap_or_default();
+        let n = self
+            .d()
+            .record_name(i)
+            .map(|c| c.into_owned())
+            .unwrap_or_default();
         n.split_once('.').map_or(n.clone(), |x| x.1.to_string())
     }
 
@@ -449,16 +624,26 @@ impl<'a> Reader<'a> {
         let mut out = Map::new();
         for &i in self.records("CraftingGameplayPropertyDef") {
             let Ok(rec) = d.record(i) else { continue };
-            let Ok(r) = d.record_data(&rec, 4) else { continue };
+            let Ok(r) = d.record_data(&rec, 4) else {
+                continue;
+            };
             let r = r.to_json();
             let tr = g(&r, "displayTransformation");
             let steps: Vec<&Value> = if tr.is_object() {
                 let t = g(tr, "transformations");
-                if truthy(t) { arr(t).iter().filter(|x| x.is_object()).collect() } else { vec![tr] }
+                if truthy(t) {
+                    arr(t).iter().filter(|x| x.is_object()).collect()
+                } else {
+                    vec![tr]
+                }
             } else {
                 vec![]
             };
-            let scale = steps.iter().find(|x| x.get("scale").is_some()).map(|x| g(x, "scale").clone()).unwrap_or(Value::Null);
+            let scale = steps
+                .iter()
+                .find(|x| x.get("scale").is_some())
+                .map(|x| g(x, "scale").clone())
+                .unwrap_or(Value::Null);
             out.insert(
                 self.short_name(i),
                 json!({"name": g(&r, "propertyName"), "unit": g(&r, "unitFormat"), "transform": steps.iter().map(|x| g(x, "__struct__").clone()).collect::<Vec<_>>(), "scale": scale}),
@@ -471,12 +656,18 @@ impl<'a> Reader<'a> {
     pub fn resource(&self, name: &str) -> Option<Value> {
         let d = self.d();
         let ids = d.record_index().get(&format!("ResourceType.{}", name))?;
-        let r = d.record_data(&d.record(*ids.first()?).ok()?, 8).ok()?.to_json();
+        let r = d
+            .record_data(&d.record(*ids.first()?).ok()?, 8)
+            .ok()?
+            .to_json();
         let mut out = json!({"label": g(&r, "displayName"), "mean": null, "stddev": null, "min": null, "max": null, "dist": null});
         if let Some(p) = arr(g(&r, "properties")).first() {
             let rec_ref = g(g(p, "qualityDistribution"), "qualityDistributionRecord");
             if is_ref3(rec_ref) {
-                if let Some(i) = rec_ref[2].as_str().and_then(|gd| self.items.guid_record(gd)) {
+                if let Some(i) = rec_ref[2]
+                    .as_str()
+                    .and_then(|gd| self.items.guid_record(gd))
+                {
                     if let Ok(rc) = d.record(i) {
                         if let Ok(rr) = d.record_data(&rc, 4) {
                             let nd = g(&rr.to_json(), "qualityDistribution").clone();
@@ -496,7 +687,9 @@ impl<'a> Reader<'a> {
     pub fn pool(&self, i: usize) -> Vec<Value> {
         let d = self.d();
         let Ok(rec) = d.record(i) else { return vec![] };
-        let Ok(r) = d.record_data(&rec, 4) else { return vec![] };
+        let Ok(r) = d.record_data(&rec, 4) else {
+            return vec![];
+        };
         let r = r.to_json();
         arr(g(&r, "blueprintRewards"))
             .iter()
@@ -544,7 +737,12 @@ impl<'a> Reader<'a> {
             let mut seen = HashSet::new();
             let mut uniq = vec![];
             for sv in v {
-                let mut key: Vec<(String, String)> = sv.as_object().unwrap().iter().map(|(a, b)| (a.clone(), label_text(b))).collect();
+                let mut key: Vec<(String, String)> = sv
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .map(|(a, b)| (a.clone(), label_text(b)))
+                    .collect();
                 key.sort();
                 if seen.insert(key) {
                     uniq.push(sv);
@@ -555,7 +753,12 @@ impl<'a> Reader<'a> {
         res
     }
 
-    fn walk(&self, v: &Value, ctx: &Map<String, Value>, found: &mut Vec<(Map<String, Value>, Vec<String>)>) {
+    fn walk(
+        &self,
+        v: &Value,
+        ctx: &Map<String, Value>,
+        found: &mut Vec<(Map<String, Value>, Vec<String>)>,
+    ) {
         match v {
             Value::Object(o) => {
                 let mut c = ctx.clone();
@@ -574,8 +777,15 @@ impl<'a> Reader<'a> {
                 if let Some(bp) = o.get("blueprintPool") {
                     // a reference is itself a ["ref", n, guid] array, which is a single value and not a list of pools
                     let single = matches!(bp, Value::Array(a) if a.len() == 3 && a[0] == "ref");
-                    let lst: Vec<&Value> = if bp.is_array() && !single { arr(bp).iter().collect() } else { vec![bp] };
-                    found.push((c.clone(), lst.iter().filter_map(|x| self.short(x)).collect()));
+                    let lst: Vec<&Value> = if bp.is_array() && !single {
+                        arr(bp).iter().collect()
+                    } else {
+                        vec![bp]
+                    };
+                    found.push((
+                        c.clone(),
+                        lst.iter().filter_map(|x| self.short(x)).collect(),
+                    ));
                 }
                 for x in o.values() {
                     if x.is_object() || x.is_array() {
@@ -599,7 +809,9 @@ impl<'a> Reader<'a> {
         let mut out = vec![];
         for &i in self.records("LegacyCraftingRecipeDefRecord") {
             let Ok(rec) = d.record(i) else { continue };
-            let Ok(data) = d.record_data(&rec, 8) else { continue };
+            let Ok(data) = d.record_data(&rec, 8) else {
+                continue;
+            };
             let data = data.to_json();
             let r = g(&data, "recipe");
             let mut outs = vec![];
@@ -623,17 +835,32 @@ impl<'a> Reader<'a> {
 }
 
 /// The whole crafting data set (see `Crafting`).  `back` = the back-reference index (`dcbnav::scan_references`), when available.
-pub fn build(items: &ItemMaterials, stats: &ItemStats, nav: Option<&DcbNav>, back: Option<&HashMap<usize, Vec<u32>>>) -> Value {
+pub fn build(
+    items: &ItemMaterials,
+    stats: &ItemStats,
+    nav: Option<&DcbNav>,
+    back: Option<&HashMap<usize, Vec<u32>>>,
+) -> Value {
     let rd = Reader::new(items, stats);
     let d = rd.d();
-    let bps: Vec<Value> = rd.records("CraftingBlueprintRecord").iter().filter_map(|&i| rd.blueprint(i)).collect();
+    let bps: Vec<Value> = rd
+        .records("CraftingBlueprintRecord")
+        .iter()
+        .filter_map(|&i| rd.blueprint(i))
+        .collect();
     let gpp = rd.gpp_defs();
     let mut resources = Map::new();
     for b in &bps {
         for sl in arr(&b["slots"]) {
             for o in arr(&sl["options"]) {
-                if s(&o["kind"]) == "resource" && truthy(&o["ref"]) && !resources.contains_key(s(&o["ref"])) {
-                    resources.insert(s(&o["ref"]).to_string(), rd.resource(s(&o["ref"])).unwrap_or(Value::Null));
+                if s(&o["kind"]) == "resource"
+                    && truthy(&o["ref"])
+                    && !resources.contains_key(s(&o["ref"]))
+                {
+                    resources.insert(
+                        s(&o["ref"]).to_string(),
+                        rd.resource(s(&o["ref"])).unwrap_or(Value::Null),
+                    );
                 }
             }
         }
@@ -645,7 +872,17 @@ pub fn build(items: &ItemMaterials, stats: &ItemStats, nav: Option<&DcbNav>, bac
     }
     let sources = match (nav, back) {
         (Some(_), Some(back)) => {
-            let srcs: Vec<(usize, Vec<usize>)> = pool_ids.iter().map(|&i| (i, back.get(&i).map(|v| v.iter().map(|&x| x as usize).collect()).unwrap_or_default())).collect();
+            let srcs: Vec<(usize, Vec<usize>)> = pool_ids
+                .iter()
+                .map(|&i| {
+                    (
+                        i,
+                        back.get(&i)
+                            .map(|v| v.iter().map(|&x| x as usize).collect())
+                            .unwrap_or_default(),
+                    )
+                })
+                .collect();
             Value::Object(rd.pool_sources(&srcs))
         }
         _ => json!({}),
@@ -656,7 +893,10 @@ pub fn build(items: &ItemMaterials, stats: &ItemStats, nav: Option<&DcbNav>, bac
             if let Ok(r) = d.record_data(&rec, 6) {
                 let r = r.to_json();
                 let sel = g(&r, "defaultBlueprintSelection");
-                start = arr(g(sel, "blueprintRecords")).iter().map(|x| rd.jshort(x)).collect();
+                start = arr(g(sel, "blueprintRecords"))
+                    .iter()
+                    .map(|x| rd.jshort(x))
+                    .collect();
             }
         }
     }
@@ -701,7 +941,10 @@ impl<'a> Crafting<'a> {
                     b["default_quality"] = json!(500);
                 }
                 by_id.insert(s(&b["id"]).to_string(), i);
-                by_out.entry(s(&b["out"]).to_lowercase()).or_default().push(i);
+                by_out
+                    .entry(s(&b["out"]).to_lowercase())
+                    .or_default()
+                    .push(i);
             }
         }
         let mut granted: HashMap<String, Vec<Value>> = HashMap::new();
@@ -714,8 +957,18 @@ impl<'a> Crafting<'a> {
                 }
             }
         }
-        let start = arr(&data["start"]).iter().filter_map(|x| x.as_str().map(str::to_owned)).collect();
-        Crafting { stats, data, by_out, by_id, granted, start }
+        let start = arr(&data["start"])
+            .iter()
+            .filter_map(|x| x.as_str().map(str::to_owned))
+            .collect();
+        Crafting {
+            stats,
+            data,
+            by_out,
+            by_id,
+            granted,
+            start,
+        }
     }
 
     fn bp(&self, i: usize) -> &Value {
@@ -724,7 +977,9 @@ impl<'a> Crafting<'a> {
 
     /// Blueprints that make entity class `cls` (usually one).
     pub fn blueprints_for(&self, cls: &str) -> Vec<&Value> {
-        self.by_out.get(&cls.to_lowercase()).map_or(vec![], |v| v.iter().map(|&i| self.bp(i)).collect())
+        self.by_out
+            .get(&cls.to_lowercase())
+            .map_or(vec![], |v| v.iter().map(|&i| self.bp(i)).collect())
     }
 
     pub fn blueprint_for(&self, cls: &str) -> Option<&Value> {
@@ -737,7 +992,9 @@ impl<'a> Crafting<'a> {
         let mut keys: Vec<&String> = self.by_out.keys().filter(|k| k.starts_with(&pre)).collect();
         // First-insertion order = the order of each key's first blueprint index.
         keys.sort_by_key(|k| self.by_out[*k].first().copied().unwrap_or(usize::MAX));
-        keys.into_iter().flat_map(|k| self.by_out[k].iter().map(|&i| self.bp(i))).collect()
+        keys.into_iter()
+            .flat_map(|k| self.by_out[k].iter().map(|&i| self.bp(i)))
+            .collect()
     }
 
     pub fn get(&self, bp_id: &str) -> Option<&Value> {
@@ -745,7 +1002,9 @@ impl<'a> Crafting<'a> {
     }
 
     pub fn has_blueprint(&self, cls: &str) -> bool {
-        self.by_out.get(&cls.to_lowercase()).is_some_and(|v| !v.is_empty())
+        self.by_out
+            .get(&cls.to_lowercase())
+            .is_some_and(|v| !v.is_empty())
     }
 
     pub fn is_granted(&self, bp_id: &str) -> bool {
@@ -776,7 +1035,8 @@ impl<'a> Crafting<'a> {
 
     pub fn gpp_label(&self, gpp: &str) -> String {
         let gv = &self.data["gpp"][gpp];
-        self.loc(g(gv, "name")).unwrap_or_else(|| gpp.replace("GPP_", "").replace('_', " "))
+        self.loc(g(gv, "name"))
+            .unwrap_or_else(|| gpp.replace("GPP_", "").replace('_', " "))
     }
 
     /// How a blueprint is obtained: `{pools: [{pool, weight, chance, size, sources: [{rtype, record, label, chance?, minPoints?, faction?}]}],
@@ -787,7 +1047,11 @@ impl<'a> Crafting<'a> {
             let mut srcs = vec![];
             for sc in arr(&self.data["sources"][s(&gr["pool"])]) {
                 let rec = s(g(sc, "record"));
-                let label = if truthy(g(sc, "debugName")) { g(sc, "debugName").clone() } else { json!(rec.split_once('.').map_or(rec, |x| x.1)) };
+                let label = if truthy(g(sc, "debugName")) {
+                    g(sc, "debugName").clone()
+                } else {
+                    json!(rec.split_once('.').map_or(rec, |x| x.1))
+                };
                 srcs.push(json!({"rtype": g(sc, "rtype"), "record": g(sc, "record"), "label": label, "chance": g(sc, "chance"), "minPoints": g(sc, "minPoints"), "faction": g(sc, "faction")}));
             }
             let mut m = gr.as_object().unwrap().clone();
@@ -835,7 +1099,11 @@ impl<'a> Crafting<'a> {
                 let mut up = true;
                 for c in n.chars() {
                     if c.is_alphabetic() {
-                        if up { out.extend(c.to_uppercase()) } else { out.extend(c.to_lowercase()) }
+                        if up {
+                            out.extend(c.to_uppercase())
+                        } else {
+                            out.extend(c.to_lowercase())
+                        }
                         up = false;
                     } else {
                         out.push(c);
@@ -854,7 +1122,10 @@ impl<'a> Crafting<'a> {
         } else {
             s(&bp["id"]).to_string()
         };
-        let kind_label = KINDS.iter().find(|(k, _)| *k == s(&bp["kind"])).map(|x| x.1);
+        let kind_label = KINDS
+            .iter()
+            .find(|(k, _)| *k == s(&bp["kind"]))
+            .map(|x| x.1);
         json!({"id": bp["id"], "out": bp["out"], "name": name, "kind": bp["kind"], "kind_label": kind_label,
                "category": bp["cat"], "category_label": pretty_category(s(&bp["cat"])), "type": bp["type"], "subtype": bp["subtype"], "size": bp["size"],
                "grade": bp["grade"], "found": bp["found"], "time": bp["time"], "time_text": time_text(f(&bp["time"])), "slots": slots,
@@ -864,8 +1135,16 @@ impl<'a> Crafting<'a> {
     /// The stats of the item that the blueprint's properties change: `[{id, label, unit, mode, gpps, base}]` for every stat-table entry
     /// whose properties the blueprint uses and whose base value is known: weapon metrics (`base_metrics`) or item card rows (`rows`,
     /// matched by label prefix).  INFERRED mapping (`stat_defs`).
-    pub fn targets(bp: &Value, base_metrics: Option<&Map<String, Value>>, rows: &[Value], defs: Option<&[StatDef]>) -> Vec<Value> {
-        let used: HashSet<&str> = arr(&bp["slots"]).iter().flat_map(|sl| arr(&sl["mods"]).iter().map(|m| s(&m["gpp"]))).collect();
+    pub fn targets(
+        bp: &Value,
+        base_metrics: Option<&Map<String, Value>>,
+        rows: &[Value],
+        defs: Option<&[StatDef]>,
+    ) -> Vec<Value> {
+        let used: HashSet<&str> = arr(&bp["slots"])
+            .iter()
+            .flat_map(|sl| arr(&sl["mods"]).iter().map(|m| s(&m["gpp"])))
+            .collect();
         let owned;
         let defs = match defs {
             Some(d) => d,
@@ -882,11 +1161,16 @@ impl<'a> Crafting<'a> {
             let mut base = Value::Null;
             let mut unit = d.unit.clone();
             if let Some(k) = d.id.strip_prefix("m:") {
-                base = base_metrics.and_then(|m| m.get(k)).cloned().unwrap_or(Value::Null);
+                base = base_metrics
+                    .and_then(|m| m.get(k))
+                    .cloned()
+                    .unwrap_or(Value::Null);
             } else {
                 let pre = &d.id[2..];
                 for r in rows {
-                    if s(&r["label"]).starts_with(pre) && matches!(r["value"], Value::Number(_) | Value::Bool(_)) {
+                    if s(&r["label"]).starts_with(pre)
+                        && matches!(r["value"], Value::Number(_) | Value::Bool(_))
+                    {
                         base = r["value"].clone();
                         if truthy(g(r, "unit")) {
                             unit = s(g(r, "unit")).to_string();
@@ -906,8 +1190,16 @@ impl<'a> Crafting<'a> {
     pub fn index_rows(&self) -> Vec<Value> {
         let mut rows = vec![];
         for b in arr(&self.data["blueprints"]) {
-            let nm = if truthy(&b["found"]) { self.item_name(s(&b["out"])) } else { s(&b["out"]).to_string() };
-            let name = if nm.is_empty() { s(&b["id"]).to_string() } else { nm };
+            let nm = if truthy(&b["found"]) {
+                self.item_name(s(&b["out"]))
+            } else {
+                s(&b["out"]).to_string()
+            };
+            let name = if nm.is_empty() {
+                s(&b["id"]).to_string()
+            } else {
+                nm
+            };
             let mut res: Vec<String> = vec![];
             for sl in arr(&b["slots"]) {
                 for o in arr(&sl["options"]) {
@@ -936,19 +1228,38 @@ mod tests {
     /// this test would use up the memory instead of failing).  Skips without the archive.
     #[test]
     fn real_archive_pool_sources_stay_small() {
-        let Ok(path) = std::env::var("P4K_PATH") else { return };
-        let Ok(p4k) = p4k::P4k::open(std::path::Path::new(&path)) else { return };
-        let Ok(items) = ItemMaterials::load(&p4k) else { return };
+        let Ok(path) = std::env::var("P4K_PATH") else {
+            return;
+        };
+        let Ok(p4k) = p4k::P4k::open(std::path::Path::new(&path)) else {
+            return;
+        };
+        let Ok(items) = ItemMaterials::load(&p4k) else {
+            return;
+        };
         let Some(d) = items.datacore() else { return };
         let stats = ItemStats::new(&items, &p4k);
         let nav = DcbNav::new(d);
         let back = crate::dcbnav::scan_references(&nav);
         let rd = Reader::new(&items, &stats);
-        let srcs: Vec<(usize, Vec<usize>)> =
-            rd.records("BlueprintPoolRecord").iter().map(|&i| (i, back.get(&i).map(|v| v.iter().map(|&x| x as usize).collect()).unwrap_or_default())).collect();
+        let srcs: Vec<(usize, Vec<usize>)> = rd
+            .records("BlueprintPoolRecord")
+            .iter()
+            .map(|&i| {
+                (
+                    i,
+                    back.get(&i)
+                        .map(|v| v.iter().map(|&x| x as usize).collect())
+                        .unwrap_or_default(),
+                )
+            })
+            .collect();
         let referenced = srcs.iter().filter(|x| !x.1.is_empty()).count();
         let out = rd.pool_sources(&srcs);
         let found = out.values().filter(|v| !arr(v).is_empty()).count();
-        assert!(referenced > 0 && found * 10 >= referenced * 9, "{found} of {referenced} referenced pools have a source");
+        assert!(
+            referenced > 0 && found * 10 >= referenced * 9,
+            "{found} of {referenced} referenced pools have a source"
+        );
     }
 }

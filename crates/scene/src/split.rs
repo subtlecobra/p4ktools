@@ -13,7 +13,15 @@ const CRC_POLYNOMIAL: u32 = 0xEDB8_8320;
 const MAX_DEPTH: usize = 64;
 
 fn crc32(bytes: &[u8]) -> u32 {
-    !bytes.iter().fold(u32::MAX, |crc, b| (0..8).fold(crc ^ u32::from(*b), |c, _| if c & 1 != 0 { (c >> 1) ^ CRC_POLYNOMIAL } else { c >> 1 }))
+    !bytes.iter().fold(u32::MAX, |crc, b| {
+        (0..8).fold(crc ^ u32::from(*b), |c, _| {
+            if c & 1 != 0 {
+                (c >> 1) ^ CRC_POLYNOMIAL
+            } else {
+                c >> 1
+            }
+        })
+    })
 }
 
 /// The nodes of a hull by the group of parts they belong to. A group is named by its first hash.
@@ -25,7 +33,11 @@ pub struct Split {
 
 impl Split {
     pub fn new(nodes: &[Node], groups: &[Vec<u32>]) -> Split {
-        let group_of: HashMap<u32, u32> = groups.iter().filter_map(|g| Some((*g.first()?, g))).flat_map(|(rep, g)| g.iter().map(move |h| (*h, rep))).collect();
+        let group_of: HashMap<u32, u32> = groups
+            .iter()
+            .filter_map(|g| Some((*g.first()?, g)))
+            .flat_map(|(rep, g)| g.iter().map(move |h| (*h, rep)))
+            .collect();
         let mut above: Vec<Option<usize>> = vec![None; nodes.len()];
         for (i, n) in nodes.iter().enumerate() {
             for &c in &n.children {
@@ -34,7 +46,15 @@ impl Split {
                 }
             }
         }
-        let own: Vec<Option<u32>> = nodes.iter().map(|n| group_of.get(&crc32(n.name.as_bytes())).or_else(|| group_of.get(&crc32(n.name.to_lowercase().as_bytes()))).copied()).collect();
+        let own: Vec<Option<u32>> = nodes
+            .iter()
+            .map(|n| {
+                group_of
+                    .get(&crc32(n.name.as_bytes()))
+                    .or_else(|| group_of.get(&crc32(n.name.to_lowercase().as_bytes())))
+                    .copied()
+            })
+            .collect();
         let of_node = (0..nodes.len())
             .map(|mut at| {
                 for _ in 0..MAX_DEPTH {
@@ -47,7 +67,11 @@ impl Split {
                 None
             })
             .collect();
-        let by_name = nodes.iter().enumerate().map(|(i, n)| (n.name.to_lowercase(), i)).collect();
+        let by_name = nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.name.to_lowercase(), i))
+            .collect();
         Split { of_node, by_name }
     }
 
@@ -66,7 +90,9 @@ impl Split {
 
     /// Every node that belongs to a group.
     pub fn grouped(&self) -> Vec<usize> {
-        let all: HashSet<usize> = (0..self.of_node.len()).filter(|i| self.of_node[*i].is_some()).collect();
+        let all: HashSet<usize> = (0..self.of_node.len())
+            .filter(|i| self.of_node[*i].is_some())
+            .collect();
         let mut all: Vec<usize> = all.into_iter().collect();
         all.sort_unstable();
         all
@@ -74,7 +100,9 @@ impl Split {
 
     /// The group of the node of this name: where an item that hangs on it goes.
     pub fn group_at(&self, name: &str) -> Option<u32> {
-        self.by_name.get(&name.to_lowercase()).and_then(|i| self.of_node[*i])
+        self.by_name
+            .get(&name.to_lowercase())
+            .and_then(|i| self.of_node[*i])
     }
 }
 
@@ -83,12 +111,31 @@ mod tests {
     use super::*;
 
     fn node(index: usize, name: &str, children: &[u16]) -> Node {
-        Node { index, name: name.to_owned(), props: String::new(), world: [0.0; 12], local: [0.0; 12], key: 0, ntype: 0, bbox: [0.0; 6], phys_flags: 0, num_tris: 0, num_verts: 0, children: children.to_vec(), mat_ids: Vec::new() }
+        Node {
+            index,
+            name: name.to_owned(),
+            props: String::new(),
+            world: [0.0; 12],
+            local: [0.0; 12],
+            key: 0,
+            ntype: 0,
+            bbox: [0.0; 6],
+            phys_flags: 0,
+            num_tris: 0,
+            num_verts: 0,
+            children: children.to_vec(),
+            mat_ids: Vec::new(),
+        }
     }
 
     #[test]
     fn a_part_takes_what_hangs_under_it_up_to_the_next_part() {
-        let nodes = [node(0, "body", &[1, 3]), node(1, "Wing", &[2]), node(2, "tip", &[]), node(3, "lamp", &[])];
+        let nodes = [
+            node(0, "body", &[1, 3]),
+            node(1, "Wing", &[2]),
+            node(2, "tip", &[]),
+            node(3, "lamp", &[]),
+        ];
         let split = Split::new(&nodes, &[vec![crc32(b"wing")], vec![crc32(b"tip")]]);
         let mut want = vec![(crc32(b"wing"), vec![1]), (crc32(b"tip"), vec![2])];
         want.sort();

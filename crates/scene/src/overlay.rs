@@ -29,7 +29,13 @@ impl Overlay {
     }
 
     pub fn insert(&mut self, name: String, data: Vec<u8>) {
-        self.entries.insert(name.clone(), VirtualEntry { name, data: Arc::new(data) });
+        self.entries.insert(
+            name.clone(),
+            VirtualEntry {
+                name,
+                data: Arc::new(data),
+            },
+        );
     }
 
     pub fn len(&self) -> usize {

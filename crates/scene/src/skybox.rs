@@ -98,17 +98,23 @@ pub struct SkyMesh {
 }
 
 fn u32_at(d: &[u8], o: usize) -> Option<usize> {
-    d.get(o..o.checked_add(4)?).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+    d.get(o..o.checked_add(4)?)
+        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
 }
 
 fn u16_at(d: &[u8], o: usize) -> Option<u16> {
-    d.get(o..o.checked_add(2)?).map(|b| u16::from_le_bytes([b[0], b[1]]))
+    d.get(o..o.checked_add(2)?)
+        .map(|b| u16::from_le_bytes([b[0], b[1]]))
 }
 
 /// The `.dds` archive path a material names a texture by (`.tif` or `.dds`, either slash).
 pub fn texture_path(file: &str) -> String {
     let f = file.replace('\\', "/");
-    format!("{}{}", f.rsplit_once('.').map_or(f.as_str(), |x| x.0), TEXTURE_EXTENSION)
+    format!(
+        "{}{}",
+        f.rsplit_once('.').map_or(f.as_str(), |x| x.0),
+        TEXTURE_EXTENSION
+    )
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -129,24 +135,44 @@ pub fn nodes(p4k: &P4k, system: &str) -> Result<Vec<SkyNode>, String> {
         .ok_or_else(|| format!("no skybox container for {system}"))?;
     let data = p4k.read(entry).map_err(|e| e.to_string())?;
     let zip = SocZip::open(&data).map_err(|e| e.to_string())?;
-    let member = zip.namelist().find(|n| n.to_lowercase().ends_with(LAYOUT_EXTENSION)).map(String::from).ok_or("no layout member")?;
+    let member = zip
+        .namelist()
+        .find(|n| n.to_lowercase().ends_with(LAYOUT_EXTENSION))
+        .map(String::from)
+        .ok_or("no layout member")?;
     let d = zip.read(&member).map_err(|e| e.to_string())?;
     if d.get(..LAYOUT_MAGIC.len()) != Some(LAYOUT_MAGIC) {
         return Err("not a CrChF file".into());
     }
-    let (count, table) = (u32_at(&d, CHUNK_TABLE_COUNT_AT).ok_or("short")?, u32_at(&d, CHUNK_TABLE_AT).ok_or("short")?);
+    let (count, table) = (
+        u32_at(&d, CHUNK_TABLE_COUNT_AT).ok_or("short")?,
+        u32_at(&d, CHUNK_TABLE_AT).ok_or("short")?,
+    );
     let mut out = vec![];
     for i in 0..count.min(MAX_CHUNKS) {
         let t = table + i * CHUNK_ENTRY_BYTES;
-        let (Some(kind), Some(size), Some(off)) = (u16_at(&d, t), u32_at(&d, t + CHUNK_SIZE_AT), u32_at(&d, t + CHUNK_OFFSET_AT)) else { continue };
+        let (Some(kind), Some(size), Some(off)) = (
+            u16_at(&d, t),
+            u32_at(&d, t + CHUNK_SIZE_AT),
+            u32_at(&d, t + CHUNK_OFFSET_AT),
+        ) else {
+            continue;
+        };
         if kind != CHUNK_RENDER_NODES {
             continue;
         }
-        let Some(chunk) = d.get(off..off.saturating_add(size)) else { continue };
+        let Some(chunk) = d.get(off..off.saturating_add(size)) else {
+            continue;
+        };
         let (entities, _) = read_render_nodes(chunk);
         for e in entities {
             if let Some(geometry) = e.geometry {
-                out.push(SkyNode { geometry, matrix: e.matrix, material: e.mtl.unwrap_or_default(), name: e.name });
+                out.push(SkyNode {
+                    geometry,
+                    matrix: e.matrix,
+                    material: e.mtl.unwrap_or_default(),
+                    name: e.name,
+                });
             }
         }
     }
@@ -170,7 +196,13 @@ pub fn mesh(p4k: &P4k, path: &str, material: &str) -> Option<Arc<SkyMesh>> {
 fn build(p4k: &P4k, path: &str, material: &str) -> Option<SkyMesh> {
     let ext = path.rfind('.').map_or(".cgf", |i| &path[i..]);
     let entry = p4k.find_path(path, ext)?;
-    let opts = Options { with_render: true, with_collision: false, max_render_tris: Some(MAX_RENDER_TRIS), mtl_override: (!material.is_empty()).then(|| material.to_string()), with_frames: false };
+    let opts = Options {
+        with_render: true,
+        with_collision: false,
+        max_render_tris: Some(MAX_RENDER_TRIS),
+        mtl_override: (!material.is_empty()).then(|| material.to_string()),
+        with_frames: false,
+    };
     let mut registry = MatRegistry::new(p4k);
     let (_info, parts) = builder::build_scene(p4k, entry, &opts, &mut registry).ok()?;
     let keys = registry.mat_keys();
@@ -178,12 +210,21 @@ fn build(p4k: &P4k, path: &str, material: &str) -> Option<SkyMesh> {
     let (mut vb, mut ib) = (Vec::<u8>::new(), Vec::<u8>::new());
     let (mut nv, mut ni) = (0u32, 0u32);
     let mut out = vec![];
-    for p in parts.iter().filter(|p| p.kind == "render" && !p.verts.is_empty()) {
+    for p in parts
+        .iter()
+        .filter(|p| p.kind == "render" && !p.verts.is_empty())
+    {
         let (base, first) = (nv, ni);
         vb.reserve(p.verts.len() * VERTEX_FLOATS * 4);
         for (i, v) in p.verts.iter().enumerate() {
             let uv = p.uv.get(i).copied().unwrap_or([0.0, 0.0]);
-            for f in [v[0] as f32, v[1] as f32, v[2] as f32, uv[0] as f32, uv[1] as f32] {
+            for f in [
+                v[0] as f32,
+                v[1] as f32,
+                v[2] as f32,
+                uv[0] as f32,
+                uv[1] as f32,
+            ] {
                 vb.extend(f.to_le_bytes());
             }
             nv += 1;
@@ -200,13 +241,28 @@ fn build(p4k: &P4k, path: &str, material: &str) -> Option<SkyMesh> {
         if ni == first {
             continue;
         }
-        let mut part = SkyPart { first, count: ni - first, shader: String::new(), diffuse: [1.0; 3], texture: String::new(), glow: 0.0, opacity: 1.0, name: String::new() };
+        let mut part = SkyPart {
+            first,
+            count: ni - first,
+            shader: String::new(),
+            diffuse: [1.0; 3],
+            texture: String::new(),
+            glow: 0.0,
+            opacity: 1.0,
+            name: String::new(),
+        };
         if let Some((file, index)) = p.mat.and_then(|m| keys.get(&m)) {
             let list = files.entry(file.clone()).or_insert_with(|| {
-                p4k.find_path(&format!("{}{MATERIAL_EXTENSION}", file.trim_end_matches(MATERIAL_EXTENSION)), MATERIAL_EXTENSION)
-                    .and_then(|e| p4k.read(e).ok())
-                    .and_then(|b| mtl::parse_mtl(&b).ok())
-                    .unwrap_or_default()
+                p4k.find_path(
+                    &format!(
+                        "{}{MATERIAL_EXTENSION}",
+                        file.trim_end_matches(MATERIAL_EXTENSION)
+                    ),
+                    MATERIAL_EXTENSION,
+                )
+                .and_then(|e| p4k.read(e).ok())
+                .and_then(|b| mtl::parse_mtl(&b).ok())
+                .unwrap_or_default()
             });
             if let Some(sm) = list.get((*index).max(0) as usize) {
                 part.shader = sm.shader.clone();
@@ -236,12 +292,26 @@ fn build(p4k: &P4k, path: &str, material: &str) -> Option<SkyMesh> {
 /// archive path of its density-mask cube map (`TexSlot9`), of its star point masks (`TexSlot1`, a texture array), of its bright star map
 /// (`TexSlot4`) and of its star tint map (`TexSlot7`), and the material's glow. `None` when the system has no such material.
 pub fn starfield(p4k: &P4k, system: &str) -> Option<Value> {
-    let entry = p4k.find_path(&format!("{STARFIELD_FOLDER}{system}{MATERIAL_EXTENSION}"), MATERIAL_EXTENSION)?;
+    let entry = p4k.find_path(
+        &format!("{STARFIELD_FOLDER}{system}{MATERIAL_EXTENSION}"),
+        MATERIAL_EXTENSION,
+    )?;
     let subs = mtl::parse_mtl(&p4k.read(entry).ok()?).ok()?;
     let m = subs.first()?;
-    let params: Map<String, Value> = m.params.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
-    let slot = |name: &str| m.textures.iter().find(|(k, _)| k == name).map(|(_, f)| texture_path(f));
-    Some(json!({"shader": m.shader, "params": params, "cube": slot(SLOT_STARFIELD_CUBE), "masks": slot(SLOT_DIFFUSE), "bright": slot(SLOT_STARFIELD_BRIGHT), "tint": slot(SLOT_STARFIELD_TINT), "glow": m.glow}))
+    let params: Map<String, Value> = m
+        .params
+        .iter()
+        .map(|(k, v)| (k.clone(), json!(v)))
+        .collect();
+    let slot = |name: &str| {
+        m.textures
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, f)| texture_path(f))
+    };
+    Some(
+        json!({"shader": m.shader, "params": params, "cube": slot(SLOT_STARFIELD_CUBE), "masks": slot(SLOT_DIFFUSE), "bright": slot(SLOT_STARFIELD_BRIGHT), "tint": slot(SLOT_STARFIELD_TINT), "glow": m.glow}),
+    )
 }
 
 /// The star sphere of the game's `Starfield` shader: the same non-indexed mesh for every system (EMPIRICAL: 1280 triangles of three
@@ -268,16 +338,32 @@ pub fn star_sphere(p4k: &P4k) -> Option<Arc<Vec<u8>>> {
 
 fn build_star_sphere(p4k: &P4k) -> Option<Vec<u8>> {
     let entry = p4k.find_path(STAR_SPHERE, ".cgf")?;
-    let opts = Options { with_render: true, with_collision: false, max_render_tris: None, mtl_override: None, with_frames: false };
+    let opts = Options {
+        with_render: true,
+        with_collision: false,
+        max_render_tris: None,
+        mtl_override: None,
+        with_frames: false,
+    };
     let mut registry = MatRegistry::new(p4k);
     let (_info, parts) = builder::build_scene(p4k, entry, &opts, &mut registry).ok()?;
     let mut tris = Vec::new();
     for p in parts.iter().filter(|p| p.kind == "render") {
         for t in &p.tris {
-            tris.push(t.map(|i| p.verts.get(i as usize).map(|v| (*v, p.uv.get(i as usize).copied().unwrap_or([0.0; 2]), p.vc.get(i as usize).copied().unwrap_or([255; 4])))));
+            tris.push(t.map(|i| {
+                p.verts.get(i as usize).map(|v| {
+                    (
+                        *v,
+                        p.uv.get(i as usize).copied().unwrap_or([0.0; 2]),
+                        p.vc.get(i as usize).copied().unwrap_or([255; 4]),
+                    )
+                })
+            }));
         }
     }
-    Some(star_sphere_bytes(tris.iter().filter_map(|t| Some([t[0]?, t[1]?, t[2]?]))))
+    Some(star_sphere_bytes(
+        tris.iter().filter_map(|t| Some([t[0]?, t[1]?, t[2]?])),
+    ))
 }
 
 /// The wire form of the star sphere for triangles of (position, uv, colour) vertices; a vertex of no length is written pointing up.
@@ -287,8 +373,18 @@ fn star_sphere_bytes(tris: impl Iterator<Item = [([f64; 3], [f64; 2], [u8; 4]); 
     for tri in tris {
         for (v, uv, c) in tri {
             let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-            let d = if len > 0.0 { [v[0] / len, v[1] / len, v[2] / len] } else { [0.0, 0.0, 1.0] };
-            for f in [d[0] as f32, d[1] as f32, d[2] as f32, uv[0] as f32, uv[1] as f32] {
+            let d = if len > 0.0 {
+                [v[0] / len, v[1] / len, v[2] / len]
+            } else {
+                [0.0, 0.0, 1.0]
+            };
+            for f in [
+                d[0] as f32,
+                d[1] as f32,
+                d[2] as f32,
+                uv[0] as f32,
+                uv[1] as f32,
+            ] {
                 body.extend(f.to_le_bytes());
             }
             body.extend(c);
@@ -307,7 +403,9 @@ pub fn cube_face_png(p4k: &P4k, path: &str, face: usize, max: usize) -> Option<V
     if tex.faces < CUBE_FACES || face >= tex.faces {
         return None;
     }
-    let i = (0..tex.mips).find(|&i| tex.available(i) && tex.dims[i].0.max(tex.dims[i].1) <= max).or_else(|| (0..tex.mips).rev().find(|&i| tex.available(i)))?;
+    let i = (0..tex.mips)
+        .find(|&i| tex.available(i) && tex.dims[i].0.max(tex.dims[i].1) <= max)
+        .or_else(|| (0..tex.mips).rev().find(|&i| tex.available(i)))?;
     let (w, h) = tex.dims[i];
     let rgba = dds::decode(tex.format.name, &tex.level_slice(i, face)?, w, h).ok()?;
     Some(png_rgba(w as u32, h as u32, &rgba))
@@ -352,14 +450,24 @@ impl RawTexture {
 
 /// What a texture is, in words (its format, faces, largest size and levels), for a reader who wonders why it is not served as blocks.
 pub fn texture_describe(p4k: &P4k, path: &str) -> String {
-    let Some(entry) = p4k.find_path(path, TEXTURE_EXTENSION) else { return "no such texture".into() };
+    let Some(entry) = p4k.find_path(path, TEXTURE_EXTENSION) else {
+        return "no such texture".into();
+    };
     let name = entry.name.to_string();
-    let Some(entry) = p4k.get(&name) else { return "not in the archive".into() };
+    let Some(entry) = p4k.get(&name) else {
+        return "not in the archive".into();
+    };
     match DdsTexture::new(p4k, entry, false) {
-        Ok(t) => format!("{} with {} face(s), {}x{} and {} levels", t.format.name, t.faces, t.width, t.height, t.mips),
+        Ok(t) => format!(
+            "{} with {} face(s), {}x{} and {} levels",
+            t.format.name, t.faces, t.width, t.height, t.mips
+        ),
         Err(e) => {
             let head = p4k.read(entry).unwrap_or_default();
-            let word = |at: usize| head.get(at..at + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+            let word = |at: usize| {
+                head.get(at..at + 4)
+                    .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            };
             format!("unreadable ({e}; pixel format flags {:#x}, fourcc {:#x}, {} bits, masks {:#x} {:#x} {:#x} {:#x})", word(80), word(84), word(88), word(92), word(96), word(100), word(104))
         }
     }
@@ -373,7 +481,8 @@ pub fn texture_raw(p4k: &P4k, path: &str, max: usize) -> Option<RawTexture> {
     if !RAW_FORMATS.contains(&tex.format.name) {
         return None;
     }
-    let first = (0..tex.mips).find(|&i| tex.available(i) && tex.dims[i].0.max(tex.dims[i].1) <= max)?;
+    let first =
+        (0..tex.mips).find(|&i| tex.available(i) && tex.dims[i].0.max(tex.dims[i].1) <= max)?;
     let (width, height) = tex.dims[first];
     let mut bytes = Vec::new();
     let mut sizes = Vec::new();
@@ -386,7 +495,17 @@ pub fn texture_raw(p4k: &P4k, path: &str, max: usize) -> Option<RawTexture> {
         sizes.push(level.len());
         bytes.extend(level);
     }
-    (!sizes.is_empty()).then_some(RawTexture { format: tex.format.name, width, height, bytes, sizes, native: (tex.width, tex.height), mips: tex.mips, faces: tex.faces, srgb: tex.format.srgb })
+    (!sizes.is_empty()).then_some(RawTexture {
+        format: tex.format.name,
+        width,
+        height,
+        bytes,
+        sizes,
+        native: (tex.width, tex.height),
+        mips: tex.mips,
+        faces: tex.faces,
+        srgb: tex.format.srgb,
+    })
 }
 
 #[cfg(test)]
@@ -396,7 +515,14 @@ mod tests {
     #[test]
     fn the_star_sphere_is_written_as_unit_directions() {
         let v = |p: [f64; 3], c: u8| (p, [0.25, 1.5], [c, 2, 3, 4]);
-        let bytes = star_sphere_bytes([[v([0.0, 0.0, 10.0], 1), v([5.0, 0.0, 0.0], 2), v([0.0, 0.0, 0.0], 3)]].into_iter());
+        let bytes = star_sphere_bytes(
+            [[
+                v([0.0, 0.0, 10.0], 1),
+                v([5.0, 0.0, 0.0], 2),
+                v([0.0, 0.0, 0.0], 3),
+            ]]
+            .into_iter(),
+        );
         assert_eq!(&bytes[..4], &3u32.to_le_bytes());
         assert_eq!(bytes.len(), 4 + 3 * STAR_VERTEX_BYTES);
         let f = |o: usize| f32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]);
@@ -405,24 +531,48 @@ mod tests {
         assert_eq!(&bytes[24..28], &[1, 2, 3, 4]);
         assert_eq!(f(4 + STAR_VERTEX_BYTES), 1.0);
         // a vertex of no length points up instead of dividing by zero
-        assert_eq!((f(4 + 2 * STAR_VERTEX_BYTES), f(8 + 2 * STAR_VERTEX_BYTES), f(12 + 2 * STAR_VERTEX_BYTES)), (0.0, 0.0, 1.0));
+        assert_eq!(
+            (
+                f(4 + 2 * STAR_VERTEX_BYTES),
+                f(8 + 2 * STAR_VERTEX_BYTES),
+                f(12 + 2 * STAR_VERTEX_BYTES)
+            ),
+            (0.0, 0.0, 1.0)
+        );
     }
 
     #[test]
     fn a_raw_texture_describes_its_levels() {
-        let t = RawTexture { format: "bc6h", width: 8, height: 8, bytes: vec![0; 80], sizes: vec![64, 16], native: (16, 16), mips: 5, faces: 1, srgb: false };
+        let t = RawTexture {
+            format: "bc6h",
+            width: 8,
+            height: 8,
+            bytes: vec![0; 80],
+            sizes: vec![64, 16],
+            native: (16, 16),
+            mips: 5,
+            faces: 1,
+            srgb: false,
+        };
         let j = t.to_json();
         assert_eq!(j["format"], "bc6h");
         assert_eq!(j["w"], 8);
         assert_eq!(j["sizes"], json!([64, 16]));
         assert_eq!(j["faces"], 1);
         assert_eq!(j["srgb"], false);
-        assert!(RAW_FORMATS.contains(&"bc6h") && RAW_FORMATS.contains(&"bgrx8") && !RAW_FORMATS.contains(&"rgba8"));
+        assert!(
+            RAW_FORMATS.contains(&"bc6h")
+                && RAW_FORMATS.contains(&"bgrx8")
+                && !RAW_FORMATS.contains(&"rgba8")
+        );
     }
 
     #[test]
     fn a_texture_name_becomes_its_dds_path() {
-        assert_eq!(texture_path("textures\\sky\\Neb_01.tif"), "textures/sky/Neb_01.dds");
+        assert_eq!(
+            texture_path("textures\\sky\\Neb_01.tif"),
+            "textures/sky/Neb_01.dds"
+        );
         assert_eq!(texture_path("a/b.dds"), "a/b.dds");
         assert_eq!(texture_path("a/b"), "a/b.dds");
     }
@@ -439,18 +589,42 @@ mod tests {
 
     #[test]
     fn parts_and_nodes_have_the_names_the_viewer_reads() {
-        let node = SkyNode { geometry: "a.cgf".into(), matrix: [0.0; 12], material: String::new(), name: "n".into() };
+        let node = SkyNode {
+            geometry: "a.cgf".into(),
+            matrix: [0.0; 12],
+            material: String::new(),
+            name: "n".into(),
+        };
         assert_eq!(node.to_json()["geom"], "a.cgf");
-        let part = SkyPart { first: 3, count: 6, shader: "s".into(), diffuse: [1.0; 3], texture: "t.dds".into(), glow: 0.5, opacity: 1.0, name: "p".into() };
+        let part = SkyPart {
+            first: 3,
+            count: 6,
+            shader: "s".into(),
+            diffuse: [1.0; 3],
+            texture: "t.dds".into(),
+            glow: 0.5,
+            opacity: 1.0,
+            name: "p".into(),
+        };
         assert_eq!(part.to_json()["count"], 6);
     }
 
     /// Real archive: a star field's density cube comes whole, six faces to a level, in the blocks the game stores. Skips without the archive.
     #[test]
     fn real_archive_cube_is_served_with_all_its_faces() {
-        let Ok(path) = std::env::var("P4K_PATH") else { return };
-        let Ok(p4k) = P4k::open(std::path::Path::new(&path)) else { return };
-        let Some(raw) = texture_raw(&p4k, "textures/starfield/default/starfield_mask_cm.dds", 4096) else { return };
+        let Ok(path) = std::env::var("P4K_PATH") else {
+            return;
+        };
+        let Ok(p4k) = P4k::open(std::path::Path::new(&path)) else {
+            return;
+        };
+        let Some(raw) = texture_raw(
+            &p4k,
+            "textures/starfield/default/starfield_mask_cm.dds",
+            4096,
+        ) else {
+            return;
+        };
         assert_eq!(raw.faces, CUBE_FACES);
         assert_eq!(raw.format, "bc6h");
         assert_eq!(raw.sizes[0], raw.width * raw.height * CUBE_FACES);
@@ -460,8 +634,12 @@ mod tests {
     /// Real archive: the star point masks come as a three layer array and the star sphere as 1280 triangles. Skips without the archive.
     #[test]
     fn real_archive_star_masks_and_sphere() {
-        let Ok(path) = std::env::var("P4K_PATH") else { return };
-        let Ok(p4k) = P4k::open(std::path::Path::new(&path)) else { return };
+        let Ok(path) = std::env::var("P4K_PATH") else {
+            return;
+        };
+        let Ok(p4k) = P4k::open(std::path::Path::new(&path)) else {
+            return;
+        };
         if let Some(raw) = texture_raw(&p4k, "textures/starfield/pu/starmasks.dds", 4096) {
             assert_eq!((raw.format, raw.faces), ("bgrx8", 3));
             assert_eq!(raw.sizes[0], raw.width * raw.height * 4 * 3);

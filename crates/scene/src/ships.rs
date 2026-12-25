@@ -14,20 +14,20 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use p4k_formats::dcb::Value as Dv;
+use p4k::P4k;
 use p4k_formats::cdf::parse_cdf;
+use p4k_formats::dcb::Value as Dv;
 use p4k_formats::ivo;
 use p4k_formats::skeleton::parse_bones;
 use p4k_formats::socpak::{compose, quat_scale_pos_matrix, IDENT};
-use p4k::P4k;
 use serde_json::{json, Value};
 
 use crate::bed::round_n;
 use crate::gearmodel::loadout_items_by_port;
 use crate::itemmaterials::ItemMaterials;
 use crate::paints;
-use crate::weaponmodel::row_major;
 use crate::station;
+use crate::weaponmodel::row_major;
 use crate::zone::{Extra, Livery, ZoneSpec};
 
 /// Whether a child (port path, class) of a swapped-out item stays.
@@ -57,7 +57,13 @@ pub fn parse_gear_defs(record: &Value) -> Vec<GearDef> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .map(|g| GearDef { bone: text(g, "bone"), geometry: g.get("geometry").map(|x| text(x, "path")).unwrap_or_default() })
+        .map(|g| GearDef {
+            bone: text(g, "bone"),
+            geometry: g
+                .get("geometry")
+                .map(|x| text(x, "path"))
+                .unwrap_or_default(),
+        })
         .filter(|g| !g.geometry.is_empty())
         .collect()
 }
@@ -76,7 +82,10 @@ pub fn gear_cdf(paths: &[String], cls: &str, place: &str) -> Option<String> {
     let tail = format!("{}{}.cdf", GEAR_FILE_WORDS, place);
     for n in (2..=tokens.len()).rev() {
         let want = format!("{}{}", tokens[..n].join("_"), tail);
-        if let Some(p) = paths.iter().find(|p| p.rsplit('/').next() == Some(want.as_str())) {
+        if let Some(p) = paths
+            .iter()
+            .find(|p| p.rsplit('/').next() == Some(want.as_str()))
+        {
             return Some(p.clone());
         }
     }
@@ -87,7 +96,12 @@ pub type Mat = [f64; 12];
 fn quat_mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
     let (aw, ax, ay, az) = (a[0], a[1], a[2], a[3]);
     let (bw, bx, by, bz) = (b[0], b[1], b[2], b[3]);
-    [aw * bw - ax * bx - ay * by - az * bz, aw * bx + ax * bw + ay * bz - az * by, aw * by - ax * bz + ay * bw + az * bx, aw * bz + ax * by - ay * bx + az * bw]
+    [
+        aw * bw - ax * bx - ay * by - az * bz,
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+    ]
 }
 
 /// 3x4 row-major matrix of an Offset: position and Ang3 rotation in degrees (Rz * Ry * Rx).
@@ -148,8 +162,15 @@ type PortHelpers = HashMap<String, (String, Option<Mat>)>;
 
 /// Where a port holds its item on a model with these nodes: the helper node the port's definition names (with its offset), else the node
 /// of the port's own name. Gives the node's name as written and the matrix; `None` when the model has neither.
-fn mount_of(nodes: &HashMap<String, Mat>, helpers: &PortHelpers, port: &str) -> Option<(String, Mat)> {
-    let (helper, offset) = helpers.get(port).cloned().unwrap_or_else(|| (port.to_string(), None));
+fn mount_of(
+    nodes: &HashMap<String, Mat>,
+    helpers: &PortHelpers,
+    port: &str,
+) -> Option<(String, Mat)> {
+    let (helper, offset) = helpers
+        .get(port)
+        .cloned()
+        .unwrap_or_else(|| (port.to_string(), None));
     if let Some(node) = nodes.get(&helper.to_lowercase()) {
         return Some((helper, offset.map_or(*node, |o| compose(node, &o))));
     }
@@ -181,7 +202,9 @@ fn list(v: Option<&Dv>) -> &[Dv] {
 }
 
 fn opt_str(v: Option<&Dv>) -> Option<String> {
-    v.and_then(Dv::as_str).filter(|s| !s.is_empty()).map(str::to_owned)
+    v.and_then(Dv::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
 }
 
 /// The skin of a character's attachments `(type, file)` when it is all of them that have a file.
@@ -204,7 +227,14 @@ pub fn data_key(path: &str) -> String {
 
 impl<'a> Ships<'a> {
     pub fn new(items: &'a ItemMaterials, p4k: &'a P4k) -> Ships<'a> {
-        Ships { items, p4k, helpers: Mutex::new(HashMap::new()), nodes: Mutex::new(HashMap::new()), own: Mutex::new(HashMap::new()), oc: Mutex::new(HashMap::new()) }
+        Ships {
+            items,
+            p4k,
+            helpers: Mutex::new(HashMap::new()),
+            nodes: Mutex::new(HashMap::new()),
+            own: Mutex::new(HashMap::new()),
+            oc: Mutex::new(HashMap::new()),
+        }
     }
 
     pub(crate) fn data(&self, cls: &str, depth: usize) -> Option<Dv> {
@@ -218,7 +248,8 @@ impl<'a> Ships<'a> {
     fn components(&self, cls: &str, name: &str, depth: usize) -> Option<Vec<Dv>> {
         let d = self.items.datacore()?;
         let ids = d.record_index().get(&format!("{}{}", RECORD, cls))?;
-        d.record_components(&d.record(*ids.first()?).ok()?, &[name], depth).ok()
+        d.record_components(&d.record(*ids.first()?).ok()?, &[name], depth)
+            .ok()
     }
 
     /// {geometry, containers} of a ship class, or None when the class has no vehicle component.
@@ -229,13 +260,20 @@ impl<'a> Ships<'a> {
         for o in list(comp.get("objectContainers")) {
             let off = o.get("Offset");
             containers.push(ContainerRef {
-                file: o.get("fileName").and_then(Dv::as_str).unwrap_or("").to_string(),
+                file: o
+                    .get("fileName")
+                    .and_then(Dv::as_str)
+                    .unwrap_or("")
+                    .to_string(),
                 bone: opt_str(o.get("boneName")),
                 pos: vec3(off.and_then(|x| x.get("Position"))),
                 rot: vec3(off.and_then(|x| x.get("Rotation"))),
             });
         }
-        Some(ShipRecord { geometry: self.items.class_geometry(cls), containers })
+        Some(ShipRecord {
+            geometry: self.items.class_geometry(cls),
+            containers,
+        })
     }
 
     /// The `ZoneSpec` of `/zonedata/ship:<cls>`: the containers placed by their record offsets, the hull model,
@@ -249,7 +287,9 @@ impl<'a> Ships<'a> {
     /// loadout (`hardpoint_module_oc`), so the item's own loadout entries are read too.
     pub fn item_containers(&self, cls: &str) -> Vec<String> {
         fn one(s: &Ships, cls: &str) -> Option<String> {
-            s.components(cls, "SObjectContainerComponentParams", 4)?.iter().find_map(|c| opt_str(c.get("objectContainer")))
+            s.components(cls, "SObjectContainerComponentParams", 4)?
+                .iter()
+                .find_map(|c| opt_str(c.get("objectContainer")))
         }
         if let Some(v) = self.oc.lock().unwrap().get(cls) {
             return v.clone();
@@ -270,17 +310,34 @@ impl<'a> Ships<'a> {
 
     /// `ship_zone_spec` with loadout swaps ({port path: class}, already cleaned): the object containers of the swapped-in items (the Galaxy
     /// modules) replace those of the default ones.  The default loadout's own items with a container are added too (the stock module).
-    pub fn ship_zone_spec_swapped(&self, cls: &str, paint: Option<&str>, swaps: &HashMap<String, String>) -> Result<ZoneSpec, String> {
+    pub fn ship_zone_spec_swapped(
+        &self,
+        cls: &str,
+        paint: Option<&str>,
+        swaps: &HashMap<String, String>,
+    ) -> Result<ZoneSpec, String> {
         let mut st = p4k::timing::Stages::new("ship spec");
-        let rec = self.ship_record(cls).ok_or_else(|| format!("no vehicle component: {}", cls))?;
+        let rec = self
+            .ship_record(cls)
+            .ok_or_else(|| format!("no vehicle component: {}", cls))?;
         st.mark("ship record");
         let cidx = self.p4k.lower_index(".socpak");
         st.mark("container index");
         let (mut parts, mut missing) = (vec![], vec![]);
         for c in &rec.containers {
             match cidx.map.get(&data_key(&c.file)) {
-                Some(&i) => parts.push((self.p4k.entries[i].name.to_string(), offset_matrix(c.pos, c.rot))),
-                None => missing.push(c.file.replace('\\', "/").rsplit('/').next().unwrap().to_string()),
+                Some(&i) => parts.push((
+                    self.p4k.entries[i].name.to_string(),
+                    offset_matrix(c.pos, c.rot),
+                )),
+                None => missing.push(
+                    c.file
+                        .replace('\\', "/")
+                        .rsplit('/')
+                        .next()
+                        .unwrap()
+                        .to_string(),
+                ),
             }
         }
         let mut unplaced = 0usize;
@@ -302,7 +359,9 @@ impl<'a> Ships<'a> {
             for f in files {
                 match cidx.map.get(&data_key(&f)) {
                     Some(&i) => parts.push((self.p4k.entries[i].name.to_string(), IDENT)),
-                    None => missing.push(f.replace('\\', "/").rsplit('/').next().unwrap().to_string()),
+                    None => {
+                        missing.push(f.replace('\\', "/").rsplit('/').next().unwrap().to_string())
+                    }
                 }
             }
         }
@@ -323,9 +382,18 @@ impl<'a> Ships<'a> {
             .collect();
         st.mark("loadout items (palettes)");
         let entries = self.loadout_entries(cls);
-        let livery = paints::resolve(self.items, cls, paint, entries.as_deref()).map(|l| Livery { id: Some(l.id), palette: l.palette, material: l.material });
+        let livery = paints::resolve(self.items, cls, paint, entries.as_deref()).map(|l| Livery {
+            id: Some(l.id),
+            palette: l.palette,
+            material: l.material,
+        });
         st.mark("livery");
-        let hull_name = rec.geometry.as_deref().map(|g| g.replace('\\', "/")).map(|g| g.rsplit('/').next().unwrap().to_string()).unwrap_or_else(|| "none".into());
+        let hull_name = rec
+            .geometry
+            .as_deref()
+            .map(|g| g.replace('\\', "/"))
+            .map(|g| g.rsplit('/').next().unwrap().to_string())
+            .unwrap_or_else(|| "none".into());
         let mut notes = vec![
             format!("default loadout: {} items placed at the hull's helper nodes, {} ports without a node", extras.len(), unplaced),
             format!("ship {}: {} containers placed by their record offsets (INFERRED as ship-space placements), hull {}", cls, parts.len(), hull_name),
@@ -334,19 +402,33 @@ impl<'a> Ships<'a> {
             let mut u: Vec<String> = missing.clone();
             u.sort();
             u.dedup();
-            notes.push(format!("{} containers of the record are not in the archive: {}", missing.len(), u.iter().take(6).cloned().collect::<Vec<_>>().join(", ")));
+            notes.push(format!(
+                "{} containers of the record are not in the archive: {}",
+                missing.len(),
+                u.iter().take(6).cloned().collect::<Vec<_>>().join(", ")
+            ));
         }
         let ship_cmds = self.ship_commands(cls);
         st.mark("ship commands");
         st.finish();
-        Ok(ZoneSpec { parts: Some(parts), title: Some(format!("Ship {}", cls)), hull: rec.geometry.clone(), extras, livery, extra_notes: notes, ship_cmds, ..Default::default() })
+        Ok(ZoneSpec {
+            parts: Some(parts),
+            title: Some(format!("Ship {}", cls)),
+            hull: rec.geometry.clone(),
+            extras,
+            livery,
+            extra_notes: notes,
+            ship_cmds,
+            ..Default::default()
+        })
     }
 
     /// The default-loadout entries of a ship record (`None` when the class is unknown).
     pub fn loadout_entries(&self, cls: &str) -> Option<Vec<Dv>> {
         let mut entries = vec![];
         for comp in &self.components(cls, "SEntityComponentDefaultLoadoutParams", 12)? {
-            entries = list(comp.get("loadout").and_then(|l| l.get("entries"))).to_vec(); // the last one wins
+            entries = list(comp.get("loadout").and_then(|l| l.get("entries"))).to_vec();
+            // the last one wins
         }
         Some(entries)
     }
@@ -354,17 +436,50 @@ impl<'a> Ships<'a> {
     /// The items a class's default loadout names in an XML file of its own that `wanted` picks, each on the node of its port; those
     /// whose port has no node are left out.  Airlocks give their terminal and status screens so.
     pub fn xml_loadout_items(&self, cls: &str, wanted: impl Fn(&str) -> bool) -> Vec<PlacedItem> {
-        let Some(path) = self.components(cls, "SEntityComponentDefaultLoadoutParams", 12).and_then(|c| c.iter().find_map(|c| c.get("loadout")?.get("loadoutPath")?.as_str().map(|p| p.replace('\\', "/")))) else {
+        let Some(path) = self
+            .components(cls, "SEntityComponentDefaultLoadoutParams", 12)
+            .and_then(|c| {
+                c.iter().find_map(|c| {
+                    c.get("loadout")?
+                        .get("loadoutPath")?
+                        .as_str()
+                        .map(|p| p.replace('\\', "/"))
+                })
+            })
+        else {
             return vec![];
         };
-        let Some(bytes) = self.p4k.find_path(&path, ".xml").and_then(|e| self.p4k.read(e).ok()) else { return vec![] };
-        let Some(hull) = self.items.class_geometry(cls) else { return vec![] };
+        let Some(bytes) = self
+            .p4k
+            .find_path(&path, ".xml")
+            .and_then(|e| self.p4k.read(e).ok())
+        else {
+            return vec![];
+        };
+        let Some(hull) = self.items.class_geometry(cls) else {
+            return vec![];
+        };
         let (nodes, helpers) = (self.nodes_of(&hull), self.port_helpers(cls));
         let mut out = vec![];
-        for (port, item) in loadout_items_by_port(&bytes).into_iter().filter(|(_, item)| wanted(item)) {
-            let Some(geo) = self.items.class_geometry(&item) else { continue };
-            let Some((helper, at)) = mount_of(&nodes, &helpers, &port.to_lowercase()) else { continue };
-            out.push(PlacedItem { geo, matrix: at.map(|v| round_n(v, 4)), cls: item, port, uid: out.len(), parent: None, helper: Some(helper) });
+        for (port, item) in loadout_items_by_port(&bytes)
+            .into_iter()
+            .filter(|(_, item)| wanted(item))
+        {
+            let Some(geo) = self.items.class_geometry(&item) else {
+                continue;
+            };
+            let Some((helper, at)) = mount_of(&nodes, &helpers, &port.to_lowercase()) else {
+                continue;
+            };
+            out.push(PlacedItem {
+                geo,
+                matrix: at.map(|v| round_n(v, 4)),
+                cls: item,
+                port,
+                uid: out.len(),
+                parent: None,
+                helper: Some(helper),
+            });
         }
         out
     }
@@ -380,26 +495,54 @@ impl<'a> Ships<'a> {
             if let Some(comps) = self.components(cls, "SItemPortContainerComponentParams", 12) {
                 for comp in &comps {
                     for pt in list(comp.get("Ports")) {
-                        let Some(ai) = field(pt, "AttachmentImplementation") else { continue };
+                        let Some(ai) = field(pt, "AttachmentImplementation") else {
+                            continue;
+                        };
                         let sname = match ai {
                             Dv::Obj(o) => o.struct_name.as_str(),
                             _ => continue,
                         };
-                        if sname != "SItemPortDefAttachmentImplementationBone" && sname != "SItemPortDefAttachmentImplementationEntity" {
+                        if sname != "SItemPortDefAttachmentImplementationBone"
+                            && sname != "SItemPortDefAttachmentImplementationEntity"
+                        {
                             continue;
                         }
-                        let Some(h) = ai.get("Helper").and_then(|x| x.get("Helper")) else { continue };
-                        let Some(name) = opt_str(h.get("Name")) else { continue };
+                        let Some(h) = ai.get("Helper").and_then(|x| x.get("Helper")) else {
+                            continue;
+                        };
+                        let Some(name) = opt_str(h.get("Name")) else {
+                            continue;
+                        };
                         let off = h.get("Offset");
-                        let (pos, rot) = (vec3(off.and_then(|o| o.get("Position"))), vec3(off.and_then(|o| o.get("Rotation"))));
-                        let nz = pos.iter().any(|v| v.abs() > 1e-6) || rot.iter().any(|v| v.abs() > 1e-6);
-                        out.insert(pt.get("Name").and_then(Dv::as_str).unwrap_or("").to_lowercase(), (name, if nz { Some(offset_matrix(pos, rot)) } else { None }));
+                        let (pos, rot) = (
+                            vec3(off.and_then(|o| o.get("Position"))),
+                            vec3(off.and_then(|o| o.get("Rotation"))),
+                        );
+                        let nz = pos.iter().any(|v| v.abs() > 1e-6)
+                            || rot.iter().any(|v| v.abs() > 1e-6);
+                        out.insert(
+                            pt.get("Name")
+                                .and_then(Dv::as_str)
+                                .unwrap_or("")
+                                .to_lowercase(),
+                            (
+                                name,
+                                if nz {
+                                    Some(offset_matrix(pos, rot))
+                                } else {
+                                    None
+                                },
+                            ),
+                        );
                     }
                 }
             }
         }
         let a = Arc::new(out);
-        self.helpers.lock().unwrap().insert(cls.to_string(), a.clone());
+        self.helpers
+            .lock()
+            .unwrap()
+            .insert(cls.to_string(), a.clone());
         a
     }
 
@@ -416,7 +559,12 @@ impl<'a> Ships<'a> {
                 let idx = self.p4k.lower_index(ext);
                 if let Some(&i) = idx.map.get(&key) {
                     let e = &self.p4k.entries[i];
-                    if let Some(cg) = self.p4k.read(e).ok().and_then(|b| ivo::parse_cgf(&b, false).ok()) {
+                    if let Some(cg) = self
+                        .p4k
+                        .read(e)
+                        .ok()
+                        .and_then(|b| ivo::parse_cgf(&b, false).ok())
+                    {
                         for n in &cg.nodes {
                             table.insert(n.name.to_lowercase(), n.world);
                         }
@@ -428,40 +576,75 @@ impl<'a> Ships<'a> {
             table = self.bind_bones(&key).unwrap_or_default();
         }
         let a = Arc::new(table);
-        self.nodes.lock().unwrap().insert(path.to_string(), a.clone());
+        self.nodes
+            .lock()
+            .unwrap()
+            .insert(path.to_string(), a.clone());
         a
     }
 
     /// `(skin, cdf)` of a class whose model is a character made of one skinned mesh and nothing else, which the bind pose draws whole.
     fn skinned_model(&self, cls: &str) -> Option<(String, String)> {
         let cdf = self.items.class_skeleton(cls)?;
-        let data = self.p4k.find_path(&cdf, ".cdf").and_then(|e| self.p4k.read(e).ok())?;
+        let data = self
+            .p4k
+            .find_path(&cdf, ".cdf")
+            .and_then(|e| self.p4k.read(e).ok())?;
         let attachments = parse_cdf(&data).ok()?.attachments;
-        only_skin(attachments.iter().map(|a| (a.atype.as_str(), a.binding.as_str()))).map(|skin| (skin, cdf))
+        only_skin(
+            attachments
+                .iter()
+                .map(|a| (a.atype.as_str(), a.binding.as_str())),
+        )
+        .map(|skin| (skin, cdf))
     }
 
     /// {lower-case bone name: bind matrix} of the skeleton a `.cdf` names.
     fn bind_bones(&self, cdf: &str) -> Option<HashMap<String, Mat>> {
-        let read = |path: &str, ext: &str| self.p4k.find_path(path, ext).and_then(|e| self.p4k.read(e).ok());
+        let read = |path: &str, ext: &str| {
+            self.p4k
+                .find_path(path, ext)
+                .and_then(|e| self.p4k.read(e).ok())
+        };
         let model = parse_cdf(&read(cdf, ".cdf")?).ok()?.model;
         let bones = parse_bones(&read(&model, ".chr")?).ok()?;
-        Some(bones.iter().map(|b| (b.name.to_lowercase(), row_major(b.aq, b.ap))).collect())
+        Some(
+            bones
+                .iter()
+                .map(|b| (b.name.to_lowercase(), row_major(b.aq, b.ap)))
+                .collect(),
+        )
     }
 
     /// Where each port of a class holds what is mounted on it, in the class's own frame: {port name (lower case): 3x4 matrix}, for the
     /// ports its model has a node for, whether or not what the default loadout puts there has a model (a cargo grid has none).
     pub fn port_mounts(&self, cls: &str) -> HashMap<String, Mat> {
-        let Some(geo) = self.items.class_geometry(cls).or_else(|| self.items.class_skeleton(cls)) else { return HashMap::new() };
+        let Some(geo) = self
+            .items
+            .class_geometry(cls)
+            .or_else(|| self.items.class_skeleton(cls))
+        else {
+            return HashMap::new();
+        };
         let nodes = self.nodes_of(&geo);
         let helpers = self.port_helpers(cls);
         let entries = self.own_loadout(cls);
         let named = entries.iter().filter_map(|e| match e {
-            Dv::Obj(eo) => eo.get("itemPortName").and_then(Dv::as_str).map(str::to_lowercase),
+            Dv::Obj(eo) => eo
+                .get("itemPortName")
+                .and_then(Dv::as_str)
+                .map(str::to_lowercase),
             _ => None,
         });
         // a vehicle's definition names ports of its own (a nose gun the default loadout leaves empty)
-        let vehicle = crate::swaps::vehicle_ports(self.p4k, self.items, cls).into_keys().map(|port| port.to_lowercase());
-        named.chain(vehicle).chain(helpers.keys().cloned()).filter_map(|port| mount_of(&nodes, &helpers, &port).map(|(_, at)| (port, at))).collect()
+        let vehicle = crate::swaps::vehicle_ports(self.p4k, self.items, cls)
+            .into_keys()
+            .map(|port| port.to_lowercase());
+        named
+            .chain(vehicle)
+            .chain(helpers.keys().cloned())
+            .filter_map(|port| mount_of(&nodes, &helpers, &port).map(|(_, at)| (port, at)))
+            .collect()
     }
 
     fn own_loadout(&self, cls: &str) -> Arc<Vec<Dv>> {
@@ -477,18 +660,46 @@ impl<'a> Ships<'a> {
     /// hull `bone` it hangs on and the `.cdf` model.  CONFIRMED on the archive (Cutlass, Hornet, Perseus): the vehicle XML names none of it.
     /// Empty when the class has no such record.
     pub fn gear_defs(&self, cls: &str) -> Vec<GearDef> {
-        let Some(comps) = self.components(cls, VEHICLE_COMPONENT, GEAR_REF_DEPTH) else { return vec![] };
-        let Some(guid) = comps.first().and_then(|c| c.get(LANDING_SYSTEM_KEY)).map(Dv::to_json).and_then(|r| r.get(REF_GUID_AT).and_then(Value::as_str).map(str::to_string)) else { return vec![] };
-        let Some(d) = self.items.datacore() else { return vec![] };
-        let Some(rec) = self.items.guid_record(&guid).and_then(|i| d.record(i).ok()) else { return vec![] };
-        let Ok(data) = d.record_data(&rec, GEAR_RECORD_DEPTH) else { return vec![] };
+        let Some(comps) = self.components(cls, VEHICLE_COMPONENT, GEAR_REF_DEPTH) else {
+            return vec![];
+        };
+        let Some(guid) = comps
+            .first()
+            .and_then(|c| c.get(LANDING_SYSTEM_KEY))
+            .map(Dv::to_json)
+            .and_then(|r| {
+                r.get(REF_GUID_AT)
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+        else {
+            return vec![];
+        };
+        let Some(d) = self.items.datacore() else {
+            return vec![];
+        };
+        let Some(rec) = self.items.guid_record(&guid).and_then(|i| d.record(i).ok()) else {
+            return vec![];
+        };
+        let Ok(data) = d.record_data(&rec, GEAR_RECORD_DEPTH) else {
+            return vec![];
+        };
         parse_gear_defs(&data.to_json())
     }
 
     /// The hull's helper nodes of landing gear (`hardpoint_landing_gear_<place>`): `(place, matrix on the hull)`, by place.
     pub fn gear_nodes(&self, cls: &str) -> Vec<(String, Mat)> {
-        let Some(hull) = self.items.class_geometry(cls) else { return vec![] };
-        let mut out: Vec<(String, Mat)> = self.nodes_of(&hull).iter().filter_map(|(n, m)| n.strip_prefix(GEAR_NODE_PREFIX).map(|p| (p.to_string(), *m))).collect();
+        let Some(hull) = self.items.class_geometry(cls) else {
+            return vec![];
+        };
+        let mut out: Vec<(String, Mat)> = self
+            .nodes_of(&hull)
+            .iter()
+            .filter_map(|(n, m)| {
+                n.strip_prefix(GEAR_NODE_PREFIX)
+                    .map(|p| (p.to_string(), *m))
+            })
+            .collect();
         out.sort_by(|a, b| a.0.cmp(&b.0));
         out
     }
@@ -498,20 +709,28 @@ impl<'a> Ships<'a> {
     /// ship with no such record falls back on the file naming: each `hardpoint_landing_gear_<place>` node of the hull with a
     /// `<maker>_<ship>_landing_gear_<place>.cdf` (the most specific variant name first).
     pub fn gear_pieces(&self, cls: &str) -> Vec<(String, Mat)> {
-        let Some(hull) = self.items.class_geometry(cls) else { return vec![] };
+        let Some(hull) = self.items.class_geometry(cls) else {
+            return vec![];
+        };
         let nodes = self.nodes_of(&hull);
         let defs = self.gear_defs(cls);
         let mut out: Vec<(String, Mat)> = vec![];
         if defs.is_empty() {
             let index = self.p4k.lower_index(".cdf");
             for (name, m) in nodes.iter() {
-                let Some(place) = name.strip_prefix(GEAR_NODE_PREFIX) else { continue };
+                let Some(place) = name.strip_prefix(GEAR_NODE_PREFIX) else {
+                    continue;
+                };
                 if let Some(path) = gear_cdf(&index.order, cls, place) {
                     out.push((path, *m));
                 }
             }
         } else {
-            for g in defs.iter().filter(|g| GEAR_MODEL_EXTS.iter().any(|e| g.geometry.to_lowercase().ends_with(e))) {
+            for g in defs.iter().filter(|g| {
+                GEAR_MODEL_EXTS
+                    .iter()
+                    .any(|e| g.geometry.to_lowercase().ends_with(e))
+            }) {
                 if let Some(m) = nodes.get(&g.bone.to_lowercase()) {
                     out.push((g.geometry.clone(), *m));
                 }
@@ -523,11 +742,21 @@ impl<'a> Ships<'a> {
 
     /// The ship's default loadout as a tree in record order (empty ports kept out), with the placement of each item; `unplaced` counts the
     /// ports without a node.  `swaps` = {port path: class}; `accept(child path, child class)` decides which of the old item's children stay.
-    pub fn loadout_tree(&self, cls: &str, unplaced: &mut usize, swaps: Option<&HashMap<String, String>>, accept: Option<Accept>) -> Vec<TreeNode> {
-        let Some(entries) = self.loadout_entries(cls) else { return vec![] };
+    pub fn loadout_tree(
+        &self,
+        cls: &str,
+        unplaced: &mut usize,
+        swaps: Option<&HashMap<String, String>>,
+        accept: Option<Accept>,
+    ) -> Vec<TreeNode> {
+        let Some(entries) = self.loadout_entries(cls) else {
+            return vec![];
+        };
         let hull = self.items.class_geometry(cls);
         let hull_nodes = hull.as_deref().map(|h| self.nodes_of(h));
-        let mut tree = self.build(&entries, hull_nodes, IDENT, 0, cls, false, "", unplaced, swaps, accept);
+        let mut tree = self.build(
+            &entries, hull_nodes, IDENT, 0, cls, false, "", unplaced, swaps, accept,
+        );
         mark_selectable(&mut tree, false);
         tree
     }
@@ -551,26 +780,54 @@ impl<'a> Ships<'a> {
         let listed: Vec<(Option<&p4k_formats::dcb::Obj>, String)> = entries
             .iter()
             .filter_map(|e| match e {
-                Dv::Obj(eo) => Some((Some(eo), eo.get("itemPortName").and_then(Dv::as_str).unwrap_or("").to_string())),
+                Dv::Obj(eo) => Some((
+                    Some(eo),
+                    eo.get("itemPortName")
+                        .and_then(Dv::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                )),
                 _ => None,
             })
             .collect();
         // Swaps may fill ports the loadout leaves unlisted (a port empty by default, or one only a swapped-in item has).
-        let unlisted = swaps.map_or_else(Vec::new, |s| unlisted_ports(s, path, listed.iter().map(|(_, port)| port.as_str())));
-        for (eo, name) in listed.into_iter().chain(unlisted.into_iter().map(|port| (None, port))) {
+        let unlisted = swaps.map_or_else(Vec::new, |s| {
+            unlisted_ports(s, path, listed.iter().map(|(_, port)| port.as_str()))
+        });
+        for (eo, name) in listed
+            .into_iter()
+            .chain(unlisted.into_iter().map(|port| (None, port)))
+        {
             let mut ecls = eo.map_or_else(String::new, |eo| self.items.entry_class(eo));
             let port = name.to_lowercase();
-            let here = if path.is_empty() { port.clone() } else { format!("{}/{}", path, port) };
+            let here = if path.is_empty() {
+                port.clone()
+            } else {
+                format!("{}/{}", path, port)
+            };
             let swapped = swaps.is_some_and(|s| s.get(&here).is_some_and(|c| *c != ecls));
             if swapped {
                 ecls = swaps.unwrap()[&here].clone();
             }
             // an item whose model is a skinned character (a mining arm) has its skin as its geometry and the skeleton's bones as nodes
-            let rigid = if !ecls.is_empty() { self.items.class_geometry(&ecls) } else { None };
-            let skinned = if rigid.is_none() && !ecls.is_empty() { self.skinned_model(&ecls) } else { None };
-            let geo = rigid.clone().or_else(|| skinned.as_ref().map(|(skin, _)| skin.clone()));
+            let rigid = if !ecls.is_empty() {
+                self.items.class_geometry(&ecls)
+            } else {
+                None
+            };
+            let skinned = if rigid.is_none() && !ecls.is_empty() {
+                self.skinned_model(&ecls)
+            } else {
+                None
+            };
+            let geo = rigid
+                .clone()
+                .or_else(|| skinned.as_ref().map(|(skin, _)| skin.clone()));
             let nodes_from = rigid.or_else(|| skinned.map(|(_, cdf)| cdf));
-            let (hn, at) = match parent_nodes.as_ref().and_then(|n| mount_of(n, &helpers, &port)) {
+            let (hn, at) = match parent_nodes
+                .as_ref()
+                .and_then(|n| mount_of(n, &helpers, &port))
+            {
                 Some((hn, at)) => (Some(hn), Some(at)),
                 None => (None, None),
             };
@@ -595,20 +852,52 @@ impl<'a> Ships<'a> {
                     .unwrap()
                     .into_iter()
                     .filter(|x| match x {
-                        Dv::Obj(xo) => accept.is_none_or(|f| f(&format!("{}/{}", here, xo.get("itemPortName").and_then(Dv::as_str).unwrap_or("").to_lowercase()), &self.items.entry_class(xo))),
+                        Dv::Obj(xo) => accept.is_none_or(|f| {
+                            f(
+                                &format!(
+                                    "{}/{}",
+                                    here,
+                                    xo.get("itemPortName")
+                                        .and_then(Dv::as_str)
+                                        .unwrap_or("")
+                                        .to_lowercase()
+                                ),
+                                &self.items.entry_class(xo),
+                            )
+                        }),
                         _ => false,
                     })
                     .collect();
                 sub = Some(kept);
                 inh = true;
             }
-            if sub.as_ref().is_none_or(Vec::is_empty) && !ecls.is_empty() && m.is_some() && geo.is_some() && depth < LOADOUT_DEPTH {
+            if sub.as_ref().is_none_or(Vec::is_empty)
+                && !ecls.is_empty()
+                && m.is_some()
+                && geo.is_some()
+                && depth < LOADOUT_DEPTH
+            {
                 // the item's own record carries a default loadout (EMPIRICAL: RELAY_1slot / RELAY_3slot list their fuses); the game fills the ports with it
                 sub = Some(self.own_loadout(&ecls).as_ref().clone());
                 inh = true;
             }
-            let child_nodes = if m.is_some() && geo.is_some() && depth < LOADOUT_DEPTH { Some(self.nodes_of(nodes_from.as_deref().unwrap())) } else { None };
-            let kids = self.build(sub.as_deref().unwrap_or(&[]), child_nodes, m.unwrap_or(IDENT), depth + 1, &ecls, inh, &here, unplaced, swaps, accept);
+            let child_nodes = if m.is_some() && geo.is_some() && depth < LOADOUT_DEPTH {
+                Some(self.nodes_of(nodes_from.as_deref().unwrap()))
+            } else {
+                None
+            };
+            let kids = self.build(
+                sub.as_deref().unwrap_or(&[]),
+                child_nodes,
+                m.unwrap_or(IDENT),
+                depth + 1,
+                &ecls,
+                inh,
+                &here,
+                unplaced,
+                swaps,
+                accept,
+            );
             if !ecls.is_empty() || !kids.is_empty() {
                 out.push(TreeNode {
                     port: name,
@@ -628,7 +917,13 @@ impl<'a> Ships<'a> {
     }
 
     /// Every placed item of the default loadout (see `loadout_tree`), flattened in record order with uid / parent / helper.
-    pub fn loadout_items(&self, cls: &str, unplaced: &mut usize, swaps: Option<&HashMap<String, String>>, accept: Option<Accept>) -> Vec<PlacedItem> {
+    pub fn loadout_items(
+        &self,
+        cls: &str,
+        unplaced: &mut usize,
+        swaps: Option<&HashMap<String, String>>,
+        accept: Option<Accept>,
+    ) -> Vec<PlacedItem> {
         Self::flatten(&self.loadout_tree(cls, unplaced, swaps, accept))
     }
 
@@ -642,7 +937,15 @@ impl<'a> Ships<'a> {
                 if let Some(m) = n.m {
                     let u = out.len();
                     uid = Some(u);
-                    out.push(PlacedItem { geo: n.geo.clone().unwrap_or_default(), matrix: m, cls: n.cls.clone(), port: n.port.clone(), uid: u, parent, helper: n.helper.clone() });
+                    out.push(PlacedItem {
+                        geo: n.geo.clone().unwrap_or_default(),
+                        matrix: m,
+                        cls: n.cls.clone(),
+                        port: n.port.clone(),
+                        uid: u,
+                        parent,
+                        helper: n.helper.clone(),
+                    });
                 }
                 flat(&n.children, uid.or(parent), out);
             }
@@ -652,13 +955,19 @@ impl<'a> Ships<'a> {
     }
 
     fn shared_names(&self, cls: &str) -> Vec<Value> {
-        let Some(d) = self.items.datacore() else { return vec![] };
-        let Some(ids) = d.record_index().get(&format!("{}{}", RECORD, cls)) else { return vec![] };
+        let Some(d) = self.items.datacore() else {
+            return vec![];
+        };
+        let Some(ids) = d.record_index().get(&format!("{}{}", RECORD, cls)) else {
+            return vec![];
+        };
         let r: Option<Vec<Value>> = (|| {
             let top = d.record_data(&d.record(ids[0]).ok()?, 0).ok()?;
             for c in list(top.get("Components")) {
                 if let Dv::Strong(s, _) = c {
-                    if *s != p4k_formats::dcb::NULL_PTR && d.struct_name(*s as usize).ok()? == "SEntityInteractableParams" {
+                    if *s != p4k_formats::dcb::NULL_PTR
+                        && d.struct_name(*s as usize).ok()? == "SEntityInteractableParams"
+                    {
                         let j = d.deref(c.clone(), 0, 7).ok()?.to_json();
                         let inter = j.get("Interactable").cloned().unwrap_or(json!({}));
                         return Some(
@@ -700,12 +1009,22 @@ impl<'a> Ships<'a> {
 }
 
 /// The ports directly below `path` that `swaps` fills and `listed` does not name, in order.
-fn unlisted_ports<'a>(swaps: &HashMap<String, String>, path: &str, listed: impl Iterator<Item = &'a str>) -> Vec<String> {
+fn unlisted_ports<'a>(
+    swaps: &HashMap<String, String>,
+    path: &str,
+    listed: impl Iterator<Item = &'a str>,
+) -> Vec<String> {
     let listed: std::collections::HashSet<String> = listed.map(str::to_lowercase).collect();
     let mut out: Vec<String> = swaps
         .iter()
         .filter(|(_, cls)| !cls.is_empty())
-        .filter_map(|(key, _)| if path.is_empty() { Some(key.as_str()) } else { key.strip_prefix(path)?.strip_prefix('/') })
+        .filter_map(|(key, _)| {
+            if path.is_empty() {
+                Some(key.as_str())
+            } else {
+                key.strip_prefix(path)?.strip_prefix('/')
+            }
+        })
         .filter(|port| !port.contains('/') && !listed.contains(*port))
         .map(str::to_string)
         .collect();
@@ -741,7 +1060,11 @@ impl crate::shipsounds::LoadoutSource for Ships<'_> {
         let mut unplaced = 0usize;
         Ships::loadout_items(self, cls, &mut unplaced, None, None)
             .into_iter()
-            .map(|it| crate::shipsounds::PlacedItem { cls: Some(it.cls), port: Some(it.port), matrix: Some(it.matrix) })
+            .map(|it| crate::shipsounds::PlacedItem {
+                cls: Some(it.cls),
+                port: Some(it.port),
+                matrix: Some(it.matrix),
+            })
             .collect()
     }
 }
@@ -756,18 +1079,31 @@ mod gear_tests {
             {"bone": "hardpoint_C", "geometry": {"path": "x/c.cga"}}]});
         let defs = super::parse_gear_defs(&record);
         assert_eq!(defs.len(), 2);
-        assert_eq!((defs[0].bone.as_str(), defs[0].geometry.as_str()), ("hardpoint_A", "x/a.cdf"));
+        assert_eq!(
+            (defs[0].bone.as_str(), defs[0].geometry.as_str()),
+            ("hardpoint_A", "x/a.cdf")
+        );
         assert!(super::parse_gear_defs(&serde_json::json!({})).is_empty());
     }
 
     #[test]
     fn gear_files_are_found_by_the_longest_class_prefix() {
-        let paths: Vec<String> = ["data/o/x/a_ship_landing_gear_front.cdf", "data/o/y/a_ship_red_landing_gear_front.cdf", "data/o/y/a_ship_red_landing_gear_left.cdf"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        assert_eq!(super::gear_cdf(&paths, "A_Ship_Red", "front").as_deref(), Some("data/o/y/a_ship_red_landing_gear_front.cdf"));
-        assert_eq!(super::gear_cdf(&paths, "A_Ship_Blue", "front").as_deref(), Some("data/o/x/a_ship_landing_gear_front.cdf"));
+        let paths: Vec<String> = [
+            "data/o/x/a_ship_landing_gear_front.cdf",
+            "data/o/y/a_ship_red_landing_gear_front.cdf",
+            "data/o/y/a_ship_red_landing_gear_left.cdf",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(
+            super::gear_cdf(&paths, "A_Ship_Red", "front").as_deref(),
+            Some("data/o/y/a_ship_red_landing_gear_front.cdf")
+        );
+        assert_eq!(
+            super::gear_cdf(&paths, "A_Ship_Blue", "front").as_deref(),
+            Some("data/o/x/a_ship_landing_gear_front.cdf")
+        );
         assert_eq!(super::gear_cdf(&paths, "A_Ship_Blue", "left"), None);
         assert_eq!(super::gear_cdf(&paths, "Other", "front"), None);
     }
@@ -779,30 +1115,63 @@ mod mount_tests {
 
     #[test]
     fn a_swap_fills_a_port_the_loadout_does_not_list() {
-        let swaps: HashMap<String, String> = [("hardpoint_a", "X"), ("hardpoint_b", "Y"), ("hardpoint_c", ""), ("hardpoint_a/slot", "Z")]
-            .into_iter()
-            .map(|(k, v)| (k.to_owned(), v.to_owned()))
-            .collect();
-        assert_eq!(unlisted_ports(&swaps, "", ["Hardpoint_A"].into_iter()), vec!["hardpoint_b"]);
-        assert_eq!(unlisted_ports(&swaps, "hardpoint_a", std::iter::empty()), vec!["slot"]);
+        let swaps: HashMap<String, String> = [
+            ("hardpoint_a", "X"),
+            ("hardpoint_b", "Y"),
+            ("hardpoint_c", ""),
+            ("hardpoint_a/slot", "Z"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+        assert_eq!(
+            unlisted_ports(&swaps, "", ["Hardpoint_A"].into_iter()),
+            vec!["hardpoint_b"]
+        );
+        assert_eq!(
+            unlisted_ports(&swaps, "hardpoint_a", std::iter::empty()),
+            vec!["slot"]
+        );
         assert!(unlisted_ports(&swaps, "hardpoint_b", std::iter::empty()).is_empty());
     }
 
     #[test]
     fn a_character_is_drawn_by_its_skin_only_when_that_is_all_it_is_made_of() {
         let skin = ("CA_SKIN", "a\\b.skin");
-        assert_eq!(super::only_skin([skin, ("CA_BONE", "")].into_iter()).as_deref(), Some("a/b.skin"));
-        assert_eq!(super::only_skin([skin, ("CA_BONE", "c.cgf")].into_iter()), None);
+        assert_eq!(
+            super::only_skin([skin, ("CA_BONE", "")].into_iter()).as_deref(),
+            Some("a/b.skin")
+        );
+        assert_eq!(
+            super::only_skin([skin, ("CA_BONE", "c.cgf")].into_iter()),
+            None
+        );
         assert_eq!(super::only_skin([("CA_BONE", "c.cgf")].into_iter()), None);
     }
 
     #[test]
     fn a_port_mounts_at_its_helper_with_the_offset_else_at_its_own_node() {
         let at = |x: f64| offset_matrix([x, 0.0, 0.0], [0.0; 3]);
-        let nodes: HashMap<String, Mat> = [("helper".to_string(), at(1.0)), ("plain".to_string(), at(2.0))].into_iter().collect();
-        let helpers: PortHelpers = [("a".to_string(), ("Helper".to_string(), Some(at(10.0)))), ("plain".to_string(), ("gone".to_string(), Some(at(10.0))))].into_iter().collect();
-        assert_eq!(mount_of(&nodes, &helpers, "a"), Some(("Helper".to_string(), at(11.0))));
-        assert_eq!(mount_of(&nodes, &helpers, "plain"), Some(("gone".to_string(), at(2.0))));
+        let nodes: HashMap<String, Mat> = [
+            ("helper".to_string(), at(1.0)),
+            ("plain".to_string(), at(2.0)),
+        ]
+        .into_iter()
+        .collect();
+        let helpers: PortHelpers = [
+            ("a".to_string(), ("Helper".to_string(), Some(at(10.0)))),
+            ("plain".to_string(), ("gone".to_string(), Some(at(10.0)))),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            mount_of(&nodes, &helpers, "a"),
+            Some(("Helper".to_string(), at(11.0)))
+        );
+        assert_eq!(
+            mount_of(&nodes, &helpers, "plain"),
+            Some(("gone".to_string(), at(2.0)))
+        );
         assert_eq!(mount_of(&nodes, &helpers, "other"), None);
     }
 }

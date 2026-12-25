@@ -11,11 +11,11 @@
 //! * EMPIRICAL: the mesh positions are in the bind pose of the `.chr` (the static grenade the lab draws is that same mesh, `weaponmodel::skin_parts`).
 
 use base64::Engine;
+use p4k::P4k;
 use p4k_formats::cdf;
 use p4k_formats::dba;
 use p4k_formats::ivo;
 use p4k_formats::skeleton::{self, Bone};
-use p4k::P4k;
 use serde_json::{json, Map, Value};
 
 use crate::weaponmodel::skin_parts;
@@ -28,7 +28,10 @@ fn b64(b: &[u8]) -> String {
 pub fn clip_paths(cls: &str) -> Option<(&'static str, &'static str)> {
     let c = cls.to_lowercase();
     if c.starts_with("behr_gren_frag") {
-        Some(("Data/Animations/fps_weapons/grenades/behr/mk4/throwable_open_01.caf", "Data/Animations/fps_weapons/grenades/behr/mk4/throwable_close_01.caf"))
+        Some((
+            "Data/Animations/fps_weapons/grenades/behr/mk4/throwable_open_01.caf",
+            "Data/Animations/fps_weapons/grenades/behr/mk4/throwable_close_01.caf",
+        ))
     } else if c.starts_with("ksar_gren_frag") {
         Some((
             "Data/Animations/fps_weapons/grenades/ksar/frag/ksar_gren_frag_throwable_open_01.caf",
@@ -41,7 +44,12 @@ pub fn clip_paths(cls: &str) -> Option<(&'static str, &'static str)> {
 
 /// The four strongest influences of a vertex (indices mapped through `map`, weights rescaled to sum to exactly 255).
 pub fn top4(idx: &[u16; 8], w: &[u8; 8], map: &[usize]) -> ([u8; 4], [u8; 4]) {
-    let mut pairs: Vec<(u32, usize)> = idx.iter().zip(w.iter()).filter(|(_, w)| **w != 0).map(|(i, w)| (*w as u32, map.get(*i as usize).copied().unwrap_or(0))).collect();
+    let mut pairs: Vec<(u32, usize)> = idx
+        .iter()
+        .zip(w.iter())
+        .filter(|(_, w)| **w != 0)
+        .map(|(i, w)| (*w as u32, map.get(*i as usize).copied().unwrap_or(0)))
+        .collect();
     pairs.sort_by(|a, b| b.cmp(a));
     pairs.truncate(4);
     let tot: u32 = pairs.iter().map(|p| p.0).sum();
@@ -69,17 +77,31 @@ pub fn local_pose(bones: &[Bone], clip: &dba::Clip, frame: f64) -> Vec<[f32; 7]>
             };
             let q = q.unwrap_or(b.rq);
             let p = p.unwrap_or(b.rp);
-            [q[0] as f32, q[1] as f32, q[2] as f32, q[3] as f32, p[0] as f32, p[1] as f32, p[2] as f32]
+            [
+                q[0] as f32,
+                q[1] as f32,
+                q[2] as f32,
+                q[3] as f32,
+                p[0] as f32,
+                p[1] as f32,
+                p[2] as f32,
+            ]
         })
         .collect()
 }
 
 fn clip_json(p4k: &P4k, bones: &[Bone], path: &str) -> Result<Value, String> {
-    let ent = p4k.find_path(path, ".caf").ok_or_else(|| format!("clip not in the archive: {}", path))?;
+    let ent = p4k
+        .find_path(path, ".caf")
+        .ok_or_else(|| format!("clip not in the archive: {}", path))?;
     let data = p4k.read(ent).map_err(|e| e.to_string())?;
     let clip = dba::parse_caf(&data, path).map_err(|e| e.to_string())?;
     let n = clip.frames.max(1) as usize + 1;
-    let known = clip.bones.iter().filter(|c| bones.iter().any(|b| b.crc == **c)).count();
+    let known = clip
+        .bones
+        .iter()
+        .filter(|c| bones.iter().any(|b| b.crc == **c))
+        .count();
     let mut raw = Vec::with_capacity(n * bones.len() * 28);
     for f in 0..n {
         for v in local_pose(bones, &clip, f as f64) {
@@ -88,23 +110,40 @@ fn clip_json(p4k: &P4k, bones: &[Bone], path: &str) -> Result<Value, String> {
             }
         }
     }
-    Ok(json!({"n": n, "fps": 30, "secs": clip.seconds, "tracks": clip.bones.len(), "matched": known, "d": b64(&raw)}))
+    Ok(
+        json!({"n": n, "fps": 30, "secs": clip.seconds, "tracks": clip.bones.len(), "matched": known, "d": b64(&raw)}),
+    )
 }
 
 /// `{bones, parts, clips}` for the grenade class whose model is `cdf_path` (see the module docs).
 pub fn held_skin(p4k: &P4k, cls: &str, cdf_path: &str) -> Result<Value, String> {
-    let (open, close) = clip_paths(cls).ok_or_else(|| format!("no animated model known for {}", cls))?;
-    let ent = p4k.find_path(cdf_path, ".cdf").ok_or("cdf not in the archive")?;
-    let c = cdf::parse_cdf(&p4k.read(ent).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let chr = p4k.find_path(&c.model, ".chr").ok_or("chr not in the archive")?;
-    let bones = skeleton::parse_bones(&p4k.read(chr).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let att = c.attachments.iter().find(|a| a.atype == "CA_SKIN" && !a.binding.is_empty()).ok_or("no CA_SKIN attachment")?;
+    let (open, close) =
+        clip_paths(cls).ok_or_else(|| format!("no animated model known for {}", cls))?;
+    let ent = p4k
+        .find_path(cdf_path, ".cdf")
+        .ok_or("cdf not in the archive")?;
+    let c =
+        cdf::parse_cdf(&p4k.read(ent).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let chr = p4k
+        .find_path(&c.model, ".chr")
+        .ok_or("chr not in the archive")?;
+    let bones = skeleton::parse_bones(&p4k.read(chr).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    let att = c
+        .attachments
+        .iter()
+        .find(|a| a.atype == "CA_SKIN" && !a.binding.is_empty())
+        .ok_or("no CA_SKIN attachment")?;
     let skin_path = att.binding.replace('\\', "/");
-    let skin_ent = p4k.find_path(&skin_path, ".skin").ok_or("skin not in the archive")?;
+    let skin_ent = p4k
+        .find_path(&skin_path, ".skin")
+        .ok_or("skin not in the archive")?;
     let skin = p4k.read(skin_ent).map_err(|e| e.to_string())?;
     let part_bones = skeleton::parse_bones(&skin).map_err(|e| e.to_string())?;
     let stem = &skin_path[..skin_path.rfind('.').unwrap_or(skin_path.len())];
-    let skinm_ent = p4k.find_path(&format!("{}.skinm", stem), ".skinm").ok_or("skinm not in the archive")?;
+    let skinm_ent = p4k
+        .find_path(&format!("{}.skinm", stem), ".skinm")
+        .ok_or("skinm not in the archive")?;
     let skinm = p4k.read(skinm_ent).map_err(|e| e.to_string())?;
     let meshes = ivo::parse_cgfm(&skinm).map_err(|e| e.to_string())?;
     let mesh = meshes.first().ok_or("no mesh")?;
@@ -112,7 +151,8 @@ pub fn held_skin(p4k: &P4k, cls: &str, cdf_path: &str) -> Result<Value, String> 
     if idx.is_empty() {
         return Err("the mesh has no skin stream".into());
     }
-    let full: std::collections::HashMap<u32, usize> = bones.iter().enumerate().map(|(i, b)| (b.crc, i)).collect();
+    let full: std::collections::HashMap<u32, usize> =
+        bones.iter().enumerate().map(|(i, b)| (b.crc, i)).collect();
     // a .skin bone absent from the .chr follows its nearest known ancestor
     let map: Vec<usize> = (0..part_bones.len())
         .map(|i| {
@@ -129,7 +169,10 @@ pub fn held_skin(p4k: &P4k, cls: &str, cdf_path: &str) -> Result<Value, String> 
         .collect();
     let mut parts = vec![];
     for p in skin_parts(p4k, &att.binding, "") {
-        let (mut b4, mut w4) = (Vec::with_capacity(p.src.len() * 4), Vec::with_capacity(p.src.len() * 4));
+        let (mut b4, mut w4) = (
+            Vec::with_capacity(p.src.len() * 4),
+            Vec::with_capacity(p.src.len() * 4),
+        );
         for &s in &p.src {
             let (b, w) = match (idx.get(s as usize), wts.get(s as usize)) {
                 (Some(i), Some(w)) => top4(i, w, &map),
@@ -138,24 +181,51 @@ pub fn held_skin(p4k: &P4k, cls: &str, cdf_path: &str) -> Result<Value, String> 
             b4.extend(b);
             w4.extend(w);
         }
-        let f32s = |it: &mut dyn Iterator<Item = f64>| -> Vec<u8> { it.flat_map(|x| (x as f32).to_le_bytes()).collect() };
+        let f32s = |it: &mut dyn Iterator<Item = f64>| -> Vec<u8> {
+            it.flat_map(|x| (x as f32).to_le_bytes()).collect()
+        };
         let mut o = Map::new();
         o.insert("nv".into(), json!(p.verts.len()));
         o.insert("nt".into(), json!(p.tris.len()));
         o.insert("sub".into(), json!(p.key.as_ref().map_or(-1, |k| k.1)));
-        o.insert("v".into(), json!(b64(&f32s(&mut p.verts.iter().flatten().copied()))));
-        o.insert("uv".into(), json!(b64(&f32s(&mut p.uv.iter().flatten().copied()))));
+        o.insert(
+            "v".into(),
+            json!(b64(&f32s(&mut p.verts.iter().flatten().copied()))),
+        );
+        o.insert(
+            "uv".into(),
+            json!(b64(&f32s(&mut p.uv.iter().flatten().copied()))),
+        );
         if p.nrm.len() == p.verts.len() {
-            o.insert("n".into(), json!(b64(&f32s(&mut p.nrm.iter().flatten().copied()))));
+            o.insert(
+                "n".into(),
+                json!(b64(&f32s(&mut p.nrm.iter().flatten().copied()))),
+            );
         }
-        o.insert("i".into(), json!(b64(&p.tris.iter().flatten().flat_map(|i| i.to_le_bytes()).collect::<Vec<u8>>())));
+        o.insert(
+            "i".into(),
+            json!(b64(&p
+                .tris
+                .iter()
+                .flatten()
+                .flat_map(|i| i.to_le_bytes())
+                .collect::<Vec<u8>>())),
+        );
         o.insert("b".into(), json!(b64(&b4)));
         o.insert("w".into(), json!(b64(&w4)));
         parts.push(Value::Object(o));
     }
     let pack = |f: &dyn Fn(&Bone) -> [f64; 7]| -> Vec<f64> { bones.iter().flat_map(f).collect() };
-    let rest = pack(&|b| [b.rq[0], b.rq[1], b.rq[2], b.rq[3], b.rp[0], b.rp[1], b.rp[2]]);
-    let bind = pack(&|b| [b.aq[0], b.aq[1], b.aq[2], b.aq[3], b.ap[0], b.ap[1], b.ap[2]]);
+    let rest = pack(&|b| {
+        [
+            b.rq[0], b.rq[1], b.rq[2], b.rq[3], b.rp[0], b.rp[1], b.rp[2],
+        ]
+    });
+    let bind = pack(&|b| {
+        [
+            b.aq[0], b.aq[1], b.aq[2], b.aq[3], b.ap[0], b.ap[1], b.ap[2],
+        ]
+    });
     Ok(json!({
         "bones": {"names": bones.iter().map(|b| b.name.clone()).collect::<Vec<_>>(), "parent": bones.iter().map(|b| b.parent).collect::<Vec<_>>(), "rest": rest, "bind": bind},
         "parts": parts,
@@ -180,24 +250,46 @@ mod tests {
 
     #[test]
     fn clip_paths_by_class() {
-        assert!(clip_paths("behr_gren_frag_01").unwrap().0.ends_with("/mk4/throwable_open_01.caf"));
-        assert!(clip_paths("ksar_gren_frag_01").unwrap().1.ends_with("throwable_close_01.caf"));
+        assert!(clip_paths("behr_gren_frag_01")
+            .unwrap()
+            .0
+            .ends_with("/mk4/throwable_open_01.caf"));
+        assert!(clip_paths("ksar_gren_frag_01")
+            .unwrap()
+            .1
+            .ends_with("throwable_close_01.caf"));
         assert!(clip_paths("rifle").is_none());
     }
 
     /// Real archive: the MK4 grenade skins to its own skeleton and both clips find their bones.  Skips without the archive.
     #[test]
     fn real_archive_mk4() {
-        let Ok(path) = std::env::var("P4K_PATH") else { return };
-        let Ok(p4k) = P4k::open(std::path::Path::new(&path)) else { return };
-        let v = held_skin(&p4k, "behr_gren_frag_01", "Data/Objects/fps_weapons/grenades/behr/mk4/gren_frag_behr_mk4.cdf").expect("skin");
+        let Ok(path) = std::env::var("P4K_PATH") else {
+            return;
+        };
+        let Ok(p4k) = P4k::open(std::path::Path::new(&path)) else {
+            return;
+        };
+        let v = held_skin(
+            &p4k,
+            "behr_gren_frag_01",
+            "Data/Objects/fps_weapons/grenades/behr/mk4/gren_frag_behr_mk4.cdf",
+        )
+        .expect("skin");
         let nb = v["bones"]["names"].as_array().unwrap().len();
         assert!(nb > 1);
         for k in ["open", "close"] {
             let c = &v["clips"][k];
             assert!(c["n"].as_u64().unwrap() > 2, "{}", k);
-            assert_eq!(c["matched"], c["tracks"], "every {} track finds its bone", k);
+            assert_eq!(
+                c["matched"], c["tracks"],
+                "every {} track finds its bone",
+                k
+            );
         }
-        eprintln!("{}", json!({"bones": v["bones"]["names"], "open": {"n": v["clips"]["open"]["n"], "tracks": v["clips"]["open"]["tracks"]}, "close": v["clips"]["close"]["n"]}));
+        eprintln!(
+            "{}",
+            json!({"bones": v["bones"]["names"], "open": {"n": v["clips"]["open"]["n"], "tracks": v["clips"]["open"]["tracks"]}, "close": v["clips"]["close"]["n"]})
+        );
     }
 }

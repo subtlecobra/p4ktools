@@ -8,8 +8,8 @@
 
 use std::collections::HashMap;
 
-use p4k_formats::skeleton;
 use p4k::P4k;
+use p4k_formats::skeleton;
 use serde_json::{json, Value};
 
 use crate::character;
@@ -68,7 +68,12 @@ fn skin_default_material(p4k: &P4k, path: &str) -> String {
 }
 
 /// ItemModel of the worn model `path` (.skin / .cga / .cgf / .cdf) with the material file `material` (may be "").
-pub fn load_worn(p4k: &P4k, items: &ItemMaterials, path: &str, material: &str) -> Result<ItemModel, String> {
+pub fn load_worn(
+    p4k: &P4k,
+    items: &ItemMaterials,
+    path: &str,
+    material: &str,
+) -> Result<ItemModel, String> {
     if path.to_lowercase().ends_with(".skin") {
         let mut out = ItemModel::default();
         let mut mtl = strip(material);
@@ -93,12 +98,18 @@ pub fn load_worn(p4k: &P4k, items: &ItemMaterials, path: &str, material: &str) -
 pub fn body_parts(p4k: &P4k, sex: &str) -> Vec<MPart> {
     let file = body_file(sex);
     let mut parts = wm::skin_parts(p4k, &format!("{}.skin", file), file);
-    let kind = character::KINDS.iter().find(|k| k.name == sex).unwrap_or(&character::KINDS[0]);
+    let kind = character::KINDS
+        .iter()
+        .find(|k| k.name == sex)
+        .unwrap_or(&character::KINDS[0]);
     for spec in kind.parts {
         if spec.head {
             let stem = &spec.skin["Data/".len()..];
             let path = format!("{stem}.skin");
-            let named = p4k.find_path(&path, ".skin").and_then(|e| p4k.read(e).ok()).and_then(|d| character::skin_material(stem, &d).ok());
+            let named = p4k
+                .find_path(&path, ".skin")
+                .and_then(|e| p4k.read(e).ok())
+                .and_then(|d| character::skin_material(stem, &d).ok());
             parts.extend(wm::skin_parts(p4k, &path, named.as_deref().unwrap_or(stem)));
         }
     }
@@ -119,13 +130,17 @@ pub fn body_scene(p4k: &P4k, sex: &str) -> Scene {
 /// time and not known), so each tinted skin takes the `FinalSkinTone` of the body, the first such material.  VIEWER CHOICE.
 /// `mats` is `slot_materials`' answer.
 pub fn match_skin_tone(mats: &mut Value) {
-    let Some(list) = mats["materials"].as_array_mut() else { return };
+    let Some(list) = mats["materials"].as_array_mut() else {
+        return;
+    };
     let mut tone: Option<Value> = None;
     for m in list {
         if m["skin"]["tone"].is_null() {
             continue;
         }
-        let own = tone.get_or_insert_with(|| m["skin"]["tone"]["fin"].clone()).clone();
+        let own = tone
+            .get_or_insert_with(|| m["skin"]["tone"]["fin"].clone())
+            .clone();
         m["skin"]["tone"]["fin"] = own.clone();
         m["color"] = own;
     }
@@ -133,18 +148,38 @@ pub fn match_skin_tone(mats: &mut Value) {
 
 /// Append a part, giving it the slot of its source and material.
 fn add_part(sc: &mut Scene, idx: &mut SlotIndex, pt: &MPart, src: &str) {
-    let slot = *idx.entry((src.to_string(), pt.key.clone())).or_insert_with(|| {
-        sc.slots.push(Slot { src: src.to_string(), cls: None, mtl: pt.key.as_ref().map(|k| k.0.clone()), sub: pt.key.as_ref().map_or(-1, |k| k.1) });
-        sc.slots.len() - 1
+    let slot = *idx
+        .entry((src.to_string(), pt.key.clone()))
+        .or_insert_with(|| {
+            sc.slots.push(Slot {
+                src: src.to_string(),
+                cls: None,
+                mtl: pt.key.as_ref().map(|k| k.0.clone()),
+                sub: pt.key.as_ref().map_or(-1, |k| k.1),
+            });
+            sc.slots.len() - 1
+        });
+    sc.parts.push(ScenePart {
+        name: pt.name.clone(),
+        verts: pt.verts.clone(),
+        tris: pt.tris.clone(),
+        uv: pt.uv.clone(),
+        slot,
+        nrm: pt.nrm.clone(),
+        tan: pt.tan.clone(),
+        vc: pt.vc.clone(),
     });
-    sc.parts.push(ScenePart { name: pt.name.clone(), verts: pt.verts.clone(), tris: pt.tris.clone(), uv: pt.uv.clone(), slot, nrm: pt.nrm.clone(), tan: pt.tan.clone(), vc: pt.vc.clone() });
 }
 
 /// 3x4 matrix that carries a backpack model onto the player's back: pack width on x, pack height (its y) up, pack depth (its z, away from the
 /// back) towards -y (CryEngine characters face +y), origin at the spine2 bone height and 0.15 m behind the skeleton line.  INFERRED and
 /// approximate: the helper the packs really hang on (`backpack_attach_1_override`) is not in the 220-bone skeleton (EMPIRICAL).
 pub fn back_frame(frames: &HashMap<String, Mat>) -> Mat {
-    let z = frames.get("spine2").map(|m| m[11]).filter(|z| *z != 0.0).unwrap_or(1.275);
+    let z = frames
+        .get("spine2")
+        .map(|m| m[11])
+        .filter(|z| *z != 0.0)
+        .unwrap_or(1.275);
     let mut m = BACK_ROTATION;
     m[3] = 0.0;
     m[7] = -0.15;
@@ -154,9 +189,20 @@ pub fn back_frame(frames: &HashMap<String, Mat>) -> Mat {
 
 /// {lower-case bone name: 3x4 row-major bind matrix} of the player skeleton.
 pub fn skeleton_frames(p4k: &P4k, sex: &str) -> HashMap<String, Mat> {
-    let Some(ent) = p4k.find_path(skeleton_file(sex), ".chr") else { return HashMap::new() };
-    let Ok(bones) = p4k.read(ent).map_err(|e| e.to_string()).and_then(|b| skeleton::parse_bones(&b).map_err(|e| e.to_string())) else { return HashMap::new() };
-    bones.iter().map(|b| (b.name.to_lowercase(), wm::row_major(b.aq, b.ap))).collect()
+    let Some(ent) = p4k.find_path(skeleton_file(sex), ".chr") else {
+        return HashMap::new();
+    };
+    let Ok(bones) = p4k
+        .read(ent)
+        .map_err(|e| e.to_string())
+        .and_then(|b| skeleton::parse_bones(&b).map_err(|e| e.to_string()))
+    else {
+        return HashMap::new();
+    };
+    bones
+        .iter()
+        .map(|b| (b.name.to_lowercase(), wm::row_major(b.aq, b.ap)))
+        .collect()
 }
 
 /// Whether a model is made of parts that a character's bone or port carries as one, in a frame of its own, not in the body's bind pose: a
@@ -170,11 +216,23 @@ pub fn own_frame(p4k: &P4k, path: &str) -> bool {
     if !low.ends_with(".cdf") {
         return false;
     }
-    let Some(cdf) = p4k.find_path(path, ".cdf").and_then(|e| p4k.read(e).ok()).and_then(|d| p4k_formats::cdf::parse_cdf(&d).ok()) else { return false };
+    let Some(cdf) = p4k
+        .find_path(path, ".cdf")
+        .and_then(|e| p4k.read(e).ok())
+        .and_then(|d| p4k_formats::cdf::parse_cdf(&d).ok())
+    else {
+        return false;
+    };
     if is_rigid_file(&cdf.model.to_lowercase()) {
         return true;
     }
-    let Some(bones) = p4k.find_path(&cdf.model, ".chr").and_then(|e| p4k.read(e).ok()).and_then(|b| skeleton::parse_bones(&b).ok()) else { return false };
+    let Some(bones) = p4k
+        .find_path(&cdf.model, ".chr")
+        .and_then(|e| p4k.read(e).ok())
+        .and_then(|b| skeleton::parse_bones(&b).ok())
+    else {
+        return false;
+    };
     let body = skeleton_frames(p4k, BODY_SKELETON_SEX);
     shares_no_bone(bones.iter().map(|b| b.name.as_str()), &body)
 }
@@ -184,7 +242,10 @@ fn is_rigid_file(low: &str) -> bool {
 }
 
 /// Whether there are bones and none of them is one of `body` (lower-case names); false when either is unknown.
-fn shares_no_bone<'a>(mut bones: impl ExactSizeIterator<Item = &'a str>, body: &HashMap<String, Mat>) -> bool {
+fn shares_no_bone<'a>(
+    mut bones: impl ExactSizeIterator<Item = &'a str>,
+    body: &HashMap<String, Mat>,
+) -> bool {
     !body.is_empty() && bones.len() > 0 && !bones.any(|b| body.contains_key(&b.to_lowercase()))
 }
 
@@ -210,8 +271,22 @@ fn lay_down(parts: &mut [ScenePart]) {
 }
 
 fn move_scene_part(p: &ScenePart, m: &Mat) -> ScenePart {
-    let mp = wm::move_part(&MPart { name: p.name.clone(), verts: p.verts.clone(), nrm: p.nrm.clone(), tan: p.tan.clone(), ..Default::default() }, m);
-    ScenePart { verts: mp.verts, nrm: mp.nrm, tan: mp.tan, ..p.clone() }
+    let mp = wm::move_part(
+        &MPart {
+            name: p.name.clone(),
+            verts: p.verts.clone(),
+            nrm: p.nrm.clone(),
+            tan: p.tan.clone(),
+            ..Default::default()
+        },
+        m,
+    );
+    ScenePart {
+        verts: mp.verts,
+        nrm: mp.nrm,
+        tan: mp.tan,
+        ..p.clone()
+    }
 }
 
 /// Why an item has nothing to draw, in words for the page (never empty).  Cases found in the archive (EMPIRICAL): the record has no
@@ -219,13 +294,26 @@ fn move_scene_part(p: &ScenePart, m: &Mat) -> ScenePart {
 pub fn no_model_reason(path: &str, notes: &[String], entry: Option<&Value>) -> String {
     if path.is_empty() {
         let hold = entry.is_some_and(|e| crate::dynv::truthy(g(e, "hold")));
-        return format!("The game data gives this item no worn 3D model (its record only has {}).", if hold { "a carry box" } else { "no geometry; usually an unreleased item" });
+        return format!(
+            "The game data gives this item no worn 3D model (its record only has {}).",
+            if hold {
+                "a carry box"
+            } else {
+                "no geometry; usually an unreleased item"
+            }
+        );
     }
     if notes.iter().any(|n| n.contains("no mesh")) {
         return format!("The model file ({}) has no mesh data in the archive.", path);
     }
-    if notes.iter().any(|n| n.starts_with("model not in the archive")) {
-        return format!("The game data points this item at a model file that is not in the archive ({}).", path);
+    if notes
+        .iter()
+        .any(|n| n.starts_with("model not in the archive"))
+    {
+        return format!(
+            "The game data points this item at a model file that is not in the archive ({}).",
+            path
+        );
     }
     format!("The model file ({}) has no visible faces.", path)
 }
@@ -233,14 +321,23 @@ pub fn no_model_reason(path: &str, notes: &[String], entry: Option<&Value>) -> S
 /// Item class names of an XML default loadout (`<Loadout><Items><Item portName= itemName=><Items>..`), nested items after their parent, in
 /// document order.  EMPIRICAL (cds_combat_superheavy_suit_default_01_01_01.xml): the attribute is `itemName`.
 pub fn loadout_item_names(data: &[u8]) -> Vec<String> {
-    loadout_items_by_port(data).into_iter().map(|(_, name)| name).collect()
+    loadout_items_by_port(data)
+        .into_iter()
+        .map(|(_, name)| name)
+        .collect()
 }
 
 /// The `(port, item class)` pairs of an XML default loadout, as `loadout_item_names` orders them.
 pub fn loadout_items_by_port(data: &[u8]) -> Vec<(String, String)> {
-    let Ok(root) = p4k_formats::xmlq::parse_any(data) else { return vec![] };
+    let Ok(root) = p4k_formats::xmlq::parse_any(data) else {
+        return vec![];
+    };
     let of = |e, name| p4k_formats::xmlq::attr(e, name).to_string();
-    p4k_formats::xmlq::iter(&root, "Item").into_iter().map(|e| (of(e, "portName"), of(e, "itemName"))).filter(|(_, name)| !name.is_empty()).collect()
+    p4k_formats::xmlq::iter(&root, "Item")
+        .into_iter()
+        .map(|e| (of(e, "portName"), of(e, "itemName")))
+        .filter(|(_, name)| !name.is_empty())
+        .collect()
 }
 
 /// Maximum number of default-loadout parts added to one item (a safety bound; the H4 has 2).
@@ -251,26 +348,62 @@ const MAX_ATTACHED: usize = 8;
 /// loadoutPath` names an XML that lists `cds_combat_superheavy_arms_01_01_01` / `..._legs_...` on ports `Armor_Arms` / `Armor_Legs`; those records
 /// have `AttachDef.Type = AttachedPart` and a worn `.skin` of their own (same bind pose as the core).  Only that type is taken, other loadout
 /// items (necksock, helmet) are separate wearables.  Manual (inline) loadouts are not read.
-pub fn attached_parts(p4k: &P4k, items: &ItemMaterials, stats: &ItemStats, weapons: &Weapons, cls: &str, sex: &str) -> Vec<(String, String, String, Option<String>)> {
-    let Some(data) = stats.record(cls, 8) else { return vec![] };
-    let path = s(g(g(crate::itemstats::comp(&data, "SEntityComponentDefaultLoadoutParams"), "loadout"), "loadoutPath")).replace('\\', "/");
+pub fn attached_parts(
+    p4k: &P4k,
+    items: &ItemMaterials,
+    stats: &ItemStats,
+    weapons: &Weapons,
+    cls: &str,
+    sex: &str,
+) -> Vec<(String, String, String, Option<String>)> {
+    let Some(data) = stats.record(cls, 8) else {
+        return vec![];
+    };
+    let path = s(g(
+        g(
+            crate::itemstats::comp(&data, "SEntityComponentDefaultLoadoutParams"),
+            "loadout",
+        ),
+        "loadoutPath",
+    ))
+    .replace('\\', "/");
     if path.is_empty() {
         return vec![];
     }
-    let Some(ent) = p4k.find_path(&path, ".xml") else { return vec![] };
-    let Ok(bytes) = p4k.read(ent) else { return vec![] };
+    let Some(ent) = p4k.find_path(&path, ".xml") else {
+        return vec![];
+    };
+    let Ok(bytes) = p4k.read(ent) else {
+        return vec![];
+    };
     let mut out = vec![];
     for name in loadout_item_names(&bytes) {
-        let Some(d) = stats.record(&name, 8) else { continue };
-        if s(g(g(crate::itemstats::comp(&d, "SAttachableComponentParams"), "AttachDef"), "Type")) != "AttachedPart" {
+        let Some(d) = stats.record(&name, 8) else {
+            continue;
+        };
+        if s(g(
+            g(
+                crate::itemstats::comp(&d, "SAttachableComponentParams"),
+                "AttachDef",
+            ),
+            "Type",
+        )) != "AttachedPart"
+        {
             continue;
         }
-        let Some(lk) = gear::look(items, stats, weapons, p4k, &name, sex, true) else { continue };
+        let Some(lk) = gear::look(items, stats, weapons, p4k, &name, sex, true) else {
+            continue;
+        };
         let model = s(&lk["model"]).to_string();
         if model.is_empty() || out.len() >= MAX_ATTACHED {
             continue;
         }
-        out.push((name, model, lk["material"].as_str().unwrap_or("").to_string(), lk["palette"].as_str().map(str::to_string)));
+        out.push((
+            name,
+            model,
+            lk["material"].as_str().unwrap_or("").to_string(),
+            lk["palette"].as_str().map(str::to_string),
+        ));
     }
     out
 }
@@ -284,10 +417,33 @@ fn att_src(palette: &Option<String>) -> String {
 /// An entry with `loose: true` is a thing on its own (not worn), drawn with its own model (see `gear::look_loose`).
 /// A backpack model in its own frame (`own_frame`) is moved onto the back of the player's bind pose; other rigid models stay at their own origin.
 #[allow(clippy::too_many_arguments)]
-pub fn build_scene(p4k: &P4k, items: &ItemMaterials, stats: &ItemStats, weapons: &Weapons, entry: &Value, sex: &str, worn: bool, material: Option<&str>) -> Result<Scene, String> {
-    let lk = if g(entry, "loose").as_bool() == Some(true) { gear::look_loose(items, stats, weapons, p4k, s(g(entry, "cls")), sex) } else { gear::look(items, stats, weapons, p4k, s(g(entry, "cls")), sex, true) };
-    let path = lk.as_ref().map(|l| s(&l["model"]).to_string()).unwrap_or_default();
-    let mat = material.filter(|m| !m.is_empty()).map(str::to_string).or_else(|| lk.as_ref().and_then(|l| l["material"].as_str().map(str::to_string))).unwrap_or_default();
+pub fn build_scene(
+    p4k: &P4k,
+    items: &ItemMaterials,
+    stats: &ItemStats,
+    weapons: &Weapons,
+    entry: &Value,
+    sex: &str,
+    worn: bool,
+    material: Option<&str>,
+) -> Result<Scene, String> {
+    let lk = if g(entry, "loose").as_bool() == Some(true) {
+        gear::look_loose(items, stats, weapons, p4k, s(g(entry, "cls")), sex)
+    } else {
+        gear::look(items, stats, weapons, p4k, s(g(entry, "cls")), sex, true)
+    };
+    let path = lk
+        .as_ref()
+        .map(|l| s(&l["model"]).to_string())
+        .unwrap_or_default();
+    let mat = material
+        .filter(|m| !m.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            lk.as_ref()
+                .and_then(|l| l["material"].as_str().map(str::to_string))
+        })
+        .unwrap_or_default();
     let mut sc = Scene::default();
     if path.is_empty() {
         sc.reason = no_model_reason("", &[], Some(entry));
@@ -307,14 +463,20 @@ pub fn build_scene(p4k: &P4k, items: &ItemMaterials, stats: &ItemStats, weapons:
     if !sc.parts.is_empty() && own_frame(p4k, &path) {
         if s(g(entry, "slot")) == "backpack" {
             let frame = back_frame(&skeleton_frames(p4k, sex));
-            sc.parts = sc.parts.iter().map(|p| move_scene_part(p, &frame)).collect();
+            sc.parts = sc
+                .parts
+                .iter()
+                .map(|p| move_scene_part(p, &frame))
+                .collect();
             notes.push("backpack placed on the back by a fixed rule (approximate)".into());
         } else {
             notes.push("rigid model drawn at its own origin".into());
         }
     }
     if !sc.parts.is_empty() {
-        for (acls, apath, amat, apal) in attached_parts(p4k, items, stats, weapons, s(g(entry, "cls")), sex) {
+        for (acls, apath, amat, apal) in
+            attached_parts(p4k, items, stats, weapons, s(g(entry, "cls")), sex)
+        {
             match load_worn(p4k, items, &apath, &amat) {
                 Ok(m) => {
                     let src = att_src(&apal);
@@ -335,7 +497,11 @@ pub fn build_scene(p4k: &P4k, items: &ItemMaterials, stats: &ItemStats, weapons:
     }
     let set: std::collections::BTreeSet<String> = notes.into_iter().collect();
     sc.notes = set.into_iter().collect();
-    sc.reason = if sc.parts.is_empty() { no_model_reason(&path, &model.notes, Some(entry)) } else { String::new() };
+    sc.reason = if sc.parts.is_empty() {
+        no_model_reason(&path, &model.notes, Some(entry))
+    } else {
+        String::new()
+    };
     Ok(sc)
 }
 
@@ -351,16 +517,55 @@ pub fn model_json(sc: &Scene, worn: bool) -> Value {
 /// Default-loadout parts (`att:<palette>` slots) keep their own palette; `att_palette` (a chosen skin's palette) replaces it when given.
 /// `wear`: the authored wear of the item (see `weaponmodel::slot_materials_worn`), 0 for none.
 #[allow(clippy::too_many_arguments)]
-pub fn slot_materials(p4k: &P4k, items: &ItemMaterials, slots: &[Slot], palette: Option<&str>, att_palette: Option<&str>, material: Option<&str>, with_textures: bool, lazy: bool, wear: f64) -> Value {
-    let mapped: Vec<Slot> = slots.iter().map(|x| Slot { src: if x.src == "body" || x.src.starts_with("att:") { x.src.clone() } else { "other".into() }, ..x.clone() }).collect();
+pub fn slot_materials(
+    p4k: &P4k,
+    items: &ItemMaterials,
+    slots: &[Slot],
+    palette: Option<&str>,
+    att_palette: Option<&str>,
+    material: Option<&str>,
+    with_textures: bool,
+    lazy: bool,
+    wear: f64,
+) -> Value {
+    let mapped: Vec<Slot> = slots
+        .iter()
+        .map(|x| Slot {
+            src: if x.src == "body" || x.src.starts_with("att:") {
+                x.src.clone()
+            } else {
+                "other".into()
+            },
+            ..x.clone()
+        })
+        .collect();
     let mut looks = HashMap::new();
     looks.insert("other".to_string(), Look::default());
     for x in slots.iter().filter(|x| x.src.starts_with("att:")) {
         let own = x.src["att:".len()..].to_string();
-        let pal = att_palette.map(str::to_string).or(Some(own).filter(|p| !p.is_empty()));
-        looks.insert(x.src.clone(), Look { palette: pal, material: None });
+        let pal = att_palette
+            .map(str::to_string)
+            .or(Some(own).filter(|p| !p.is_empty()));
+        looks.insert(
+            x.src.clone(),
+            Look {
+                palette: pal,
+                material: None,
+            },
+        );
     }
-    let mut res = wm::slot_materials_worn(p4k, items, &mapped, palette, material, with_textures, 256, &looks, lazy, wear);
+    let mut res = wm::slot_materials_worn(
+        p4k,
+        items,
+        &mapped,
+        palette,
+        material,
+        with_textures,
+        256,
+        &looks,
+        lazy,
+        wear,
+    );
     if let Some(mats) = res["materials"].as_array_mut() {
         for (m, sl) in mats.iter_mut().zip(slots) {
             if sl.src == "human" {
@@ -384,7 +589,16 @@ pub fn slot_materials(p4k: &P4k, items: &ItemMaterials, slots: &[Slot], palette:
 mod tests {
     #[test]
     fn a_skinned_piece_on_its_own_stands_on_its_origin() {
-        let mut parts = vec![super::ScenePart { name: String::new(), verts: vec![[1.0, 2.0, 1.0], [3.0, 4.0, 1.5]], tris: vec![], uv: vec![], slot: 0, nrm: vec![], tan: vec![], vc: vec![] }];
+        let mut parts = vec![super::ScenePart {
+            name: String::new(),
+            verts: vec![[1.0, 2.0, 1.0], [3.0, 4.0, 1.5]],
+            tris: vec![],
+            uv: vec![],
+            slot: 0,
+            nrm: vec![],
+            tan: vec![],
+            vc: vec![],
+        }];
         super::lay_down(&mut parts);
         assert_eq!(parts[0].verts, [[-1.0, -1.0, 0.0], [1.0, 1.0, 0.5]]);
     }
@@ -406,13 +620,19 @@ mod tests {
         let skin = |fin: f64| json!({"color": [fin], "skin": {"tone": {"fin": [fin]}}});
         let mut mats = json!({"materials": [{"color": [1.0]}, skin(0.4), skin(0.1)]});
         match_skin_tone(&mut mats);
-        assert_eq!(mats, json!({"materials": [{"color": [1.0]}, skin(0.4), skin(0.4)]}));
+        assert_eq!(
+            mats,
+            json!({"materials": [{"color": [1.0]}, skin(0.4), skin(0.4)]})
+        );
     }
 
     #[test]
     fn loadout_items_in_document_order() {
         let xml = br#"<Loadout><Items><Item portName="a" itemName="necksock"/><Item portName="Armor_Arms" itemName="arms_01"><Items><Item portName="x" itemName="glove"/></Items></Item><Item portName="empty"/></Items></Loadout>"#;
-        assert_eq!(loadout_item_names(xml), vec!["necksock", "arms_01", "glove"]);
+        assert_eq!(
+            loadout_item_names(xml),
+            vec!["necksock", "arms_01", "glove"]
+        );
         assert!(loadout_item_names(b"not xml").is_empty());
         assert_eq!(att_src(&None), "att:");
         assert_eq!(att_src(&Some("brand/x".into())), "att:brand/x");

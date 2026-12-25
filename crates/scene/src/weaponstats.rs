@@ -24,7 +24,14 @@ use crate::dynv::*;
 use crate::itemmaterials::ItemMaterials;
 use crate::itemstats::{comp, damage, dsum, ItemStats, DAMAGE_TYPES};
 
-pub const NEUTRAL_ADDITIVE: [&str; 6] = ["additiveModifier", "fireRate", "pellets", "burstShots", "ammoCost", "uiReticleIndex"];
+pub const NEUTRAL_ADDITIVE: [&str; 6] = [
+    "additiveModifier",
+    "fireRate",
+    "pellets",
+    "burstShots",
+    "ammoCost",
+    "uiReticleIndex",
+];
 /// (path below `modifier.weaponStats.`, label, kind)
 pub const MOD_LABELS: [(&str, &str, &str); 21] = [
     ("damageMultiplier", "Damage", "x"),
@@ -36,13 +43,33 @@ pub const MOD_LABELS: [(&str, &str, &str); 21] = [
     ("soundRadiusMultiplier", "Sound radius", "x"),
     ("spreadModifier.minMultiplier", "Spread (min)", "x"),
     ("spreadModifier.maxMultiplier", "Spread (max)", "x"),
-    ("spreadModifier.firstAttackMultiplier", "Spread (first shot)", "x"),
-    ("spreadModifier.attackMultiplier", "Spread (growth per shot)", "x"),
+    (
+        "spreadModifier.firstAttackMultiplier",
+        "Spread (first shot)",
+        "x",
+    ),
+    (
+        "spreadModifier.attackMultiplier",
+        "Spread (growth per shot)",
+        "x",
+    ),
     ("spreadModifier.decayMultiplier", "Spread (recovery)", "x"),
     ("spreadModifier.additiveModifier", "Spread (added)", "+"),
-    ("recoilModifier.aimRecoilModifier.curveRecoil.pitchMaxDegreesModifier", "Aim recoil (pitch)", "x"),
-    ("recoilModifier.aimRecoilModifier.curveRecoil.yawMaxDegreesModifier", "Aim recoil (yaw)", "x"),
-    ("recoilModifier.curveRecoil.positionModifiers.yMaxValueModifier", "Hand kick", "x"),
+    (
+        "recoilModifier.aimRecoilModifier.curveRecoil.pitchMaxDegreesModifier",
+        "Aim recoil (pitch)",
+        "x",
+    ),
+    (
+        "recoilModifier.aimRecoilModifier.curveRecoil.yawMaxDegreesModifier",
+        "Aim recoil (yaw)",
+        "x",
+    ),
+    (
+        "recoilModifier.curveRecoil.positionModifiers.yMaxValueModifier",
+        "Hand kick",
+        "x",
+    ),
     ("recoilModifier.decayMultiplier", "Recoil recovery", "x"),
     ("aimModifier.zoomScale", "Zoom", "x"),
     ("aimModifier.zoomTimeScale", "Zoom time", "x"),
@@ -118,7 +145,11 @@ pub fn classify_damage(dmg: &[(String, f64)]) -> Value {
     }
     let idx = |t: &str| DAMAGE_TYPES.iter().position(|x| *x == t).unwrap();
     let mut types: Vec<(&str, f64)> = vals.clone();
-    types.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(idx(a.0).cmp(&idx(b.0))));
+    types.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(idx(a.0).cmp(&idx(b.0)))
+    });
     let mut values = Map::new();
     for (t, v) in &types {
         values.insert((*t).into(), json!(round_dp(*v, 3)));
@@ -134,11 +165,16 @@ pub fn dmg_vec(d: &[(&str, f64)]) -> Vec<(String, f64)> {
 pub fn humanize(path: &str) -> String {
     let mut parts = vec![];
     for seg in path.split('.') {
-        let seg = seg.strip_suffix("Multiplier").or_else(|| seg.strip_suffix("Modifier")).unwrap_or(seg);
+        let seg = seg
+            .strip_suffix("Multiplier")
+            .or_else(|| seg.strip_suffix("Modifier"))
+            .unwrap_or(seg);
         let mut out = String::new();
         let mut prev: Option<char> = None;
         for c in seg.chars() {
-            if c.is_ascii_uppercase() && prev.is_some_and(|p| p.is_ascii_lowercase() || p.is_ascii_digit()) {
+            if c.is_ascii_uppercase()
+                && prev.is_some_and(|p| p.is_ascii_lowercase() || p.is_ascii_digit())
+            {
                 out.push(' ');
             }
             out.push(c);
@@ -162,7 +198,10 @@ fn capitalize(s: &str) -> String {
 
 fn comparer_mode(mode: &Value) -> Option<i64> {
     match mode {
-        Value::String(n) => ["Equal", "Greater", "Less", "GreaterOrEqual", "LessOrEqual"].iter().position(|x| x == n).map(|i| i as i64),
+        Value::String(n) => ["Equal", "Greater", "Less", "GreaterOrEqual", "LessOrEqual"]
+            .iter()
+            .position(|x| x == n)
+            .map(|i| i as i64),
         Value::Number(n) => {
             let x = n.as_f64()?;
             if x.fract() == 0.0 && (0.0..5.0).contains(&x) {
@@ -189,7 +228,9 @@ fn met(mode: &Value, level: f64, value: f64) -> bool {
 /// Ship guns lack the carryable component of personal weapons (EMPIRICAL); the engine multiplies a ship weapon's shot heat by
 /// `heatGenerationMultiplier` but not a personal weapon's (CONFIRMED).
 fn is_ship_weapon(data: &Value) -> bool {
-    !arr(g(data, "Components")).iter().any(|c| c.is_object() && struct_of(c) == "SEntityComponentCarryableParams")
+    !arr(g(data, "Components"))
+        .iter()
+        .any(|c| c.is_object() && struct_of(c) == "SEntityComponentCarryableParams")
 }
 
 type Stage = ([Option<f64>; 4], String);
@@ -205,7 +246,11 @@ pub type AmmoSource = (Value, Option<Value>, Option<String>);
 
 impl<'a> WeaponStats<'a> {
     pub fn new(items: &'a ItemMaterials, stats: &'a ItemStats<'a>) -> Self {
-        WeaponStats { items, stats, mods: Mutex::new(HashMap::new()) }
+        WeaponStats {
+            items,
+            stats,
+            mods: Mutex::new(HashMap::new()),
+        }
     }
 
     // ---- attachments
@@ -214,7 +259,11 @@ impl<'a> WeaponStats<'a> {
         if let Some(v) = self.mods.lock().unwrap().get(cls) {
             return v.clone();
         }
-        let data = if cls.is_empty() { None } else { self.stats.record(cls, 10) };
+        let data = if cls.is_empty() {
+            None
+        } else {
+            self.stats.record(cls, 10)
+        };
         let flat = match data {
             Some(d) => {
                 let mc = comp(&d, "SWeaponModifierComponentParams");
@@ -226,7 +275,10 @@ impl<'a> WeaponStats<'a> {
             }
             None => vec![],
         };
-        self.mods.lock().unwrap().insert(cls.to_string(), flat.clone());
+        self.mods
+            .lock()
+            .unwrap()
+            .insert(cls.to_string(), flat.clone());
         flat
     }
 
@@ -268,12 +320,31 @@ impl<'a> WeaponStats<'a> {
     // ---- non-constant damage
     /// One fire action at heat level `h`: ([alpha, rate, dps, heat level per second], kind).
     #[allow(clippy::too_many_arguments)]
-    fn stage(&self, action: &Value, ammos: &Value, fc: &dyn Fn(&str) -> f64, hs: &[(String, f64)], h: f64, overheat: f64, ship: bool) -> Option<Stage> {
-        let kind = struct_of(action).replace("SWeaponAction", "").replace("Params", "").replace("Fire", "");
-        let mix = |key: &str, neutral: f64| neutral + (lookup(hs, key).unwrap_or(neutral) - neutral) * h;
-        let heat_mult = if ship { fc("heatGenerationMultiplier") * mix("heatGenerationMultiplier", 1.0) } else { 1.0 };
+    fn stage(
+        &self,
+        action: &Value,
+        ammos: &Value,
+        fc: &dyn Fn(&str) -> f64,
+        hs: &[(String, f64)],
+        h: f64,
+        overheat: f64,
+        ship: bool,
+    ) -> Option<Stage> {
+        let kind = struct_of(action)
+            .replace("SWeaponAction", "")
+            .replace("Params", "")
+            .replace("Fire", "");
+        let mix =
+            |key: &str, neutral: f64| neutral + (lookup(hs, key).unwrap_or(neutral) - neutral) * h;
+        let heat_mult = if ship {
+            fc("heatGenerationMultiplier") * mix("heatGenerationMultiplier", 1.0)
+        } else {
+            1.0
+        };
         if kind == "Beam" {
-            let dps = dsum(&damage(g(action, "damagePerSecond"))) * fc("damageMultiplier") * mix("damageMultiplier", 1.0);
+            let dps = dsum(&damage(g(action, "damagePerSecond")))
+                * fc("damageMultiplier")
+                * mix("damageMultiplier", 1.0);
             let hp = num(g(action, "heatPerSecond"));
             let heat = match hp {
                 Some(hp) if hp != 0.0 => hp * heat_mult / overheat,
@@ -287,7 +358,11 @@ impl<'a> WeaponStats<'a> {
             Some(r) if truthy(launch) => r,
             _ => return None,
         };
-        let ptype = if truthy(g(launch, "projectileType")) { s(g(launch, "projectileType")) } else { "Primary" };
+        let ptype = if truthy(g(launch, "projectileType")) {
+            s(g(launch, "projectileType"))
+        } else {
+            "Primary"
+        };
         let ammo = {
             let a = g(ammos, ptype);
             if truthy(a) {
@@ -300,16 +375,35 @@ impl<'a> WeaponStats<'a> {
         if per_hit.is_empty() {
             return None;
         }
-        let mult = if g(launch, "damageMultiplier").is_null() { 1.0 } else { f(g(launch, "damageMultiplier")) };
-        let pellets = if truthy(g(launch, "pelletCount")) { f(g(launch, "pelletCount")) } else { 1.0 };
-        let alpha = dsum(&per_hit) * pellets * mult * fc("damageMultiplier") * mix("damageMultiplier", 1.0);
-        let rate = (rate + fc("fireRate") + (mix("fireRate", 0.0)).trunc()) * fc("fireRateMultiplier") * mix("fireRateMultiplier", 1.0);
+        let mult = if g(launch, "damageMultiplier").is_null() {
+            1.0
+        } else {
+            f(g(launch, "damageMultiplier"))
+        };
+        let pellets = if truthy(g(launch, "pelletCount")) {
+            f(g(launch, "pelletCount"))
+        } else {
+            1.0
+        };
+        let alpha =
+            dsum(&per_hit) * pellets * mult * fc("damageMultiplier") * mix("damageMultiplier", 1.0);
+        let rate = (rate + fc("fireRate") + (mix("fireRate", 0.0)).trunc())
+            * fc("fireRateMultiplier")
+            * mix("fireRateMultiplier", 1.0);
         let hps = num(g(action, "heatPerShot"));
         let heat = match hps {
             Some(x) if x != 0.0 => x * rate / 60.0 * heat_mult / overheat,
             _ => 0.0,
         };
-        Some(([Some(alpha), Some(rate), Some(alpha * rate / 60.0), Some(heat)], kind))
+        Some((
+            [
+                Some(alpha),
+                Some(rate),
+                Some(alpha * rate / 60.0),
+                Some(heat),
+            ],
+            kind,
+        ))
     }
 
     /// `{'Primary': AmmoParams, 'Secondary': AmmoParams}` of the equipped magazine / the weapon's own container (a missing one is absent).
@@ -319,7 +413,11 @@ impl<'a> WeaponStats<'a> {
         if let Some(a) = ammo.filter(truthy) {
             out.insert("Primary".into(), a);
         }
-        if let Some(sec) = self.stats.rref(g(&cont, "secondaryAmmoParamsRecord"), 14).filter(truthy) {
+        if let Some(sec) = self
+            .stats
+            .rref(g(&cont, "secondaryAmmoParamsRecord"), 14)
+            .filter(truthy)
+        {
             out.insert("Secondary".into(), sec);
         }
         Value::Object(out)
@@ -335,12 +433,21 @@ impl<'a> WeaponStats<'a> {
     /// heatPerShot x (blended) shots/s with no cooling while firing; the conditions are tried in array order, first met wins, else the
     /// default action.  `{kind 'ramp', overheat, cooling, cool_delay, thresholds, stats, stages, curve: [[heat, alpha|None, rate|None,
     /// dps, heat level per second, stage index]...], t_overheat, t_switch}`; a switch is two curve rows at the same heat.
-    pub fn heat_curve(&self, data: &Value, classes: &[String], wc: &Value, steps: usize) -> Option<Value> {
+    pub fn heat_curve(
+        &self,
+        data: &Value,
+        classes: &[String],
+        wc: &Value,
+        steps: usize,
+    ) -> Option<Value> {
         let fas: Vec<&Value> = items(g(wc, "fireActions")).collect();
         let top = *fas.first()?;
         let fc = |p: &str| self.factor(classes, p);
         let heat_params = g(wc, "connectionParams");
-        let hs: Vec<(String, f64)> = flatten(g(heat_params, "heatStats")).into_iter().filter(|(k, v)| MOD_STATS.contains(&k.as_str()) && !is_neutral(k, *v)).collect();
+        let hs: Vec<(String, f64)> = flatten(g(heat_params, "heatStats"))
+            .into_iter()
+            .filter(|(k, v)| MOD_STATS.contains(&k.as_str()) && !is_neutral(k, *v))
+            .collect();
         let mut conds: Vec<(&Value, f64, &Value)> = vec![];
         let mut default: Option<&Value> = None;
         if struct_of(top) == "SWeaponActionDynamicConditionParams" {
@@ -348,7 +455,10 @@ impl<'a> WeaponStats<'a> {
                 let cond = g(c, "condition");
                 let cmp = g(cond, "comparer");
                 let bad_mode = comparer_mode(g(cmp, "mode")).is_none();
-                if struct_of(cond) != "SWeaponConditionHeatLevel" || bad_mode || !truthy(g(c, "weaponAction")) {
+                if struct_of(cond) != "SWeaponConditionHeatLevel"
+                    || bad_mode
+                    || !truthy(g(c, "weaponAction"))
+                {
                     return None;
                 }
                 conds.push((g(cmp, "mode"), f(g(cmp, "value")), g(c, "weaponAction")));
@@ -366,7 +476,9 @@ impl<'a> WeaponStats<'a> {
         };
         let ammos = self.ammos(data, classes);
         let sh = g(heat_params, "simplifiedHeatParams");
-        let over = num(g(sh, "overheatTemperature")).filter(|x| *x != 0.0).unwrap_or(100.0);
+        let over = num(g(sh, "overheatTemperature"))
+            .filter(|x| *x != 0.0)
+            .unwrap_or(100.0);
         let mut cuts: Vec<f64> = vec![0.0, 1.0];
         for (_, v, _) in &conds {
             if 0.0 < *v && *v < 1.0 && !cuts.contains(v) {
@@ -380,7 +492,10 @@ impl<'a> WeaponStats<'a> {
         for w in cuts.windows(2) {
             let (lo, hi) = (w[0], w[1]);
             let mid = (lo + hi) / 2.0;
-            let pick = conds.iter().find(|(m, v, _)| met(m, mid, *v)).map_or(default, |(_, _, a)| *a);
+            let pick = conds
+                .iter()
+                .find(|(m, v, _)| met(m, mid, *v))
+                .map_or(default, |(_, _, a)| *a);
             if pick.is_null() {
                 return None;
             }
@@ -390,14 +505,28 @@ impl<'a> WeaponStats<'a> {
                 let h = lo + (hi - lo) * i as f64 / n as f64;
                 let (row, kind) = self.stage(&act, &ammos, &fc, &hs, h, over, ship)?;
                 if i == 0 {
-                    let nm = if truthy(g(&act, "name")) { g(&act, "name").clone() } else { json!(kind) };
+                    let nm = if truthy(g(&act, "name")) {
+                        g(&act, "name").clone()
+                    } else {
+                        json!(kind)
+                    };
                     stages.push(json!({"name": nm, "kind": kind, "rate_scaled": row[1].is_some()}));
                 }
                 let r4 = |x: Option<f64>| x.map(|x| round_dp(x, 4));
-                curve.push([Some(round_dp(h, 4)), r4(row[0]), r4(row[1]), r4(row[2]), r4(row[3]), Some((stages.len() - 1) as f64)]);
+                curve.push([
+                    Some(round_dp(h, 4)),
+                    r4(row[0]),
+                    r4(row[1]),
+                    r4(row[2]),
+                    r4(row[3]),
+                    Some((stages.len() - 1) as f64),
+                ]);
             }
         }
-        let mut dps_set: Vec<u64> = curve.iter().map(|r| r[3].unwrap_or(f64::NAN).to_bits()).collect();
+        let mut dps_set: Vec<u64> = curve
+            .iter()
+            .map(|r| r[3].unwrap_or(f64::NAN).to_bits())
+            .collect();
         dps_set.sort_unstable();
         dps_set.dedup();
         if dps_set.len() < 2 {
@@ -411,7 +540,11 @@ impl<'a> WeaponStats<'a> {
             if b[0].unwrap() > a[0].unwrap() {
                 if let Some(tv) = t {
                     let rate = (a[4].unwrap() + b[4].unwrap()) / 2.0;
-                    t = if rate > 0.0 { Some(tv + (b[0].unwrap() - a[0].unwrap()) / rate) } else { None };
+                    t = if rate > 0.0 {
+                        Some(tv + (b[0].unwrap() - a[0].unwrap()) / rate)
+                    } else {
+                        None
+                    };
                 }
             }
             if !t_switch_set && a[5] != b[5] {
@@ -423,7 +556,23 @@ impl<'a> WeaponStats<'a> {
         for (k, v) in &hs {
             stats_o.insert(k.clone(), json!(round_dp(*v, 4)));
         }
-        let curve_j: Vec<Value> = curve.iter().map(|r| Value::Array(r.iter().enumerate().map(|(i, x)| if i == 5 { json!(x.unwrap() as i64) } else { jopt(*x) }).collect())).collect();
+        let curve_j: Vec<Value> = curve
+            .iter()
+            .map(|r| {
+                Value::Array(
+                    r.iter()
+                        .enumerate()
+                        .map(|(i, x)| {
+                            if i == 5 {
+                                json!(x.unwrap() as i64)
+                            } else {
+                                jopt(*x)
+                            }
+                        })
+                        .collect(),
+                )
+            })
+            .collect();
         Some(json!({
             "kind": "ramp", "overheat": over, "cooling": jopt(num(g(sh, "coolingPerSecond"))), "cool_delay": jopt(num(g(sh, "timeTillCoolingStarts"))),
             "ship": ship, "min_temperature": jopt(num(g(sh, "minTemperature"))), "fix_time": jopt(num(g(sh, "overheatFixTime"))),
@@ -441,7 +590,14 @@ impl<'a> WeaponStats<'a> {
     /// `maxChargeModifier` (a SWeaponStats) is blended with the fraction (multipliers 1 + (m-1) x fraction, additive terms truncated to int)
     /// when `interpolateChargeBonus` is set, else it is a STEP at fraction >= 1.  `fireOnlyOnFullCharge` = releasing early fizzles: damage
     /// is constant, the curve has one point.
-    pub fn charge_curve(&self, outer: &Value, inner: &Value, data: &Value, classes: &[String], points: usize) -> Option<Value> {
+    pub fn charge_curve(
+        &self,
+        outer: &Value,
+        inner: &Value,
+        data: &Value,
+        classes: &[String],
+        points: usize,
+    ) -> Option<Value> {
         let fc = |p: &str| self.factor(classes, p);
         let ammos = self.ammos(data, classes);
         let per_hit = damage(g(g(g(&ammos, "Primary"), "projectileParams"), "damage"));
@@ -452,32 +608,63 @@ impl<'a> WeaponStats<'a> {
             _ => return None,
         };
         let mm = flatten(g(outer, "maxChargeModifier"));
-        let modv: Vec<(String, f64)> = mm.into_iter().filter(|(k, v)| MOD_STATS.contains(&k.as_str()) && !is_neutral(k, *v)).collect();
+        let modv: Vec<(String, f64)> = mm
+            .into_iter()
+            .filter(|(k, v)| MOD_STATS.contains(&k.as_str()) && !is_neutral(k, *v))
+            .collect();
         let gated = truthy(g(outer, "fireOnlyOnFullCharge"));
         let interp = truthy(g(outer, "interpolateChargeBonus"));
         if modv.is_empty() && !gated {
             return None;
         }
-        let p0 = if truthy(g(launch, "pelletCount")) { f(g(launch, "pelletCount")) } else { 1.0 };
-        let m0 = if g(launch, "damageMultiplier").is_null() { 1.0 } else { f(g(launch, "damageMultiplier")) };
+        let p0 = if truthy(g(launch, "pelletCount")) {
+            f(g(launch, "pelletCount"))
+        } else {
+            1.0
+        };
+        let m0 = if g(launch, "damageMultiplier").is_null() {
+            1.0
+        } else {
+            f(g(launch, "damageMultiplier"))
+        };
         let md = |k: &str, d: f64| lookup(&modv, k).unwrap_or(d);
         let at = |c: f64| -> (f64, f64) {
             let dm = 1.0 + (md("damageMultiplier", 1.0) - 1.0) * c;
             let rm = 1.0 + (md("fireRateMultiplier", 1.0) - 1.0) * c;
-            let rate = ((rate0 + (md("fireRate", 0.0) * c).trunc()) * rm + fc("fireRate")) * fc("fireRateMultiplier");
-            (dsum(&per_hit) * (p0 + (md("pellets", 0.0) * c).trunc()) * m0 * dm * fc("damageMultiplier"), rate)
+            let rate = ((rate0 + (md("fireRate", 0.0) * c).trunc()) * rm + fc("fireRate"))
+                * fc("fireRateMultiplier");
+            (
+                dsum(&per_hit)
+                    * (p0 + (md("pellets", 0.0) * c).trunc())
+                    * m0
+                    * dm
+                    * fc("damageMultiplier"),
+                rate,
+            )
         };
         let pts: Vec<(f64, f64)> = if gated || modv.is_empty() {
             vec![(1.0, 1.0)]
         } else if interp {
-            (0..points).map(|i| (i as f64 / (points - 1) as f64, i as f64 / (points - 1) as f64)).collect()
+            (0..points)
+                .map(|i| {
+                    (
+                        i as f64 / (points - 1) as f64,
+                        i as f64 / (points - 1) as f64,
+                    )
+                })
+                .collect()
         } else {
             vec![(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)]
         };
         let mut curve = vec![];
         for (x, c) in pts {
             let (a, r) = at(c);
-            curve.push(json!([round_dp(x, 4), round_dp(a, 4), round_dp(r, 3), round_dp(a * r / 60.0, 3)]));
+            curve.push(json!([
+                round_dp(x, 4),
+                round_dp(a, 4),
+                round_dp(r, 3),
+                round_dp(a * r / 60.0, 3)
+            ]));
         }
         let mut mmod = Map::new();
         for (k, v) in &modv {
@@ -514,27 +701,64 @@ impl<'a> WeaponStats<'a> {
         if let Some(mut heat) = self.heat_curve(data, classes, wc, 20) {
             let rows = heat["curve"].as_array().unwrap().clone();
             let al: Vec<f64> = rows.iter().filter_map(|r| num(&r[1])).collect();
-            let dmax = rows.iter().map(|r| f(&r[3])).fold(f64::NEG_INFINITY, f64::max);
+            let dmax = rows
+                .iter()
+                .map(|r| f(&r[3]))
+                .fold(f64::NEG_INFINITY, f64::max);
             let o = heat.as_object_mut().unwrap();
             o.insert("mode".into(), json!(""));
             o.insert("alpha_min".into(), rows[0][1].clone());
-            o.insert("alpha_max".into(), if al.is_empty() { Value::Null } else { json!(al.iter().cloned().fold(f64::NEG_INFINITY, f64::max)) });
+            o.insert(
+                "alpha_max".into(),
+                if al.is_empty() {
+                    Value::Null
+                } else {
+                    json!(al.iter().cloned().fold(f64::NEG_INFINITY, f64::max))
+                },
+            );
             o.insert("dps_min".into(), rows[0][3].clone());
             o.insert("dps_max".into(), json!(dmax));
             out.push(heat);
         }
-        fn walk(me: &WeaponStats, fa: &Value, data: &Value, classes: &[String], out: &mut Vec<Value>) {
+        fn walk(
+            me: &WeaponStats,
+            fa: &Value,
+            data: &Value,
+            classes: &[String],
+            out: &mut Vec<Value>,
+        ) {
             match struct_of(fa) {
                 "SWeaponActionFireChargedParams" => {
-                    if let Some(mut m) = me.charge_curve(fa, g(fa, "weaponAction"), data, classes, 11) {
+                    if let Some(mut m) =
+                        me.charge_curve(fa, g(fa, "weaponAction"), data, classes, 11)
+                    {
                         let c = m["curve"].as_array().unwrap().clone();
                         let gated = truthy(&m["gated"]);
-                        let cyc = if gated { 0.0 } else { f(&m["charge_time"]) + num(&m["cooldown"]).unwrap_or(0.0) };
+                        let cyc = if gated {
+                            0.0
+                        } else {
+                            f(&m["charge_time"]) + num(&m["cooldown"]).unwrap_or(0.0)
+                        };
                         let last = c.last().unwrap();
-                        let alt = if cyc > 0.0 { json!(round_dp(f(&last[1]) / cyc, 3)) } else { last[3].clone() };
-                        let dmax = if f(&c[0][3]) >= f(&alt) { c[0][3].clone() } else { alt };
+                        let alt = if cyc > 0.0 {
+                            json!(round_dp(f(&last[1]) / cyc, 3))
+                        } else {
+                            last[3].clone()
+                        };
+                        let dmax = if f(&c[0][3]) >= f(&alt) {
+                            c[0][3].clone()
+                        } else {
+                            alt
+                        };
                         let o = m.as_object_mut().unwrap();
-                        o.insert("mode".into(), if truthy(g(fa, "name")) { g(fa, "name").clone() } else { json!("") });
+                        o.insert(
+                            "mode".into(),
+                            if truthy(g(fa, "name")) {
+                                g(fa, "name").clone()
+                            } else {
+                                json!("")
+                            },
+                        );
                         o.insert("alpha_min".into(), c[0][1].clone());
                         o.insert("alpha_max".into(), last[1].clone());
                         o.insert("dps_min".into(), c[0][3].clone());
@@ -566,7 +790,11 @@ impl<'a> WeaponStats<'a> {
             if let Some(d) = st.record(c, 6).filter(truthy) {
                 let cont = comp(&d, "SAmmoContainerComponentParams");
                 if truthy(cont) {
-                    return (cont.clone(), st.rref(g(cont, "ammoParamsRecord"), 14), Some(c.clone()));
+                    return (
+                        cont.clone(),
+                        st.rref(g(cont, "ammoParamsRecord"), 14),
+                        Some(c.clone()),
+                    );
                 }
             }
         }
@@ -614,15 +842,30 @@ impl<'a> WeaponStats<'a> {
             return dmg_vec(&per_hit);
         }
         let launch = g(modes[0].1, "launchParams");
-        let k = (if truthy(g(launch, "pelletCount")) { f(g(launch, "pelletCount")) } else { 1.0 })
-            * (if g(launch, "damageMultiplier").is_null() { 1.0 } else { f(g(launch, "damageMultiplier")) });
-        per_hit.iter().map(|(t, v)| (t.to_string(), v * k)).collect()
+        let k = (if truthy(g(launch, "pelletCount")) {
+            f(g(launch, "pelletCount"))
+        } else {
+            1.0
+        }) * (if g(launch, "damageMultiplier").is_null() {
+            1.0
+        } else {
+            f(g(launch, "damageMultiplier"))
+        });
+        per_hit
+            .iter()
+            .map(|(t, v)| (t.to_string(), v * k))
+            .collect()
     }
 
     /// Numbers of the weapon with the attachments `classes` on it: rate, alpha, dps, speed, range, ammo, spread_min, spread_max,
     /// recoil_mm, aim_recoil, zoom, ammo_cost, heat, mass, falloff_start, falloff_per_m (keys without data are absent).  The first
     /// fire action is the primary mode.
-    pub fn metrics(&self, cls: &str, classes: &[String], data: Option<&Value>) -> Map<String, Value> {
+    pub fn metrics(
+        &self,
+        cls: &str,
+        classes: &[String],
+        data: Option<&Value>,
+    ) -> Map<String, Value> {
         let st = self.stats;
         let owned;
         let data: &Value = match data {
@@ -641,7 +884,10 @@ impl<'a> WeaponStats<'a> {
         let wc = comp(data, "SCItemWeaponComponentParams");
         let mut out = Map::new();
         if truthy(data) {
-            let m = g(g(comp(data, "SEntityPhysicsControllerParams"), "PhysType"), "Mass");
+            let m = g(
+                g(comp(data, "SEntityPhysicsControllerParams"), "PhysType"),
+                "Mass",
+            );
             if num(m).is_some_and(|x| x != 0.0) {
                 out.insert("mass".into(), json!(round_dp(f(m), 3)));
             }
@@ -657,25 +903,54 @@ impl<'a> WeaponStats<'a> {
         let per_hit = damage(g(proj, "damage"));
         if let Some((_outer, fa)) = modes.first() {
             let launch = g(fa, "launchParams");
-            let pellets = if truthy(g(launch, "pelletCount")) { f(g(launch, "pelletCount")) } else { 1.0 };
-            let mult = if g(launch, "damageMultiplier").is_null() { 1.0 } else { f(g(launch, "damageMultiplier")) };
+            let pellets = if truthy(g(launch, "pelletCount")) {
+                f(g(launch, "pelletCount"))
+            } else {
+                1.0
+            };
+            let mult = if g(launch, "damageMultiplier").is_null() {
+                1.0
+            } else {
+                f(g(launch, "damageMultiplier"))
+            };
             if let Some(rate) = num(g(fa, "fireRate")) {
-                out.insert("rate".into(), json!(round_dp((rate + fc("fireRate")) * fc("fireRateMultiplier"), 3)));
+                out.insert(
+                    "rate".into(),
+                    json!(round_dp(
+                        (rate + fc("fireRate")) * fc("fireRateMultiplier"),
+                        3
+                    )),
+                );
             }
             if !per_hit.is_empty() {
                 // a Parallel first action (Tripledown: three barrels, `weaponActions`) fires all its children on one pull: the pull's alpha is their sum
                 let first_top = arr(g(wc, "fireActions")).iter().find(|a| truthy(a));
                 // likewise a personal weapon's `Automatically` Sequence (Deadrig "Burst": two barrels, one pull runs every entry; INFERRED, the lab fires them together)
-                let pers = s(g(g(comp(data, "SAttachableComponentParams"), "AttachDef"), "Type")) == "WeaponPersonal";
-                let seq = first_top.filter(|a| pers && struct_of(a) == "SWeaponActionSequenceParams" && s(g(a, "mode")) == "Automatically");
+                let pers = s(g(
+                    g(comp(data, "SAttachableComponentParams"), "AttachDef"),
+                    "Type",
+                )) == "WeaponPersonal";
+                let seq = first_top.filter(|a| {
+                    pers && struct_of(a) == "SWeaponActionSequenceParams"
+                        && s(g(a, "mode")) == "Automatically"
+                });
                 // only when the entries are the same shot (rate, pellets, multiplier, ammo cost: the lab's `volley` rule, spread may differ); otherwise the first entry stands for the mode
                 let sig = |e: &Value| {
                     let a = g(e, "weaponAction");
                     let l = g(a, "launchParams");
-                    format!("{:?}|{:?}|{:?}|{:?}", g(a, "fireRate"), g(l, "pelletCount"), g(l, "damageMultiplier"), g(l, "ammoCost"))
+                    format!(
+                        "{:?}|{:?}|{:?}|{:?}",
+                        g(a, "fireRate"),
+                        g(l, "pelletCount"),
+                        g(l, "damageMultiplier"),
+                        g(l, "ammoCost")
+                    )
                 };
                 let same = seq.is_some_and(|a| {
-                    let es: Vec<&Value> = arr(g(a, "sequenceEntries")).iter().filter(|e| truthy(e) && truthy(g(e, "weaponAction"))).collect();
+                    let es: Vec<&Value> = arr(g(a, "sequenceEntries"))
+                        .iter()
+                        .filter(|e| truthy(e) && truthy(g(e, "weaponAction")))
+                        .collect();
                     es.len() > 1 && es.iter().all(|e| sig(e) == sig(es[0]))
                 });
                 let par: f64 = if let (Some(a), true) = (seq, same) {
@@ -685,22 +960,28 @@ impl<'a> WeaponStats<'a> {
                         .map(|e| {
                             let l = g(g(g(e, "weaponAction"), "launchParams"), "pelletCount");
                             let m = g(g(g(e, "weaponAction"), "launchParams"), "damageMultiplier");
-                            let reps = if truthy(g(e, "repetitions")) { f(g(e, "repetitions")).max(1.0) } else { 1.0 };
-                            reps * (if truthy(l) { f(l) } else { 1.0 }) * (if m.is_null() { 1.0 } else { f(m) })
+                            let reps = if truthy(g(e, "repetitions")) {
+                                f(g(e, "repetitions")).max(1.0)
+                            } else {
+                                1.0
+                            };
+                            reps * (if truthy(l) { f(l) } else { 1.0 })
+                                * (if m.is_null() { 1.0 } else { f(m) })
                         })
                         .sum()
                 } else {
                     match first_top.filter(|a| struct_of(a) == "SWeaponActionParallelParams") {
-                    Some(a) => arr(g(a, "weaponActions"))
-                        .iter()
-                        .filter(|c| truthy(c))
-                        .map(|c| {
-                            let l = g(g(c, "launchParams"), "pelletCount");
-                            let m = g(g(c, "launchParams"), "damageMultiplier");
-                            (if truthy(l) { f(l) } else { 1.0 }) * (if m.is_null() { 1.0 } else { f(m) })
-                        })
-                        .sum(),
-                    None => pellets * mult,
+                        Some(a) => arr(g(a, "weaponActions"))
+                            .iter()
+                            .filter(|c| truthy(c))
+                            .map(|c| {
+                                let l = g(g(c, "launchParams"), "pelletCount");
+                                let m = g(g(c, "launchParams"), "damageMultiplier");
+                                (if truthy(l) { f(l) } else { 1.0 })
+                                    * (if m.is_null() { 1.0 } else { f(m) })
+                            })
+                            .sum(),
+                        None => pellets * mult,
                     }
                 };
                 let alpha = round_dp(dsum(&per_hit) * par * fc("damageMultiplier"), 4);
@@ -712,21 +993,61 @@ impl<'a> WeaponStats<'a> {
             let sp = g(launch, "spreadParams");
             if truthy(sp) {
                 let add = fc("spreadModifier.additiveModifier");
-                out.insert("spread_min".into(), json!(round_dp(f(g(sp, "min")) * fc("spreadModifier.minMultiplier") + add, 4)));
-                out.insert("spread_max".into(), json!(round_dp(f(g(sp, "max")) * fc("spreadModifier.maxMultiplier") + add, 4)));
+                out.insert(
+                    "spread_min".into(),
+                    json!(round_dp(
+                        f(g(sp, "min")) * fc("spreadModifier.minMultiplier") + add,
+                        4
+                    )),
+                );
+                out.insert(
+                    "spread_max".into(),
+                    json!(round_dp(
+                        f(g(sp, "max")) * fc("spreadModifier.maxMultiplier") + add,
+                        4
+                    )),
+                );
             }
             if num(g(launch, "ammoCost")).is_some() {
                 out.insert("ammo_cost".into(), g(launch, "ammoCost").clone());
             }
             if num(g(fa, "heatPerShot")).is_some_and(|x| x != 0.0) {
-                out.insert("heat".into(), json!(round_dp(f(g(fa, "heatPerShot")) * fc("heatGenerationMultiplier"), 4)));
+                out.insert(
+                    "heat".into(),
+                    json!(round_dp(
+                        f(g(fa, "heatPerShot")) * fc("heatGenerationMultiplier"),
+                        4
+                    )),
+                );
             }
-            let rec = if truthy(g(fa, "recoil")) { st.rref(g(fa, "recoil"), 8) } else { None }.unwrap_or(Value::Null);
-            let kick = g(g(g(g(&rec, "weaponProceduralHandsRecoil"), "curveRecoil"), "positionCurves"), "yMaxValue");
+            let rec = if truthy(g(fa, "recoil")) {
+                st.rref(g(fa, "recoil"), 8)
+            } else {
+                None
+            }
+            .unwrap_or(Value::Null);
+            let kick = g(
+                g(
+                    g(g(&rec, "weaponProceduralHandsRecoil"), "curveRecoil"),
+                    "positionCurves",
+                ),
+                "yMaxValue",
+            );
             if num(kick).is_some_and(|x| x != 0.0) {
-                out.insert("recoil_mm".into(), json!(round_dp(f(kick).abs() * 1000.0 * fc("recoilModifier.curveRecoil.positionModifiers.yMaxValueModifier"), 3)));
+                out.insert(
+                    "recoil_mm".into(),
+                    json!(round_dp(
+                        f(kick).abs()
+                            * 1000.0
+                            * fc("recoilModifier.curveRecoil.positionModifiers.yMaxValueModifier"),
+                        3
+                    )),
+                );
             }
-            let at = s(g(g(comp(data, "SAttachableComponentParams"), "AttachDef"), "Type"));
+            let at = s(g(
+                g(comp(data, "SAttachableComponentParams"), "AttachDef"),
+                "Type",
+            ));
             if truthy(&rec) && truthy(g(fa, "recoil")) && at == "WeaponPersonal" {
                 // Crafting-only factor cards (neutral 1.0): GPP_Weapon_Recoil_Handling / _Smoothness (CONFIRMED).
                 out.insert("recoil_handling".into(), json!(1.0));
@@ -734,13 +1055,32 @@ impl<'a> WeaponStats<'a> {
             }
         }
         let pm = fc(AIM_PITCH);
-        let at = s(g(g(comp(data, "SAttachableComponentParams"), "AttachDef"), "Type"));
+        let at = s(g(
+            g(comp(data, "SAttachableComponentParams"), "AttachDef"),
+            "Type",
+        ));
         let fps = at == "WeaponPersonal"; // baseline 1.0 so that attachments show as deltas, not as 'new'
-        let detail = if fps { self.recoil_detail(cls, classes, Some(data)) } else { None };
-        let pitch = detail.as_ref().and_then(|d| arr(g(d, "rows")).iter().find(|r| s(g(r, "id")) == "aim_pitch"));
+        let detail = if fps {
+            self.recoil_detail(cls, classes, Some(data))
+        } else {
+            None
+        };
+        let pitch = detail.as_ref().and_then(|d| {
+            arr(g(d, "rows"))
+                .iter()
+                .find(|r| s(g(r, "id")) == "aim_pitch")
+        });
         if pitch.is_some_and(|p| truthy(g(p, "base"))) {
-            out.insert("aim_recoil_deg".into(), json!(round_dp(f(g(pitch.unwrap(), "value")), 4)));
-        } else if fps || classes.iter().any(|c| lookup(&self.modifier(c), AIM_PITCH).is_some()) || pm != 1.0 {
+            out.insert(
+                "aim_recoil_deg".into(),
+                json!(round_dp(f(g(pitch.unwrap(), "value")), 4)),
+            );
+        } else if fps
+            || classes
+                .iter()
+                .any(|c| lookup(&self.modifier(c), AIM_PITCH).is_some())
+            || pm != 1.0
+        {
             out.insert("aim_recoil".into(), json!(round_dp(pm, 4)));
         }
         if detail.is_some() && fps {
@@ -748,7 +1088,9 @@ impl<'a> WeaponStats<'a> {
         }
         let mut zoom = 1.0;
         for c in classes {
-            if let Some(z) = lookup(&self.modifier(c), "aimModifier.zoomScale").filter(|z| *z != 0.0) {
+            if let Some(z) =
+                lookup(&self.modifier(c), "aimModifier.zoomScale").filter(|z| *z != 0.0)
+            {
                 zoom *= z;
             }
         }
@@ -769,10 +1111,22 @@ impl<'a> WeaponStats<'a> {
             let start = damage(g(drop, "damageDropMinDistance"));
             let per_m = damage(g(drop, "damageDropPerMeter"));
             if !start.is_empty() {
-                out.insert("falloff_start".into(), json!(round_dp(start.iter().map(|x| x.1).fold(f64::NEG_INFINITY, f64::max), 3)));
+                out.insert(
+                    "falloff_start".into(),
+                    json!(round_dp(
+                        start.iter().map(|x| x.1).fold(f64::NEG_INFINITY, f64::max),
+                        3
+                    )),
+                );
             }
             if !per_m.is_empty() {
-                out.insert("falloff_per_m".into(), json!(round_dp(per_m.iter().map(|x| x.1).fold(f64::NEG_INFINITY, f64::max), 5)));
+                out.insert(
+                    "falloff_per_m".into(),
+                    json!(round_dp(
+                        per_m.iter().map(|x| x.1).fold(f64::NEG_INFINITY, f64::max),
+                        5
+                    )),
+                );
             }
         }
         if truthy(&cont) && truthy(g(&cont, "maxAmmoCount")) {
@@ -786,7 +1140,16 @@ impl<'a> WeaponStats<'a> {
     /// multiplicative, neutral 1.0): kick -> hands position / rotation max values, handling -> aim yaw / pitch max degrees + aim noise
     /// yaw / pitch / roll max, smooth -> the 12 head-recoil offset / noise floats.
     #[allow(clippy::type_complexity)]
-    fn recoil_rows() -> Vec<(String, &'static str, String, &'static str, &'static str, String, String, f64)> {
+    fn recoil_rows() -> Vec<(
+        String,
+        &'static str,
+        String,
+        &'static str,
+        &'static str,
+        String,
+        String,
+        f64,
+    )> {
         let mut rows = vec![];
         let hands = "weaponProceduralHandsRecoil.curveRecoil.";
         for ax in ["x", "y", "z"] {
@@ -797,7 +1160,10 @@ impl<'a> WeaponStats<'a> {
                 "mm",
                 "kick",
                 format!("{}positionCurves.{}MaxValue", hands, ax),
-                format!("recoilModifier.curveRecoil.positionModifiers.{}MaxValueModifier", ax),
+                format!(
+                    "recoilModifier.curveRecoil.positionModifiers.{}MaxValueModifier",
+                    ax
+                ),
                 1000.0,
             ));
         }
@@ -809,14 +1175,26 @@ impl<'a> WeaponStats<'a> {
                 "",
                 "kick",
                 format!("{}rotationCurves.{}MaxValue", hands, ax),
-                format!("recoilModifier.curveRecoil.rotationModifiers.{}MaxValueModifier", ax),
+                format!(
+                    "recoilModifier.curveRecoil.rotationModifiers.{}MaxValueModifier",
+                    ax
+                ),
                 1.0,
             ));
         }
         let aim = "weaponProceduralAimRecoil.curveAimRecoil.";
         let am = "recoilModifier.aimRecoilModifier.curveRecoil.";
         for k in ["yaw", "pitch"] {
-            rows.push((format!("aim_{}", k), "Aim recoil", format!("{} max", k), "deg", "handling", format!("{}{}MaxDegrees", aim, k), format!("{}{}MaxDegreesModifier", am, k), 1.0));
+            rows.push((
+                format!("aim_{}", k),
+                "Aim recoil",
+                format!("{} max", k),
+                "deg",
+                "handling",
+                format!("{}{}MaxDegrees", aim, k),
+                format!("{}{}MaxDegreesModifier", am, k),
+                1.0,
+            ));
         }
         for ax in ["yaw", "pitch", "roll"] {
             rows.push((
@@ -866,7 +1244,12 @@ impl<'a> WeaponStats<'a> {
     /// crafted factor of `prop`).  Rows whose DataCore base is 0 are kept unless the whole group is 0.  EMPIRICAL (218 FPS weapons with a
     /// recoil record): 198 have non-zero hands / aim curve values, 183 non-zero head values; the rest use the legacy non-curve recoil
     /// fields, which the crafted factors do not touch (INFERRED).
-    pub fn recoil_detail(&self, cls: &str, classes: &[String], data: Option<&Value>) -> Option<Value> {
+    pub fn recoil_detail(
+        &self,
+        cls: &str,
+        classes: &[String],
+        data: Option<&Value>,
+    ) -> Option<Value> {
         let st = self.stats;
         let owned;
         let data: &Value = match data {
@@ -877,7 +1260,11 @@ impl<'a> WeaponStats<'a> {
             }
         };
         let wc = comp(data, "SCItemWeaponComponentParams");
-        let modes = if truthy(wc) { ItemStats::modes(wc) } else { vec![] };
+        let modes = if truthy(wc) {
+            ItemStats::modes(wc)
+        } else {
+            vec![]
+        };
         let rec = match modes.first() {
             Some((_, inner)) if truthy(g(inner, "recoil")) => st.rref(g(inner, "recoil"), 8),
             _ => None,
@@ -888,7 +1275,11 @@ impl<'a> WeaponStats<'a> {
         for (rid, group, label, unit, prop, path, mpath, scale) in Self::recoil_rows() {
             let mut v = &rec;
             for part in path.split('.') {
-                v = if v.is_object() { g(v, part) } else { &Value::Null };
+                v = if v.is_object() {
+                    g(v, part)
+                } else {
+                    &Value::Null
+                };
             }
             let Some(x) = num(v) else { continue };
             let base = x * scale;
@@ -899,10 +1290,19 @@ impl<'a> WeaponStats<'a> {
             }
             rows.push(json!({"id": rid, "group": group, "label": label, "unit": unit, "prop": prop, "base": round_dp(base, 5), "value": round_dp(val, 5)}));
         }
-        let on = |gname: &str| groups.iter().find(|(k, _)| *k == gname).is_some_and(|x| x.1);
+        let on = |gname: &str| {
+            groups
+                .iter()
+                .find(|(k, _)| *k == gname)
+                .is_some_and(|x| x.1)
+        };
         let rows: Vec<Value> = rows.into_iter().filter(|r| on(s(g(r, "group")))).collect();
         let mut notes = vec![];
-        for (gname, prop) in [("Hand kick", "Recoil kick"), ("Aim recoil", "Recoil handling"), ("Head recoil", "Recoil smoothness")] {
+        for (gname, prop) in [
+            ("Hand kick", "Recoil kick"),
+            ("Aim recoil", "Recoil handling"),
+            ("Head recoil", "Recoil smoothness"),
+        ] {
             if !on(gname) {
                 notes.push(format!("{}: the DataCore record has no curve values (legacy recoil model), so crafted {} has nothing to scale.", gname, prop));
             }
@@ -915,7 +1315,9 @@ impl<'a> WeaponStats<'a> {
     /// ammo container of its own, plus the melee and item sections.
     pub fn sections(&self, cls: &str, classes: &[String]) -> Vec<Value> {
         let st = self.stats;
-        let Some(mut data) = st.record(cls, 14) else { return vec![] };
+        let Some(mut data) = st.record(cls, 14) else {
+            return vec![];
+        };
         if comp(&data, "SAmmoContainerComponentParams").is_null() {
             let (cont, _a, _s) = self.ammo_source(&data, classes);
             if truthy(&cont) {
@@ -930,13 +1332,27 @@ impl<'a> WeaponStats<'a> {
         if comp(&data, "SCItemWeaponComponentParams").is_null() {
             secs.extend(self.melee_section(&data));
         }
-        let phys = g(g(comp(&data, "SEntityPhysicsControllerParams"), "PhysType"), "Mass");
+        let phys = g(
+            g(comp(&data, "SEntityPhysicsControllerParams"), "PhysType"),
+            "Mass",
+        );
         let health = comp(&data, "SHealthComponentParams");
         secs.extend(section(
             "Item",
             vec![
-                if num(phys).is_some_and(|x| x != 0.0) { Some(row2("Mass", json!(round_dp(f(phys), 3)), "kg")) } else { None },
-                Some(row1("Health", if truthy(health) { g(health, "Health").clone() } else { Value::Null })),
+                if num(phys).is_some_and(|x| x != 0.0) {
+                    Some(row2("Mass", json!(round_dp(f(phys), 3)), "kg"))
+                } else {
+                    None
+                },
+                Some(row1(
+                    "Health",
+                    if truthy(health) {
+                        g(health, "Health").clone()
+                    } else {
+                        Value::Null
+                    },
+                )),
             ],
         ));
         secs.extend(st.distortion(&data).into_iter().flatten());
@@ -949,14 +1365,31 @@ impl<'a> WeaponStats<'a> {
         if !truthy(mc) {
             return None;
         }
-        let scalars: Map<String, Value> = mc.as_object()?.iter().filter(|(_, x)| !x.is_object() && !x.is_array()).map(|(k, x)| (k.clone(), x.clone())).collect();
-        let mut rows: Vec<Option<Value>> = flatten(&Value::Object(scalars)).into_iter().map(|(k, v)| Some(row1(&capitalize(&humanize(&k)), json!(v)))).collect();
+        let scalars: Map<String, Value> = mc
+            .as_object()?
+            .iter()
+            .filter(|(_, x)| !x.is_object() && !x.is_array())
+            .map(|(k, x)| (k.clone(), x.clone()))
+            .collect();
+        let mut rows: Vec<Option<Value>> = flatten(&Value::Object(scalars))
+            .into_iter()
+            .map(|(k, v)| Some(row1(&capitalize(&humanize(&k)), json!(v))))
+            .collect();
         let fld = g(mc, "meleeCombatConfig");
         if truthy(fld) {
             if let Some(r) = self.stats.rref(fld, 6).filter(truthy) {
-                let mut dmg: Vec<(String, f64)> = flatten(&r).into_iter().filter(|(k, v)| k.rsplit('.').next().unwrap().starts_with("Damage") && *v != 0.0).collect();
+                let mut dmg: Vec<(String, f64)> = flatten(&r)
+                    .into_iter()
+                    .filter(|(k, v)| {
+                        k.rsplit('.').next().unwrap().starts_with("Damage") && *v != 0.0
+                    })
+                    .collect();
                 dmg.sort_by(|a, b| a.0.cmp(&b.0));
-                rows.extend(dmg.into_iter().take(12).map(|(k, v)| Some(row1(&capitalize(&humanize(&k)), json!(v)))));
+                rows.extend(
+                    dmg.into_iter()
+                        .take(12)
+                        .map(|(k, v)| Some(row1(&capitalize(&humanize(&k)), json!(v)))),
+                );
             }
         }
         section("Melee", rows)
@@ -972,7 +1405,11 @@ impl<'a> WeaponStats<'a> {
                     rows.push(Some(row(&label, ch["value"].clone(), "terms", "", "")));
                 } else {
                     let v = f(&ch["value"]);
-                    let val = if s(&ch["kind"]) == "x" { format!("x{}", fmt_g(v, 3)) } else { fmt_gs(v, 3) };
+                    let val = if s(&ch["kind"]) == "x" {
+                        format!("x{}", fmt_g(v, 3))
+                    } else {
+                        fmt_gs(v, 3)
+                    };
                     rows.push(Some(row(&label, json!(val), "", "", s(g(p, "name")))));
                 }
             }

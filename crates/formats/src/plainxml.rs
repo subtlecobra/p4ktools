@@ -27,7 +27,9 @@ fn unescape(raw: &str) -> Result<String> {
     while let Some(p) = rest.find('&') {
         out.push_str(&rest[..p]);
         let tail = &rest[p + 1..];
-        let semi = tail.find(';').ok_or_else(|| Error::msg("ParseError: unterminated entity"))?;
+        let semi = tail
+            .find(';')
+            .ok_or_else(|| Error::msg("ParseError: unterminated entity"))?;
         let ent = &tail[..semi];
         match ent {
             "amp" => out.push('&'),
@@ -36,14 +38,18 @@ fn unescape(raw: &str) -> Result<String> {
             "quot" => out.push('"'),
             "apos" => out.push('\''),
             _ => {
-                let code = if let Some(h) = ent.strip_prefix("#x").or_else(|| ent.strip_prefix("#X")) {
-                    u32::from_str_radix(h, 16).ok()
-                } else if let Some(d) = ent.strip_prefix('#') {
-                    d.parse().ok()
-                } else {
-                    None
-                };
-                out.push(code.and_then(char::from_u32).ok_or_else(|| Error::msg("ParseError: undefined entity"))?);
+                let code =
+                    if let Some(h) = ent.strip_prefix("#x").or_else(|| ent.strip_prefix("#X")) {
+                        u32::from_str_radix(h, 16).ok()
+                    } else if let Some(d) = ent.strip_prefix('#') {
+                        d.parse().ok()
+                    } else {
+                        None
+                    };
+                out.push(
+                    code.and_then(char::from_u32)
+                        .ok_or_else(|| Error::msg("ParseError: undefined entity"))?,
+                );
             }
         }
         rest = &tail[semi + 1..];
@@ -104,7 +110,10 @@ impl<'a> P<'a> {
         }
         self.i += 1;
         let tag = self.name()?;
-        let mut el = Element { tag, ..Default::default() };
+        let mut el = Element {
+            tag,
+            ..Default::default()
+        };
         loop {
             self.skip_ws();
             match self.s.get(self.i) {
@@ -127,7 +136,10 @@ impl<'a> P<'a> {
                     }
                     self.i += 1;
                     self.skip_ws();
-                    let q = *self.s.get(self.i).ok_or_else(|| Error::msg("ParseError: eof"))?;
+                    let q = *self
+                        .s
+                        .get(self.i)
+                        .ok_or_else(|| Error::msg("ParseError: eof"))?;
                     if q != b'"' && q != b'\'' {
                         return Err(Error::msg("ParseError: unquoted attribute"));
                     }
@@ -156,7 +168,8 @@ impl<'a> P<'a> {
                 self.i += 1;
             }
             if self.i > st {
-                el.text.push_str(&unescape(&String::from_utf8_lossy(&self.s[st..self.i]))?);
+                el.text
+                    .push_str(&unescape(&String::from_utf8_lossy(&self.s[st..self.i]))?);
             }
             if self.i >= self.s.len() {
                 return Err(Error::msg("ParseError: unclosed element"));
@@ -166,7 +179,8 @@ impl<'a> P<'a> {
             } else if self.starts(b"<![CDATA[") {
                 let st = self.i + 9;
                 self.skip_until(b"]]>")?;
-                el.text.push_str(&String::from_utf8_lossy(&self.s[st..self.i - 3]));
+                el.text
+                    .push_str(&String::from_utf8_lossy(&self.s[st..self.i - 3]));
             } else if self.starts(b"<?") {
                 self.skip_until(b"?>")?;
             } else if self.starts(b"</") {

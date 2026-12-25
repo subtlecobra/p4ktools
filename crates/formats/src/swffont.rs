@@ -28,7 +28,10 @@ impl<'a> Bits<'a> {
     fn u(&mut self, n: u32) -> Result<u64> {
         let mut v = 0u64;
         for _ in 0..n {
-            let byte = *self.b.get(self.pos).ok_or_else(|| Error::msg("IndexError: SHAPE data"))?;
+            let byte = *self
+                .b
+                .get(self.pos)
+                .ok_or_else(|| Error::msg("IndexError: SHAPE data"))?;
             v = (v << 1) | ((byte >> (7 - self.bit)) & 1) as u64;
             self.bit += 1;
             if self.bit == 8 {
@@ -41,7 +44,11 @@ impl<'a> Bits<'a> {
 
     fn s(&mut self, n: u32) -> Result<i64> {
         let v = if n > 0 { self.u(n)? as i64 } else { 0 };
-        Ok(if n > 0 && v & (1 << (n - 1)) != 0 { v - (1 << n) } else { v })
+        Ok(if n > 0 && v & (1 << (n - 1)) != 0 {
+            v - (1 << n)
+        } else {
+            v
+        })
     }
 }
 
@@ -118,7 +125,10 @@ fn shape(b: &[u8], pos: usize) -> Result<String> {
 
 /// (tag type, body offset, length) of every tag of a SWF body (after the 8-byte file header).
 fn tags(body: &[u8]) -> Result<Vec<(u32, usize, usize)>> {
-    let nb = (*body.first().ok_or_else(|| Error::msg("IndexError: empty SWF body"))? >> 3) as usize;
+    let nb = (*body
+        .first()
+        .ok_or_else(|| Error::msg("IndexError: empty SWF body"))?
+        >> 3) as usize;
     let mut pos = (5 + nb * 4).div_ceil(8) + 4;
     let mut out = vec![];
     while pos < body.len() {
@@ -161,7 +171,9 @@ impl Font {
 
 fn zlib_decompress(b: &[u8]) -> Result<Vec<u8>> {
     let mut out = vec![];
-    flate2::read::ZlibDecoder::new(b).read_to_end(&mut out).map_err(|e| Error::msg(format!("zlib.error: {}", e)))?;
+    flate2::read::ZlibDecoder::new(b)
+        .read_to_end(&mut out)
+        .map_err(|e| Error::msg(format!("zlib.error: {}", e)))?;
     Ok(out)
 }
 
@@ -183,22 +195,43 @@ pub fn parse_fonts(data: &[u8]) -> Result<Vec<Font>> {
             let fid = u16_at(body, pos)?;
             let flags = u8_at(body, pos + 2)?;
             let nl = u8_at(body, pos + 4)? as usize;
-            let name = latin1(split_nul(crate::ivo::slice(body, pos + 5, pos + 5 + nl), usize::MAX - 1)[0]);
+            let name = latin1(
+                split_nul(
+                    crate::ivo::slice(body, pos + 5, pos + 5 + nl),
+                    usize::MAX - 1,
+                )[0],
+            );
             let mut p = pos + 5 + nl;
             let ng = u16_at(body, p)? as usize;
             p += 2;
             let wide_off = flags & 8 != 0;
             let osz = if wide_off { 4 } else { 2 };
-            let rd = |o: usize| -> Result<usize> { Ok(if wide_off { u32_at(body, o)? as usize } else { u16_at(body, o)? as usize }) };
+            let rd = |o: usize| -> Result<usize> {
+                Ok(if wide_off {
+                    u32_at(body, o)? as usize
+                } else {
+                    u16_at(body, o)? as usize
+                })
+            };
             let offs: Vec<usize> = (0..ng).map(|i| rd(p + i * osz)).collect::<Result<_>>()?;
             let cto = rd(p + ng * osz)?;
             let table = p;
             let cpos = table + cto;
             let wide_codes = flags & 4 != 0;
             let csz = if wide_codes { 2 } else { 1 };
-            let codes: Vec<u32> =
-                (0..ng).map(|i| Ok(if wide_codes { u16_at(body, cpos + i * 2)? as u32 } else { u8_at(body, cpos + i)? as u32 })).collect::<Result<_>>()?;
-            let glyph_paths: Vec<String> = offs.iter().map(|o| shape(body, table + o)).collect::<Result<_>>()?;
+            let codes: Vec<u32> = (0..ng)
+                .map(|i| {
+                    Ok(if wide_codes {
+                        u16_at(body, cpos + i * 2)? as u32
+                    } else {
+                        u8_at(body, cpos + i)? as u32
+                    })
+                })
+                .collect::<Result<_>>()?;
+            let glyph_paths: Vec<String> = offs
+                .iter()
+                .map(|o| shape(body, table + o))
+                .collect::<Result<_>>()?;
             let mut q = cpos + ng * csz;
             let (mut asc, mut desc, mut lead) = (0i16, 0i16, 0i16);
             let mut adv = vec![0i16; ng];
@@ -207,7 +240,9 @@ pub fn parse_fonts(data: &[u8]) -> Result<Vec<Font>> {
                 desc = i16_at(body, q + 2)?;
                 lead = i16_at(body, q + 4)?;
                 q += 6;
-                adv = (0..ng).map(|i| i16_at(body, q + 2 * i)).collect::<Result<_>>()?;
+                adv = (0..ng)
+                    .map(|i| i16_at(body, q + 2 * i))
+                    .collect::<Result<_>>()?;
             }
             let mut glyphs: Vec<(char, i16, String)> = vec![];
             for ((c, a), g) in codes.iter().zip(&adv).zip(glyph_paths) {
@@ -223,14 +258,26 @@ pub fn parse_fonts(data: &[u8]) -> Result<Vec<Font>> {
                     None => glyphs.push((ch, *a, g)),
                 }
             }
-            let font = Font { full_name: String::new(), name, bold: flags & 1 != 0, italic: flags & 2 != 0, ascent: asc, descent: desc, leading: lead, glyphs };
+            let font = Font {
+                full_name: String::new(),
+                name,
+                bold: flags & 1 != 0,
+                italic: flags & 2 != 0,
+                ascent: asc,
+                descent: desc,
+                leading: lead,
+                glyphs,
+            };
             match fonts.iter_mut().find(|f| f.0 == fid) {
                 Some(f) => f.1 = font,
                 None => fonts.push((fid, font)),
             }
         } else if t == 88 {
             let fid = u16_at(body, pos)?;
-            names.insert(fid, latin1(split_nul(crate::ivo::slice(body, pos + 2, pos + ln), usize::MAX - 1)[0]));
+            names.insert(
+                fid,
+                latin1(split_nul(crate::ivo::slice(body, pos + 2, pos + ln), usize::MAX - 1)[0]),
+            );
         }
     }
     Ok(fonts

@@ -17,12 +17,20 @@ use p4k_formats::plainxml;
 
 use crate::ships::Ships;
 
-pub const TYPES: [&str; 6] = ["Physical", "Energy", "Distortion", "Thermal", "Biochemical", "Stun"];
+pub const TYPES: [&str; 6] = [
+    "Physical",
+    "Energy",
+    "Distortion",
+    "Thermal",
+    "Biochemical",
+    "Stun",
+];
 /// cvar v_armor_max_effectiveness default (CONFIRMED against the engine)
 pub const MAX_EFFECTIVENESS: f64 = 0.75;
 
 fn pf(v: Option<&str>, default: f64) -> f64 {
-    v.and_then(|s| s.trim().parse::<f64>().ok()).unwrap_or(default)
+    v.and_then(|s| s.trim().parse::<f64>().ok())
+        .unwrap_or(default)
 }
 
 fn df(v: Option<&Dv>, default: f64) -> f64 {
@@ -30,7 +38,10 @@ fn df(v: Option<&Dv>, default: f64) -> f64 {
 }
 
 fn per_type(d: Option<&Dv>, f: impl Fn(Option<&Dv>, &str) -> f64) -> Map<String, Value> {
-    TYPES.iter().map(|t| (t.to_lowercase(), json!(f(d, t)))).collect()
+    TYPES
+        .iter()
+        .map(|t| (t.to_lowercase(), json!(f(d, t))))
+        .collect()
 }
 
 /// {type: {mult, threshold, cap}} of an SHealthComponentParams (missing entries neutral: 1.0 / 0 / 0).
@@ -48,7 +59,9 @@ pub fn resistances(health: Option<&Dv>) -> Map<String, Value> {
 
 fn behaviors(part: &Element) -> Vec<Value> {
     let mut out = vec![];
-    let Some(db) = part.find("DamageBehaviors") else { return out };
+    let Some(db) = part.find("DamageBehaviors") else {
+        return out;
+    };
     for b in &db.children {
         let cls = b.get("class").unwrap_or("");
         let at = pf(b.get("damageRatioMin"), 0.0);
@@ -75,7 +88,9 @@ fn behaviors(part: &Element) -> Vec<Value> {
                 b.iter("Group", &mut gs);
                 out.push(json!({"kind": "group", "at": at, "name": gs.first().and_then(|g| g.get("name")).unwrap_or("")}));
             }
-            "Destroy" | "Explosion" | "Burn" => out.push(json!({"kind": cls.to_lowercase(), "at": at})),
+            "Destroy" | "Explosion" | "Burn" => {
+                out.push(json!({"kind": cls.to_lowercase(), "at": at}))
+            }
             _ => {}
         }
     }
@@ -113,7 +128,11 @@ fn part(el: &Element) -> Option<Value> {
 
 /// {parts: tree or null, multipliers: [...], groups: [...]} of a vehicle definition (CryXmlB or plain XML bytes).
 pub fn parse_vehicle_damage(data: &[u8]) -> Option<Value> {
-    let root = if cryxml::is_cryxmlb(data) { cryxml::parse(data).ok()? } else { plainxml::parse(data).ok()? };
+    let root = if cryxml::is_cryxmlb(data) {
+        cryxml::parse(data).ok()?
+    } else {
+        plainxml::parse(data).ok()?
+    };
     let tree = root.find("Parts").and_then(|top| {
         let mut kids: Vec<Value> = top.children.iter().filter(|p| p.tag == "Part" && p.get("class") != Some("ItemPort")).filter_map(part).collect();
         match kids.len() {
@@ -139,7 +158,11 @@ pub fn parse_vehicle_damage(data: &[u8]) -> Option<Value> {
         .collect();
     let mut gs = vec![];
     root.iter("DamagesGroup", &mut gs);
-    let groups: Vec<&str> = gs.iter().filter_map(|g| g.get("name")).filter(|n| !n.is_empty()).collect();
+    let groups: Vec<&str> = gs
+        .iter()
+        .filter_map(|g| g.get("name"))
+        .filter(|n| !n.is_empty())
+        .collect();
     Some(json!({"parts": tree, "multipliers": multipliers, "groups": groups}))
 }
 
@@ -160,7 +183,9 @@ pub fn tree_total(node: &Value) -> (f64, usize) {
 
 fn comp<'v>(d: &'v Dv, name: &str) -> Option<&'v Dv> {
     match d.get("Components") {
-        Some(Dv::List(l)) => l.iter().find(|c| matches!(c, Dv::Obj(o) if o.struct_name == name)),
+        Some(Dv::List(l)) => l
+            .iter()
+            .find(|c| matches!(c, Dv::Obj(o) if o.struct_name == name)),
         _ => None,
     }
 }
@@ -172,7 +197,9 @@ pub fn armor_item(ships: &Ships, cls: &str) -> Option<Value> {
     let hp = comp(&d, "SHealthComponentParams");
     let dm = ap.get("damageMultiplier");
     let pen = ap.get("armorPenetrationResistance");
-    let defl = ap.get("armorDeflection").and_then(|a| a.get("deflectionValue"));
+    let defl = ap
+        .get("armorDeflection")
+        .and_then(|a| a.get("deflectionValue"));
     Some(json!({
         "cls": cls, "health": df(hp.and_then(|h| h.get("Health")), 0.0),
         "resist": hp.map(|h| Value::Object(resistances(Some(h)))),
@@ -187,11 +214,24 @@ pub fn armor_item(ships: &Ships, cls: &str) -> Option<Value> {
 /// {type: multiplier} of the `bullet` hit kind of the vehicle XML DamageMultipliers (INFERRED mapping: `multiplier` = physical,
 /// `multiplier_Energy` / `multiplier_Distortion` their types, the other types use `multiplier`).
 pub fn part_multipliers(multipliers: &Value) -> Map<String, Value> {
-    let b = multipliers.as_array().into_iter().flatten().find(|m| m["kind"] == "bullet").cloned().unwrap_or(json!({}));
+    let b = multipliers
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|m| m["kind"] == "bullet")
+        .cloned()
+        .unwrap_or(json!({}));
     let base = b["multiplier"].as_f64().unwrap_or(1.0);
     let g = |k: &str| b[k].as_f64().unwrap_or(base);
     let mut m = Map::new();
-    for (k, v) in [("physical", base), ("energy", g("multiplier_Energy")), ("distortion", g("multiplier_Distortion")), ("thermal", base), ("biochemical", base), ("stun", base)] {
+    for (k, v) in [
+        ("physical", base),
+        ("energy", g("multiplier_Energy")),
+        ("distortion", g("multiplier_Distortion")),
+        ("thermal", base),
+        ("biochemical", base),
+        ("stun", base),
+    ] {
         m.insert(k.into(), json!(v));
     }
     m
@@ -201,14 +241,44 @@ pub fn part_multipliers(multipliers: &Value) -> Map<String, Value> {
 pub fn effective(part_mult: &Map<String, Value>, armor: &Value) -> Map<String, Value> {
     part_mult
         .iter()
-        .map(|(t, v)| (t.clone(), json!(v.as_f64().unwrap_or(1.0) * if armor.is_null() { 1.0 } else { armor["mult"][t].as_f64().unwrap_or(1.0) })))
+        .map(|(t, v)| {
+            (
+                t.clone(),
+                json!(
+                    v.as_f64().unwrap_or(1.0)
+                        * if armor.is_null() {
+                            1.0
+                        } else {
+                            armor["mult"][t].as_f64().unwrap_or(1.0)
+                        }
+                ),
+            )
+        })
         .collect()
 }
 
 /// {type: total / effective multiplier} (null where the multiplier is 0); `full_armor` also divides by 1 - MAX_EFFECTIVENESS (body hits).
 pub fn ehp(total: f64, eff: &Map<String, Value>, full_armor: bool) -> Value {
-    let k = if full_armor { 1.0 - MAX_EFFECTIVENESS } else { 1.0 };
-    Value::Object(eff.iter().map(|(t, m)| { let d = m.as_f64().unwrap_or(0.0) * k; (t.clone(), if d != 0.0 { json!(total / d) } else { Value::Null }) }).collect())
+    let k = if full_armor {
+        1.0 - MAX_EFFECTIVENESS
+    } else {
+        1.0
+    };
+    Value::Object(
+        eff.iter()
+            .map(|(t, m)| {
+                let d = m.as_f64().unwrap_or(0.0) * k;
+                (
+                    t.clone(),
+                    if d != 0.0 {
+                        json!(total / d)
+                    } else {
+                        Value::Null
+                    },
+                )
+            })
+            .collect(),
+    )
 }
 
 /// {type: armor HP lost per 1 damage of that type} = armor resistance x armor damageMultiplier (Physical and Energy only); null without armor.
@@ -217,10 +287,19 @@ pub fn armor_loss(armor: &Value) -> Value {
         return Value::Null;
     }
     Value::Object(
-        armor["mult"].as_object().into_iter().flatten().map(|(t, m)| {
-            let v = if t == "physical" || t == "energy" { armor["resist"][t]["mult"].as_f64().unwrap_or(1.0) * m.as_f64().unwrap_or(1.0) } else { 0.0 };
-            (t.clone(), json!(v))
-        }).collect(),
+        armor["mult"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(t, m)| {
+                let v = if t == "physical" || t == "energy" {
+                    armor["resist"][t]["mult"].as_f64().unwrap_or(1.0) * m.as_f64().unwrap_or(1.0)
+                } else {
+                    0.0
+                };
+                (t.clone(), json!(v))
+            })
+            .collect(),
     )
 }
 
@@ -229,7 +308,11 @@ fn find_typed(ships: &Ships, nodes: &[crate::ships::TreeNode], typ: &str) -> Opt
     for n in nodes {
         if !n.cls.is_empty() {
             let is = ships.data(&n.cls, 8).is_some_and(|d| {
-                comp(&d, "SAttachableComponentParams").and_then(|a| a.get("AttachDef")).and_then(|a| a.get("Type")).and_then(Dv::as_str) == Some(typ)
+                comp(&d, "SAttachableComponentParams")
+                    .and_then(|a| a.get("AttachDef"))
+                    .and_then(|a| a.get("Type"))
+                    .and_then(Dv::as_str)
+                    == Some(typ)
             });
             if is {
                 return Some(n.cls.clone());
@@ -247,8 +330,17 @@ fn shield(ships: &Ships, nodes: &[crate::ships::TreeNode]) -> Value {
     fn walk(ships: &Ships, nodes: &[crate::ships::TreeNode], total: &mut f64, gens: &mut usize) {
         for n in nodes {
             if let Some(d) = (!n.cls.is_empty()).then(|| ships.data(&n.cls, 8)).flatten() {
-                if comp(&d, "SAttachableComponentParams").and_then(|a| a.get("AttachDef")).and_then(|a| a.get("Type")).and_then(Dv::as_str) == Some("Shield") {
-                    *total += df(comp(&d, "SCItemShieldGeneratorParams").and_then(|s| s.get("MaxShieldHealth")), 0.0);
+                if comp(&d, "SAttachableComponentParams")
+                    .and_then(|a| a.get("AttachDef"))
+                    .and_then(|a| a.get("Type"))
+                    .and_then(Dv::as_str)
+                    == Some("Shield")
+                {
+                    *total += df(
+                        comp(&d, "SCItemShieldGeneratorParams")
+                            .and_then(|s| s.get("MaxShieldHealth")),
+                        0.0,
+                    );
                     *gens += 1;
                 }
             }
@@ -256,14 +348,26 @@ fn shield(ships: &Ships, nodes: &[crate::ships::TreeNode]) -> Value {
         }
     }
     walk(ships, nodes, &mut total, &mut gens);
-    if gens > 0 { json!({"max": total, "generators": gens}) } else { Value::Null }
+    if gens > 0 {
+        json!({"max": total, "generators": gens})
+    } else {
+        Value::Null
+    }
 }
 
 /// The hull tab data of a ship (default loadout, no swaps): see the module docs for its limits.
 pub fn ship_hull(ships: &Ships, cls: &str) -> Value {
     let mut unplaced = 0usize;
     let tree = ships.loadout_tree(cls, &mut unplaced, None, None);
-    let node = find_typed(ships, &tree, "Armor").map(|c| ArmorNode { cls: c.clone(), name: c.clone(), port: Value::Null, path: Value::Null, swappable: false, default: c, swapped: false });
+    let node = find_typed(ships, &tree, "Armor").map(|c| ArmorNode {
+        cls: c.clone(),
+        name: c.clone(),
+        port: Value::Null,
+        path: Value::Null,
+        swappable: false,
+        default: c,
+        swapped: false,
+    });
     build(ships, cls, shield(ships, &tree), node)
 }
 
@@ -287,12 +391,19 @@ fn shield_json(ships: &Ships, nodes: &[Value]) -> Value {
         let c = n["cls"].as_str().unwrap_or("");
         if n["type"].as_str() == Some("Shield") && !c.is_empty() {
             if let Some(d) = ships.data(c, 8) {
-                total += df(comp(&d, "SCItemShieldGeneratorParams").and_then(|s| s.get("MaxShieldHealth")), 0.0);
+                total += df(
+                    comp(&d, "SCItemShieldGeneratorParams").and_then(|s| s.get("MaxShieldHealth")),
+                    0.0,
+                );
             }
             gens += 1;
         }
     }
-    if gens > 0 { json!({"max": total, "generators": gens}) } else { Value::Null }
+    if gens > 0 {
+        json!({"max": total, "generators": gens})
+    } else {
+        Value::Null
+    }
 }
 
 /// First node of an annotated tree whose `type` is `typ` and that holds an item.
@@ -312,12 +423,25 @@ fn find_json<'v>(nodes: &'v [Value], typ: &str) -> Option<&'v Value> {
 /// from the swapped loadout tree, the armor knows its port path and whether the port is swappable, and `options` lists the armors to compare
 /// (the swap candidates, or every armor of the same size when the port is not swappable: EMPIRICAL, every armor port of the archive is
 /// `uneditable`).  The localised armor name comes from the tree's identity.
-pub fn ship_hull_swapped(ships: &Ships, ss: &crate::swaps::ShipSwaps, cls: &str, swaps: &std::collections::BTreeMap<String, String>) -> Value {
+pub fn ship_hull_swapped(
+    ships: &Ships,
+    ss: &crate::swaps::ShipSwaps,
+    cls: &str,
+    swaps: &std::collections::BTreeMap<String, String>,
+) -> Value {
     const OPTIONS: usize = 200;
-    let tree = if swaps.is_empty() { ss.default_tree(cls) } else { ss.tree(cls, swaps) };
+    let tree = if swaps.is_empty() {
+        ss.default_tree(cls)
+    } else {
+        ss.tree(cls, swaps)
+    };
     let node = find_json(&tree, "Armor").map(|n| {
         let c = n["cls"].as_str().unwrap_or("").to_string();
-        let nm = |k: &str| n[k].as_str().filter(|s| !s.is_empty()).map_or(c.clone(), str::to_string);
+        let nm = |k: &str| {
+            n[k].as_str()
+                .filter(|s| !s.is_empty())
+                .map_or(c.clone(), str::to_string)
+        };
         ArmorNode {
             name: nm("name"),
             default: nm("default"),
@@ -334,9 +458,17 @@ pub fn ship_hull_swapped(ships: &Ships, ss: &crate::swaps::ShipSwaps, cls: &str,
     }
     let armor = out["armor"].clone();
     let rows: Vec<Value> = if armor["swappable"].as_bool() == Some(true) {
-        armor["path"].as_str().and_then(|p| ss.candidates(cls, p)).map_or(vec![], |c| c["items"].as_array().cloned().unwrap_or_default())
+        armor["path"]
+            .as_str()
+            .and_then(|p| ss.candidates(cls, p))
+            .map_or(vec![], |c| {
+                c["items"].as_array().cloned().unwrap_or_default()
+            })
     } else {
-        let size = ss.index.info(armor["cls"].as_str().unwrap_or("")).and_then(|i| i.size);
+        let size = ss
+            .index
+            .info(armor["cls"].as_str().unwrap_or(""))
+            .and_then(|i| i.size);
         let mut rows: Vec<Value> = ss
             .index
             .pool()
@@ -344,14 +476,18 @@ pub fn ship_hull_swapped(ships: &Ships, ss: &crate::swaps::ShipSwaps, cls: &str,
             .filter(|it| it.atype == "Armor" && it.size == size)
             .map(|it| json!({"cls": it.cls, "name": ss.stats.identity(&it.cls)["name"], "size": it.size, "grade": it.grade}))
             .collect();
-        rows.sort_by(|a, b| (a["name"].as_str(), a["cls"].as_str()).cmp(&(b["name"].as_str(), b["cls"].as_str())));
+        rows.sort_by(|a, b| {
+            (a["name"].as_str(), a["cls"].as_str()).cmp(&(b["name"].as_str(), b["cls"].as_str()))
+        });
         rows
     };
     let pm = part_multipliers(&out["multipliers"]);
     let total = out["parts_total"].as_f64().unwrap_or(0.0);
     let mut options = vec![];
     for it in rows.iter().take(OPTIONS) {
-        let Some(a) = armor_item(ships, it["cls"].as_str().unwrap_or("")) else { continue };
+        let Some(a) = armor_item(ships, it["cls"].as_str().unwrap_or("")) else {
+            continue;
+        };
         let eff = effective(&pm, &a);
         options.push(json!({
             "cls": it["cls"], "name": it["name"], "size": it["size"], "grade": it["grade"], "health": a["health"], "mult": a["mult"], "signal": a["signal"],
@@ -387,8 +523,13 @@ fn build(ships: &Ships, cls: &str, shield: Value, node: Option<ArmorNode>) -> Va
         .and_then(|b| parse_vehicle_damage(&b));
     if let Some(vc) = vc {
         let mut v = Map::new();
-        for k in ["vehicleHullDamageNormalizationValue", "componentPenetrationDamageMultiplier", "fusePenetrationDamageMultiplier", "criticalPartExplosionChance",
-                  "emergencyStatusDamageThreshold"] {
+        for k in [
+            "vehicleHullDamageNormalizationValue",
+            "componentPenetrationDamageMultiplier",
+            "fusePenetrationDamageMultiplier",
+            "criticalPartExplosionChance",
+            "emergencyStatusDamageThreshold",
+        ] {
             if let Some(x) = vc.get(k) {
                 v.insert(k.into(), x.to_json());
             }
@@ -407,7 +548,10 @@ fn build(ships: &Ships, cls: &str, shield: Value, node: Option<ArmorNode>) -> Va
             out["parts_count"] = json!(n);
             out["multipliers"] = d["multipliers"].clone();
             if n == 0 {
-                missing(&mut out, "the vehicle definition has no part with damageMax");
+                missing(
+                    &mut out,
+                    "the vehicle definition has no part with damageMax",
+                );
             }
         }
         Some(_) => missing(&mut out, "the vehicle definition has no parts"),
@@ -424,7 +568,10 @@ fn build(ships: &Ships, cls: &str, shield: Value, node: Option<ArmorNode>) -> Va
             a["swapped"] = json!(n.swapped);
             out["armor"] = a;
         }
-        (Some(n), None) => missing(&mut out, &format!("armor item {} has no SCItemVehicleArmorParams", n.cls)),
+        (Some(n), None) => missing(
+            &mut out,
+            &format!("armor item {} has no SCItemVehicleArmorParams", n.cls),
+        ),
         _ => missing(&mut out, "no armor in the loadout"),
     }
     let pm = part_multipliers(&out["multipliers"]);
@@ -432,8 +579,16 @@ fn build(ships: &Ships, cls: &str, shield: Value, node: Option<ArmorNode>) -> Va
     let total = out["parts_total"].as_f64().unwrap_or(0.0);
     out["part_mult"] = Value::Object(pm);
     out["hull_hp"] = json!(total);
-    out["ehp"] = if total != 0.0 { ehp(total, &eff, false) } else { Value::Null };
-    out["ehp_full"] = if total != 0.0 { ehp(total, &eff, true) } else { Value::Null };
+    out["ehp"] = if total != 0.0 {
+        ehp(total, &eff, false)
+    } else {
+        Value::Null
+    };
+    out["ehp_full"] = if total != 0.0 {
+        ehp(total, &eff, true)
+    } else {
+        Value::Null
+    };
     out["effective"] = Value::Object(eff);
     out["armor_loss"] = armor_loss(&out["armor"]);
     out["max_effectiveness"] = json!(MAX_EFFECTIVENESS);
@@ -446,7 +601,9 @@ mod tests {
 
     #[test]
     fn effective_and_ehp() {
-        let pm = part_multipliers(&json!([{"kind": "bullet", "multiplier": 1.0, "multiplier_Energy": 0.5}]));
+        let pm = part_multipliers(
+            &json!([{"kind": "bullet", "multiplier": 1.0, "multiplier_Energy": 0.5}]),
+        );
         assert_eq!(pm["energy"], json!(0.5));
         let armor = json!({"mult": {"physical": 0.75, "energy": 0.6, "distortion": 1.0, "thermal": 1.0, "biochemical": 1.0, "stun": 1.0}});
         let eff = effective(&pm, &armor);

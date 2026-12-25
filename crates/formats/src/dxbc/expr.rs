@@ -141,7 +141,11 @@ pub fn swz(e: Ex, pos: &[u8]) -> Ex {
             return Ex::new(Node::Lit(v), e.ty, pos.len() as u8);
         }
         let ty = e.ty;
-        return Ex::new(Node::Swz(Box::new(e), vec![0; pos.len()]), ty, pos.len() as u8);
+        return Ex::new(
+            Node::Swz(Box::new(e), vec![0; pos.len()]),
+            ty,
+            pos.len() as u8,
+        );
     }
     if pos.len() == e.w as usize && pos.iter().enumerate().all(|(i, &p)| p as usize == i) {
         return e;
@@ -149,14 +153,24 @@ pub fn swz(e: Ex, pos: &[u8]) -> Ex {
     let ty = e.ty;
     match e.n {
         Node::Lit(b) => {
-            let v: Vec<u32> = pos.iter().map(|&p| b.get(p as usize).copied().unwrap_or(0)).collect();
+            let v: Vec<u32> = pos
+                .iter()
+                .map(|&p| b.get(p as usize).copied().unwrap_or(0))
+                .collect();
             Ex::new(Node::Lit(v), ty, pos.len() as u8)
         }
         Node::Swz(inner, p0) => {
-            let np: Vec<u8> = pos.iter().map(|&p| p0.get(p as usize).copied().unwrap_or(0)).collect();
+            let np: Vec<u8> = pos
+                .iter()
+                .map(|&p| p0.get(p as usize).copied().unwrap_or(0))
+                .collect();
             swz(*inner, &np)
         }
-        n => Ex::new(Node::Swz(Box::new(Ex { n, ty, w: e.w }), pos.to_vec()), ty, pos.len() as u8),
+        n => Ex::new(
+            Node::Swz(Box::new(Ex { n, ty, w: e.w }), pos.to_vec()),
+            ty,
+            pos.len() as u8,
+        ),
     }
 }
 
@@ -168,7 +182,11 @@ fn fmt_float_lit(v: u32) -> String {
         return format!("asfloat(0x{:08x})", v);
     }
     if f == 0.0 {
-        return if v >> 31 != 0 { "-0.0".into() } else { "0.0".into() };
+        return if v >> 31 != 0 {
+            "-0.0".into()
+        } else {
+            "0.0".into()
+        };
     }
     let a = f.abs();
     if a >= 1e9 || a < 1e-4 {
@@ -230,17 +248,23 @@ impl<'a> Printer<'a> {
                     let p = if s.starts_with('-') { 90 } else { 100 };
                     (s, p)
                 } else if b.iter().all(|&x| x == b[0]) {
-                    (format!("({}){}", ty.vec(b.len() as u8), lit_scalar(b[0], ty)), 90)
+                    (
+                        format!("({}){}", ty.vec(b.len() as u8), lit_scalar(b[0], ty)),
+                        90,
+                    )
                 } else {
                     let v: Vec<String> = b.iter().map(|&x| lit_scalar(x, ty)).collect();
                     (format!("{}({})", ty.vec(b.len() as u8), v.join(", ")), 100)
                 }
             }
             Node::Reg(id) => {
-                let Some(r) = self.c.reads.get(*id) else { return ("<?>".into(), 100) };
+                let Some(r) = self.c.reads.get(*id) else {
+                    return ("<?>".into(), 100);
+                };
                 let regty = self.c.regty.get(r.reg as usize).copied().unwrap_or(Ty::F);
                 let mut s = format!("r{}", r.reg);
-                let full = r.comps.len() == 4 && r.comps.iter().enumerate().all(|(i, &c)| c as usize == i);
+                let full =
+                    r.comps.len() == 4 && r.comps.iter().enumerate().all(|(i, &c)| c as usize == i);
                 if !full {
                     s.push('.');
                     for &c in &r.comps {
@@ -281,7 +305,10 @@ impl<'a> Printer<'a> {
             Node::Cond(c, a, b) => {
                 let (cs, cp) = self.bool_of(c);
                 let cs = if cp < 11 { format!("({})", cs) } else { cs };
-                (format!("{} ? {} : {}", cs, self.min(a, 11), self.min(b, 10)), 10)
+                (
+                    format!("{} ? {} : {}", cs, self.min(a, 11), self.min(b, 10)),
+                    10,
+                )
             }
             Node::Swz(a, pos) => {
                 let mut s = self.min(a, 100);
@@ -293,7 +320,15 @@ impl<'a> Printer<'a> {
             }
             Node::Cmp(op, a, b) => {
                 let p = if *op == "==" || *op == "!=" { 46 } else { 51 };
-                (format!("({} {} {}) ? 0xffffffffu : 0u", self.min(a, p), op, self.min(b, p)), 10)
+                (
+                    format!(
+                        "({} {} {}) ? 0xffffffffu : 0u",
+                        self.min(a, p),
+                        op,
+                        self.min(b, p)
+                    ),
+                    10,
+                )
             }
             Node::Vecn(v) => {
                 let items: Vec<String> = v.iter().map(|x| self.min(x, 0)).collect();
@@ -315,18 +350,39 @@ impl<'a> Printer<'a> {
                     _ => "==",
                 };
                 let p = if inv == "==" || inv == "!=" { 45 } else { 50 };
-                (format!("{} {} {}", self.min(a, p + 1), inv, self.min(b, p + 1)), p)
+                (
+                    format!("{} {} {}", self.min(a, p + 1), inv, self.min(b, p + 1)),
+                    p,
+                )
             }
             Node::Cmp(..) | Node::Bin(..) | Node::Un("~", _) | Node::Lit(_) if is_mask(e) => {
                 let (s, p) = self.bool_of(e);
                 if let Node::Lit(_) = e.n {
-                    return (if s == "true" { "false".into() } else { "true".into() }, 100);
+                    return (
+                        if s == "true" {
+                            "false".into()
+                        } else {
+                            "true".into()
+                        },
+                        100,
+                    );
                 }
-                (if p < 91 { format!("!({})", s) } else { format!("!{}", s) }, 90)
+                (
+                    if p < 91 {
+                        format!("!({})", s)
+                    } else {
+                        format!("!{}", s)
+                    },
+                    90,
+                )
             }
             Node::Swz(x, _) if x.w == 1 && is_mask(x) => self.not_of(x),
             _ => {
-                let e2 = if e.ty == Ty::F || e.ty == Ty::I { coerce(e.clone(), Ty::U) } else { e.clone() };
+                let e2 = if e.ty == Ty::F || e.ty == Ty::I {
+                    coerce(e.clone(), Ty::U)
+                } else {
+                    e.clone()
+                };
                 (format!("{} == 0", self.min(&e2, 46)), 45)
             }
         }
@@ -337,7 +393,10 @@ impl<'a> Printer<'a> {
         match &e.n {
             Node::Cmp(op, a, b) => {
                 let p = if *op == "==" || *op == "!=" { 45 } else { 50 };
-                (format!("{} {} {}", self.min(a, p + 1), op, self.min(b, p + 1)), p)
+                (
+                    format!("{} {} {}", self.min(a, p + 1), op, self.min(b, p + 1)),
+                    p,
+                )
             }
             Node::Bin(op, _, a, b) if (*op == "&" || *op == "|") && is_mask(a) && is_mask(b) => {
                 let (o, p) = if *op == "&" { ("&&", 30) } else { ("||", 20) };
@@ -349,13 +408,31 @@ impl<'a> Printer<'a> {
             }
             Node::Un("~", a) if is_mask(a) => {
                 let (s, p) = self.bool_of(a);
-                (if p < 91 { format!("!({})", s) } else { format!("!{}", s) }, 90)
+                (
+                    if p < 91 {
+                        format!("!({})", s)
+                    } else {
+                        format!("!{}", s)
+                    },
+                    90,
+                )
             }
-            Node::Lit(b) if b.len() == 1 => (if b[0] == 0 { "false".into() } else { "true".into() }, 100),
+            Node::Lit(b) if b.len() == 1 => (
+                if b[0] == 0 {
+                    "false".into()
+                } else {
+                    "true".into()
+                },
+                100,
+            ),
             // a scalar mask broadcast over a vector selects the whole vector
             Node::Swz(x, _) if x.w == 1 && is_mask(x) => self.bool_of(x),
             _ => {
-                let e2 = if e.ty == Ty::F || e.ty == Ty::I { coerce(e.clone(), Ty::U) } else { e.clone() };
+                let e2 = if e.ty == Ty::F || e.ty == Ty::I {
+                    coerce(e.clone(), Ty::U)
+                } else {
+                    e.clone()
+                };
                 (format!("{} != 0", self.min(&e2, 46)), 45)
             }
         }
@@ -416,9 +493,13 @@ pub fn replace_read(e: &mut Ex, id: usize, with: &mut Option<Ex>) -> bool {
             _ => false,
         }),
         Node::Call(_, a) | Node::Vecn(a) => a.iter_mut().any(|x| replace_read(x, id, with)),
-        Node::Bin(_, _, a, b) | Node::Cmp(_, a, b) => replace_read(a, id, with) || replace_read(b, id, with),
+        Node::Bin(_, _, a, b) | Node::Cmp(_, a, b) => {
+            replace_read(a, id, with) || replace_read(b, id, with)
+        }
         Node::Un(_, a) | Node::Cast(_, a) | Node::Swz(a, _) => replace_read(a, id, with),
-        Node::Cond(a, b, c) => replace_read(a, id, with) || replace_read(b, id, with) || replace_read(c, id, with),
+        Node::Cond(a, b, c) => {
+            replace_read(a, id, with) || replace_read(b, id, with) || replace_read(c, id, with)
+        }
     }
 }
 
@@ -432,9 +513,16 @@ mod tests {
 
     #[test]
     fn precedence_and_casts() {
-        let reads = [ReadInfo { reg: 3, comps: vec![0, 1], want: Ty::F }];
+        let reads = [ReadInfo {
+            reg: 3,
+            comps: vec![0, 1],
+            want: Ty::F,
+        }];
         let regty = [Ty::F, Ty::F, Ty::F, Ty::I];
-        let c = RCtx { reads: &reads, regty: &regty };
+        let c = RCtx {
+            reads: &reads,
+            regty: &regty,
+        };
         let a = Ex::raw("a", Ty::F, 1);
         let b = Ex::raw("b", Ty::F, 1);
         let s = Ex::bin("+", 60, a.clone(), b.clone(), Ty::F);
@@ -450,9 +538,28 @@ mod tests {
     fn masks_become_booleans() {
         let reads: [ReadInfo; 0] = [];
         let regty: [Ty; 0] = [];
-        let c = RCtx { reads: &reads, regty: &regty };
-        let x = Ex::new(Node::Cmp("<", Box::new(Ex::raw("a", Ty::F, 1)), Box::new(Ex::raw("b", Ty::F, 1))), Ty::U, 1);
-        let y = Ex::new(Node::Cmp("==", Box::new(Ex::raw("c", Ty::F, 1)), Box::new(Ex::raw("d", Ty::F, 1))), Ty::U, 1);
+        let c = RCtx {
+            reads: &reads,
+            regty: &regty,
+        };
+        let x = Ex::new(
+            Node::Cmp(
+                "<",
+                Box::new(Ex::raw("a", Ty::F, 1)),
+                Box::new(Ex::raw("b", Ty::F, 1)),
+            ),
+            Ty::U,
+            1,
+        );
+        let y = Ex::new(
+            Node::Cmp(
+                "==",
+                Box::new(Ex::raw("c", Ty::F, 1)),
+                Box::new(Ex::raw("d", Ty::F, 1)),
+            ),
+            Ty::U,
+            1,
+        );
         let both = Ex::bin("&", 40, x.clone(), y, Ty::U);
         assert_eq!(pr(&c).bool_of(&both).0, "a < b && c == d");
         assert_eq!(pr(&c).bool_of(&Ex::un("~", x, Ty::U)).0, "!(a < b)");
@@ -463,11 +570,23 @@ mod tests {
     fn literals() {
         let reads: [ReadInfo; 0] = [];
         let regty: [Ty; 0] = [];
-        let c = RCtx { reads: &reads, regty: &regty };
-        assert_eq!(pr(&c).render(&lit(vec![1.0f32.to_bits()], Ty::Any)).0, "1.0");
+        let c = RCtx {
+            reads: &reads,
+            regty: &regty,
+        };
+        assert_eq!(
+            pr(&c).render(&lit(vec![1.0f32.to_bits()], Ty::Any)).0,
+            "1.0"
+        );
         assert_eq!(pr(&c).render(&lit(vec![5], Ty::U)).0, "5u");
-        assert_eq!(pr(&c).render(&lit(vec![0xffff_ffff; 3], Ty::I)).0, "(int3)-1");
-        let l = lit(vec![1.0f32.to_bits(), 2.0f32.to_bits(), 3.0f32.to_bits()], Ty::F);
+        assert_eq!(
+            pr(&c).render(&lit(vec![0xffff_ffff; 3], Ty::I)).0,
+            "(int3)-1"
+        );
+        let l = lit(
+            vec![1.0f32.to_bits(), 2.0f32.to_bits(), 3.0f32.to_bits()],
+            Ty::F,
+        );
         assert_eq!(pr(&c).render(&swz(l, &[2, 0])).0, "float2(3.0, 1.0)");
     }
 }

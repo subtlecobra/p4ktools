@@ -13,10 +13,10 @@
 //!
 //! `read_ale` / `ale_summary` / `list_bodies` are pure on bytes / names so they are unit tested without the archive.
 
+use p4k::P4k;
 use p4k_formats::dds;
 use p4k_formats::png::png_rgba;
 use p4k_formats::socpak::SocZip;
-use p4k::P4k;
 use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -34,7 +34,10 @@ pub struct BodyFiles {
 
 impl BodyFiles {
     pub fn container(&self) -> String {
-        format!("Data/ObjectContainers/PU/system/{}/{}.socpak", self.system, self.id)
+        format!(
+            "Data/ObjectContainers/PU/system/{}/{}.socpak",
+            self.system, self.id
+        )
     }
 }
 
@@ -44,10 +47,15 @@ pub fn list_bodies<'a>(names: impl Iterator<Item = &'a str>) -> Vec<BodyFiles> {
     let mut out: Vec<BodyFiles> = vec![];
     for n in names {
         let low = n.replace('\\', "/").to_lowercase();
-        let Some(rest) = low.split("/planets/global/").nth(1) else { continue };
+        let Some(rest) = low.split("/planets/global/").nth(1) else {
+            continue;
+        };
         let parts: Vec<&str> = rest.split('/').collect();
         if parts.len() == 3 {
-            out.push(BodyFiles { system: parts[0].to_string(), id: parts[1].to_string() });
+            out.push(BodyFiles {
+                system: parts[0].to_string(),
+                id: parts[1].to_string(),
+            });
         }
     }
     out.sort_by(|a, b| (&a.system, &a.id).cmp(&(&b.system, &b.id)));
@@ -62,7 +70,10 @@ pub fn list_bodies<'a>(names: impl Iterator<Item = &'a str>) -> Vec<BodyFiles> {
 /// The terrain material's archive path, with `.mtl` added when the definition leaves it out (EMPIRICAL: Nyx 1, Pyro 5b and Ellis 3 name
 /// their material without the extension; `P4k::find_path` needs the full name).
 pub fn terrain_material_path(def: &Value) -> String {
-    let p = def["data"]["General"]["tSphere"]["sMaterialTerrainPlanet"].as_str().unwrap_or("").replace('\\', "/");
+    let p = def["data"]["General"]["tSphere"]["sMaterialTerrainPlanet"]
+        .as_str()
+        .unwrap_or("")
+        .replace('\\', "/");
     if p.is_empty() || p.to_lowercase().ends_with(".mtl") {
         p
     } else {
@@ -72,31 +83,55 @@ pub fn terrain_material_path(def: &Value) -> String {
 
 /// `(TexSlotN, file)` pairs of the body's terrain material (`General.tSphere.sMaterialTerrainPlanet`), empty when it cannot be read.
 pub fn terrain_material_slots(p4k: &P4k, def: &Value) -> Vec<(String, String)> {
-    let Some(e) = p4k.find_path(&terrain_material_path(def), ".mtl") else { return vec![] };
+    let Some(e) = p4k.find_path(&terrain_material_path(def), ".mtl") else {
+        return vec![];
+    };
     let Ok(d) = p4k.read(e) else { return vec![] };
-    p4k_formats::mtl::parse_mtl(&d).map(|v| v.into_iter().flat_map(|m| m.textures).collect()).unwrap_or_default()
+    p4k_formats::mtl::parse_mtl(&d)
+        .map(|v| v.into_iter().flat_map(|m| m.textures).collect())
+        .unwrap_or_default()
 }
 
 pub fn resolve_maps(p4k: &P4k, def: &Value, b: &BodyFiles) -> Value {
     let mtl_path = terrain_material_path(def);
     let full = |p: &str| -> Option<String> {
         let stem = p.rsplit_once('.').map_or(p, |x| x.0);
-        p4k.find_path(&format!("{}.dds", stem), ".dds").map(|e| e.name.to_string())
+        p4k.find_path(&format!("{}.dds", stem), ".dds")
+            .map(|e| e.name.to_string())
     };
     let slots = |mtl: &str| -> Vec<(String, String)> {
-        let Some(e) = p4k.find_path(mtl, ".mtl") else { return vec![] };
+        let Some(e) = p4k.find_path(mtl, ".mtl") else {
+            return vec![];
+        };
         let Ok(d) = p4k.read(e) else { return vec![] };
-        p4k_formats::mtl::parse_mtl(&d).map(|v| v.into_iter().flat_map(|m| m.textures).collect()).unwrap_or_default()
+        p4k_formats::mtl::parse_mtl(&d)
+            .map(|v| v.into_iter().flat_map(|m| m.textures).collect())
+            .unwrap_or_default()
     };
     let tex = terrain_material_slots(p4k, def);
-    let get = |slot: &str| tex.iter().find(|(k, _)| k == slot).and_then(|(_, f)| full(f));
-    let star_mtl = mtl_path.strip_suffix(".mtl").map(|s| format!("{}_starmap.mtl", s)).unwrap_or_default();
-    let star = slots(&star_mtl).into_iter().find(|(k, _)| k == "TexSlot1").and_then(|(_, f)| full(&f));
+    let get = |slot: &str| {
+        tex.iter()
+            .find(|(k, _)| k == slot)
+            .and_then(|(_, f)| full(f))
+    };
+    let star_mtl = mtl_path
+        .strip_suffix(".mtl")
+        .map(|s| format!("{}_starmap.mtl", s))
+        .unwrap_or_default();
+    let star = slots(&star_mtl)
+        .into_iter()
+        .find(|(k, _)| k == "TexSlot1")
+        .and_then(|(_, f)| full(&f));
     // a file in another body's folder is a borrowed placeholder (ArcCorp and Crusader name Daymar's elevation map): not this body's data
     let own = format!("/global/{}/{}/", b.system, b.id);
     let mut out = serde_json::Map::new();
     let mut borrowed = serde_json::Map::new();
-    for (k, v) in [("elev", get("TexSlot8")), ("clim", get("TexSlot4")), ("splat", get("TexSlot3")), ("starmap", star)] {
+    for (k, v) in [
+        ("elev", get("TexSlot8")),
+        ("clim", get("TexSlot4")),
+        ("splat", get("TexSlot3")),
+        ("starmap", star),
+    ] {
         match v {
             Some(p) if !p.to_lowercase().contains(&own) => {
                 borrowed.insert(k.into(), json!(p));
@@ -131,7 +166,10 @@ pub fn read_ale_without(d: &[u8], skip: &[&str]) -> Result<Value, String> {
     for (key, raw) in top {
         let value = if key == "data" {
             let data: Raw = serde_json::from_str(raw.get()).map_err(json)?;
-            let kept = data.into_iter().filter(|(k, _)| !skip.contains(k)).map(|(k, v)| Ok((k.to_owned(), serde_json::from_str(v.get()).map_err(json)?)));
+            let kept = data
+                .into_iter()
+                .filter(|(k, _)| !skip.contains(k))
+                .map(|(k, v)| Ok((k.to_owned(), serde_json::from_str(v.get()).map_err(json)?)));
             Value::Object(kept.collect::<Result<_, String>>()?)
         } else {
             serde_json::from_str(raw.get()).map_err(json)?
@@ -148,8 +186,13 @@ fn json_chunk(d: &[u8]) -> Result<&[u8], String> {
     let (n, table) = (u32_at(d, 8).ok_or("short")?, u32_at(d, 12).ok_or("short")?);
     for i in 0..n.min(64) {
         let e = table + i * 16;
-        let (size, off) = (u32_at(d, e + 8).ok_or("short table")?, u32_at(d, e + 12).ok_or("short table")?);
-        let Some(chunk) = d.get(off..off + size) else { continue };
+        let (size, off) = (
+            u32_at(d, e + 8).ok_or("short table")?,
+            u32_at(d, e + 12).ok_or("short table")?,
+        );
+        let Some(chunk) = d.get(off..off + size) else {
+            continue;
+        };
         if chunk.first() == Some(&b'{') {
             return Ok(chunk);
         }
@@ -206,17 +249,32 @@ pub fn read_ale_packed(d: &[u8]) -> Result<(Value, [Vec<u8>; 2]), String> {
         Some(raw) => serde_json::from_str(raw.get()).map_err(json)?,
         None => BTreeMap::new(),
     };
-    Ok((parameters, BIG_ARRAYS.map(|key| data.get(key).map_or_else(Vec::new, |raw| bytes_of(raw.get())))))
+    Ok((
+        parameters,
+        BIG_ARRAYS.map(|key| {
+            data.get(key)
+                .map_or_else(Vec::new, |raw| bytes_of(raw.get()))
+        }),
+    ))
 }
 
 /// The bytes of a flat JSON array of whole numbers, read from its text: what is no whole number from 0 is 0, what is over 255 is 255.
 /// Empty when the text is no array.
 fn bytes_of(text: &str) -> Vec<u8> {
-    let Some(inner) = text.trim().strip_prefix('[').and_then(|t| t.strip_suffix(']')) else { return Vec::new() };
+    let Some(inner) = text
+        .trim()
+        .strip_prefix('[')
+        .and_then(|t| t.strip_suffix(']'))
+    else {
+        return Vec::new();
+    };
     if inner.trim().is_empty() {
         return Vec::new();
     }
-    inner.split(',').map(|v| v.trim().parse::<u64>().unwrap_or(0).min(u64::from(u8::MAX)) as u8).collect()
+    inner
+        .split(',')
+        .map(|v| v.trim().parse::<u64>().unwrap_or(0).min(u64::from(u8::MAX)) as u8)
+        .collect()
 }
 
 /// [`read_definition`] without [`BIG_ARRAYS`], for what only needs the parameters, the tables and the map names.
@@ -225,11 +283,20 @@ pub fn read_parameters(p4k: &P4k, b: &BodyFiles) -> Result<Value, String> {
 }
 
 fn ale_bytes(p4k: &P4k, b: &BodyFiles) -> Result<Vec<u8>, String> {
-    let name = format!("Data/ObjectContainers/PU/system/{}/{}.socpak", b.system, b.id);
-    let e = p4k.get(&name).ok_or_else(|| format!("{} is not in the archive", name))?;
+    let name = format!(
+        "Data/ObjectContainers/PU/system/{}/{}.socpak",
+        b.system, b.id
+    );
+    let e = p4k
+        .get(&name)
+        .ok_or_else(|| format!("{} is not in the archive", name))?;
     let data = p4k.read(e).map_err(|e| e.to_string())?;
     let z = SocZip::open(&data).map_err(|e| e.to_string())?;
-    let member = z.namelist().find(|n| n.to_lowercase().ends_with(".ale")).map(String::from).ok_or("the container has no .ale member")?;
+    let member = z
+        .namelist()
+        .find(|n| n.to_lowercase().ends_with(".ale"))
+        .map(String::from)
+        .ok_or("the container has no .ale member")?;
     z.read(&member).map_err(|e| e.to_string())
 }
 
@@ -239,7 +306,9 @@ pub fn elevation(p4k: &P4k, path: &str) -> Result<(usize, usize, Vec<u8>), Strin
     if tex.format.name != "r16" {
         return Err(format!("elevation map is {}, not r16", tex.format.name));
     }
-    let i = (0..tex.dims.len()).find(|&i| tex.available(i)).ok_or("no mip")?;
+    let i = (0..tex.dims.len())
+        .find(|&i| tex.available(i))
+        .ok_or("no mip")?;
     let (w, h) = tex.dims[i];
     let bytes = tex.level(i).ok_or("mip unreadable")?;
     if bytes.len() != w * h * 2 {
@@ -260,18 +329,25 @@ pub fn elevation(p4k: &P4k, path: &str) -> Result<(usize, usize, Vec<u8>), Strin
 /// instead.  Daymar's `.altg` is empty, so the body gets no terrain-height re-snap and the authored values are final.
 pub fn body_structures(p4k: &P4k, b: &BodyFiles) -> Result<Vec<Value>, String> {
     let name = b.container();
-    let e = p4k.get(&name).ok_or_else(|| format!("{} is not in the archive", name))?;
+    let e = p4k
+        .get(&name)
+        .ok_or_else(|| format!("{} is not in the archive", name))?;
     let data = p4k.read(e).map_err(|e| e.to_string())?;
     let z = SocZip::open(&data).map_err(|e| e.to_string())?;
     // the body's main metadata is the .xml whose basename matches the body id (e.g. stanton2b.xml)
     let main = z
         .namelist()
-        .find(|n| n.to_lowercase().replace('\\', "/").rsplit('/').next() == Some(&format!("{}.xml", b.id)))
+        .find(|n| {
+            n.to_lowercase().replace('\\', "/").rsplit('/').next() == Some(&format!("{}.xml", b.id))
+        })
         .ok_or("no main metadata in the container")?;
     let kids = p4k_formats::socpak::read_nested_structures(&z, main);
     Ok(kids
         .into_iter()
-        .filter_map(|c| c.container.map(|path| json!({ "path": path, "name": c.name, "guid": c.guid, "m": c.matrix })))
+        .filter_map(|c| {
+            c.container
+                .map(|path| json!({ "path": path, "name": c.name, "guid": c.guid, "m": c.matrix }))
+        })
         .collect())
 }
 
@@ -279,12 +355,16 @@ pub fn body_structures(p4k: &P4k, b: &BodyFiles) -> Result<Vec<Value>, String> {
 /// placements and structure counts; see [`p4k_formats::socpak::read_locations`].
 pub fn body_locations(p4k: &P4k, b: &BodyFiles) -> Result<Vec<Value>, String> {
     let name = b.container();
-    let e = p4k.get(&name).ok_or_else(|| format!("{} is not in the archive", name))?;
+    let e = p4k
+        .get(&name)
+        .ok_or_else(|| format!("{} is not in the archive", name))?;
     let data = p4k.read(e).map_err(|e| e.to_string())?;
     let z = SocZip::open(&data).map_err(|e| e.to_string())?;
     let main = z
         .namelist()
-        .find(|n| n.to_lowercase().replace('\\', "/").rsplit('/').next() == Some(&format!("{}.xml", b.id)))
+        .find(|n| {
+            n.to_lowercase().replace('\\', "/").rsplit('/').next() == Some(&format!("{}.xml", b.id))
+        })
         .ok_or("no main metadata in the container")?;
     Ok(p4k_formats::socpak::read_locations(&z, main))
 }
@@ -295,7 +375,9 @@ pub fn map_png(p4k: &P4k, path: &str, max: usize) -> Option<Vec<u8>> {
     if !dds::DECODABLE.contains(&tex.format.name) {
         return None;
     }
-    let i = (0..tex.dims.len()).find(|&i| tex.available(i) && tex.dims[i].0.max(tex.dims[i].1) <= max).or_else(|| (0..tex.dims.len()).rev().find(|&i| tex.available(i)))?;
+    let i = (0..tex.dims.len())
+        .find(|&i| tex.available(i) && tex.dims[i].0.max(tex.dims[i].1) <= max)
+        .or_else(|| (0..tex.dims.len()).rev().find(|&i| tex.available(i)))?;
     let (w, h) = tex.dims[i];
     let rgba = dds::decode(tex.format.name, &tex.level(i)?, w, h).ok()?;
     Some(png_rgba(w as u32, h as u32, &rgba))
@@ -307,9 +389,16 @@ mod tests {
 
     #[test]
     fn terrain_material_path_adds_the_missing_extension() {
-        let def = |p: &str| json!({"data": {"General": {"tSphere": {"sMaterialTerrainPlanet": p}}}});
-        assert_eq!(terrain_material_path(&def("Textures/planets/global/nyx/nyx1/nyx1")), "Textures/planets/global/nyx/nyx1/nyx1.mtl");
-        assert_eq!(terrain_material_path(&def("textures\\a\\b.MTL")), "textures/a/b.MTL");
+        let def =
+            |p: &str| json!({"data": {"General": {"tSphere": {"sMaterialTerrainPlanet": p}}}});
+        assert_eq!(
+            terrain_material_path(&def("Textures/planets/global/nyx/nyx1/nyx1")),
+            "Textures/planets/global/nyx/nyx1/nyx1.mtl"
+        );
+        assert_eq!(
+            terrain_material_path(&def("textures\\a\\b.MTL")),
+            "textures/a/b.MTL"
+        );
         assert_eq!(terrain_material_path(&json!({})), "");
     }
 
@@ -323,8 +412,14 @@ mod tests {
             "Data/Textures/planets/global_data_offset_512.dds",
         ];
         let v = list_bodies(names.iter().copied());
-        assert_eq!(v.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["stanton2b", "stanton4"]);
-        assert_eq!(v[0].container(), "Data/ObjectContainers/PU/system/stanton/stanton2b.socpak");
+        assert_eq!(
+            v.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(),
+            ["stanton2b", "stanton4"]
+        );
+        assert_eq!(
+            v[0].container(),
+            "Data/ObjectContainers/PU/system/stanton/stanton2b.socpak"
+        );
     }
 
     fn chunk_file(json: &str) -> Vec<u8> {
@@ -342,12 +437,16 @@ mod tests {
     #[test]
     fn skipped_arrays_are_not_read() {
         let file = chunk_file(r#"{"GUID":"g","data":{"splatMap":[1,2],"General":{"a":1}}}"#);
-        assert_eq!(read_ale_without(&file, &BIG_ARRAYS).unwrap(), json!({"GUID":"g","data":{"General":{"a":1}}}));
+        assert_eq!(
+            read_ale_without(&file, &BIG_ARRAYS).unwrap(),
+            json!({"GUID":"g","data":{"General":{"a":1}}})
+        );
     }
 
     #[test]
     fn the_big_arrays_are_read_as_bytes() {
-        let file = chunk_file(r#"{"GUID":"g","data":{"splatMap":[1, 300,-2,1.5,7],"General":{"a":1}}}"#);
+        let file =
+            chunk_file(r#"{"GUID":"g","data":{"splatMap":[1, 300,-2,1.5,7],"General":{"a":1}}}"#);
         let (v, [splat, offsets]) = read_ale_packed(&file).unwrap();
         assert_eq!(v, json!({"GUID":"g","data":{"General":{"a":1}}}));
         assert_eq!(splat, [1, 255, 0, 0, 7]);

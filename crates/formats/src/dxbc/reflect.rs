@@ -5,10 +5,12 @@
 //! resource bindings are 32 bytes, variables 40, types 36, type members 12, constant buffer descriptions 24).
 
 fn u32_at(d: &[u8], o: usize) -> Option<u32> {
-    d.get(o..o.checked_add(4)?).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    d.get(o..o.checked_add(4)?)
+        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
 fn u16_at(d: &[u8], o: usize) -> Option<u16> {
-    d.get(o..o.checked_add(2)?).map(|b| u16::from_le_bytes([b[0], b[1]]))
+    d.get(o..o.checked_add(2)?)
+        .map(|b| u16::from_le_bytes([b[0], b[1]]))
 }
 fn cstr(d: &[u8], o: usize) -> String {
     match d.get(o..) {
@@ -126,12 +128,20 @@ pub fn parse_rdef(d: &[u8]) -> Result<Rdef, String> {
     if ncb > 4096 || nres > 4096 {
         return Err("RDEF counts implausible".into());
     }
-    let mut r = Rdef { major, minor, creator: cstr(d, creator_off), ..Default::default() };
+    let mut r = Rdef {
+        major,
+        minor,
+        creator: cstr(d, creator_off),
+        ..Default::default()
+    };
     let mut budget = 20000u32;
     for i in 0..nres {
         let o = reso + i * 32;
         r.resources.push(ResBinding {
-            name: cstr(d, u32_at(d, o).ok_or("RDEF resource table truncated")? as usize),
+            name: cstr(
+                d,
+                u32_at(d, o).ok_or("RDEF resource table truncated")? as usize,
+            ),
             kind: u32_at(d, o + 4).ok_or("trunc")?,
             ret: u32_at(d, o + 8).ok_or("trunc")?,
             dim: u32_at(d, o + 12).ok_or("trunc")?,
@@ -226,7 +236,12 @@ pub fn elem_size(t: &RType) -> u32 {
         0 | 1 => t.rows.max(1) as u32 * t.cols.max(1) as u32 * 4,
         2 => (t.rows.max(1) as u32 - 1) * 16 + t.cols.max(1) as u32 * 4,
         3 => (t.cols.max(1) as u32 - 1) * 16 + t.rows.max(1) as u32 * 4,
-        5 => t.members.iter().map(|(_, m, o)| o + type_size(m)).max().unwrap_or(0),
+        5 => t
+            .members
+            .iter()
+            .map(|(_, m, o)| o + type_size(m))
+            .max()
+            .unwrap_or(0),
         _ => 4,
     }
 }
@@ -266,7 +281,12 @@ fn resolve_in_type(t: &RType, name: &str, off: u32, depth: u32) -> Option<CbComp
         }
         let mut inner = t.clone();
         inner.elements = 0;
-        return resolve_in_type(&inner, &format!("{}[{}]", name, idx), off % stride, depth + 1);
+        return resolve_in_type(
+            &inner,
+            &format!("{}[{}]", name, idx),
+            off % stride,
+            depth + 1,
+        );
     }
     match t.class {
         5 => {
@@ -282,8 +302,18 @@ fn resolve_in_type(t: &RType, name: &str, off: u32, depth: u32) -> Option<CbComp
             if c >= t.cols.max(1) as u32 * t.rows.max(1) as u32 {
                 return None;
             }
-            let comp = if t.class == 0 { String::new() } else { ["x", "y", "z", "w"].get(c as usize)?.to_string() };
-            Some(CbComp { base: name.to_string(), comp, vtype: t.vtype, is_matrix: false, width: if t.class == 0 { 1 } else { t.cols as u8 } })
+            let comp = if t.class == 0 {
+                String::new()
+            } else {
+                ["x", "y", "z", "w"].get(c as usize)?.to_string()
+            };
+            Some(CbComp {
+                base: name.to_string(),
+                comp,
+                vtype: t.vtype,
+                is_matrix: false,
+                width: if t.class == 0 { 1 } else { t.cols as u8 },
+            })
         }
         2 | 3 => {
             let reg = off / 16;
@@ -292,7 +322,13 @@ fn resolve_in_type(t: &RType, name: &str, off: u32, depth: u32) -> Option<CbComp
             if row >= t.rows as u32 || col >= t.cols as u32 {
                 return None;
             }
-            Some(CbComp { base: name.to_string(), comp: format!("_m{}{}", row, col), vtype: t.vtype, is_matrix: true, width: 0 })
+            Some(CbComp {
+                base: name.to_string(),
+                comp: format!("_m{}{}", row, col),
+                vtype: t.vtype,
+                is_matrix: true,
+                width: 0,
+            })
         }
         _ => None,
     }
@@ -317,7 +353,13 @@ mod tests {
     use super::*;
 
     fn vec_t(cols: u16) -> RType {
-        RType { class: 1, vtype: 3, rows: 1, cols, ..Default::default() }
+        RType {
+            class: 1,
+            vtype: 3,
+            rows: 1,
+            cols,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -327,15 +369,48 @@ mod tests {
             size: 64,
             kind: 0,
             vars: vec![
-                CbVar { name: "a".into(), offset: 0, size: 12, flags: 0, ty: vec_t(3) },
-                CbVar { name: "s".into(), offset: 12, size: 4, flags: 0, ty: RType { class: 0, vtype: 3, rows: 1, cols: 1, ..Default::default() } },
-                CbVar { name: "arr".into(), offset: 16, size: 32, flags: 0, ty: RType { elements: 2, ..vec_t(4) } },
+                CbVar {
+                    name: "a".into(),
+                    offset: 0,
+                    size: 12,
+                    flags: 0,
+                    ty: vec_t(3),
+                },
+                CbVar {
+                    name: "s".into(),
+                    offset: 12,
+                    size: 4,
+                    flags: 0,
+                    ty: RType {
+                        class: 0,
+                        vtype: 3,
+                        rows: 1,
+                        cols: 1,
+                        ..Default::default()
+                    },
+                },
+                CbVar {
+                    name: "arr".into(),
+                    offset: 16,
+                    size: 32,
+                    flags: 0,
+                    ty: RType {
+                        elements: 2,
+                        ..vec_t(4)
+                    },
+                },
                 CbVar {
                     name: "m".into(),
                     offset: 48,
                     size: 64,
                     flags: 0,
-                    ty: RType { class: 3, vtype: 3, rows: 4, cols: 4, ..Default::default() },
+                    ty: RType {
+                        class: 3,
+                        vtype: 3,
+                        rows: 4,
+                        cols: 4,
+                        ..Default::default()
+                    },
                 },
             ],
         };

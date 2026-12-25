@@ -25,8 +25,8 @@
 
 use std::collections::HashMap;
 
-use p4k_formats::socpak;
 use p4k::P4k;
+use p4k_formats::socpak;
 use serde_json::Value;
 
 use crate::dynv::{arr, f, g, s};
@@ -67,7 +67,12 @@ impl PortPlace {
     pub fn select(&self, tags: &[String]) -> &HelperDef {
         fn pick<'a>(subs: &'a [SubVariant], tags: &[String]) -> Option<&'a HelperDef> {
             let hit = subs.iter().find(|v| {
-                let words: Vec<String> = v.tags.to_lowercase().split_whitespace().map(str::to_string).collect();
+                let words: Vec<String> = v
+                    .tags
+                    .to_lowercase()
+                    .split_whitespace()
+                    .map(str::to_string)
+                    .collect();
                 !words.is_empty() && words.iter().all(|w| tags.contains(w))
             })?;
             Some(pick(&hit.subs, tags).unwrap_or(&hit.def))
@@ -79,7 +84,13 @@ impl PortPlace {
 fn parse_variants(v: &Value) -> Vec<SubVariant> {
     arr(v)
         .iter()
-        .filter_map(|x| parse_helper(g(x, "Helper")).map(|def| SubVariant { tags: s(g(x, "Tags")).to_string(), def, subs: parse_variants(g(x, "SubHelpers")) }))
+        .filter_map(|x| {
+            parse_helper(g(x, "Helper")).map(|def| SubVariant {
+                tags: s(g(x, "Tags")).to_string(),
+                def,
+                subs: parse_variants(g(x, "SubHelpers")),
+            })
+        })
         .collect()
 }
 
@@ -89,8 +100,18 @@ fn parse_variants(v: &Value) -> Vec<SubVariant> {
 /// item's own tags, no game code adds them to a port).  CONFIRMED: a `@tag` goes to the item's own child ports and a `$tag` walks up to a parent port, so only plain words reach this port (those, and
 /// words with a `+` depth marker, are skipped here: unmapped).  How a body_attach port gets its INITIAL current tags at load is still open.
 pub fn item_tags(stats: &ItemStats, cls: &str) -> Vec<String> {
-    let Some(data) = stats.record(cls, 12) else { return vec![] };
-    s(g(g(comp(&data, "SAttachableComponentParams"), "AttachDef"), "Tags")).to_lowercase().split_whitespace().filter(|w| !w.starts_with('@') && !w.starts_with('$') && !w.contains('+')).map(str::to_string).collect()
+    let Some(data) = stats.record(cls, 12) else {
+        return vec![];
+    };
+    s(g(
+        g(comp(&data, "SAttachableComponentParams"), "AttachDef"),
+        "Tags",
+    ))
+    .to_lowercase()
+    .split_whitespace()
+    .filter(|w| !w.starts_with('@') && !w.starts_with('$') && !w.contains('+'))
+    .map(str::to_string)
+    .collect()
 }
 
 fn vec3(v: &Value) -> [f64; 3] {
@@ -106,19 +127,31 @@ pub fn parse_helper(h: &Value) -> Option<HelperDef> {
     let off = g(h, "Offset");
     let (pos, rot) = (vec3(g(off, "Position")), vec3(g(off, "Rotation")));
     let nz = pos.iter().chain(rot.iter()).any(|v| v.abs() > 1e-6);
-    Some(HelperDef { helper: name.to_string(), item_helper: s(g(h, "ItemOffsetHelperName")).to_string(), off: nz.then(|| offset_matrix(pos, rot)) })
+    Some(HelperDef {
+        helper: name.to_string(),
+        item_helper: s(g(h, "ItemOffsetHelperName")).to_string(),
+        off: nz.then(|| offset_matrix(pos, rot)),
+    })
 }
 
 /// The ports of `cls` that name a bone helper, in record order.
 pub fn port_places(stats: &ItemStats, cls: &str) -> Vec<PortPlace> {
-    let Some(data) = stats.record(cls, 12) else { return vec![] };
+    let Some(data) = stats.record(cls, 12) else {
+        return vec![];
+    };
     let mut out = vec![];
     for p in arr(g(comp(&data, "SItemPortContainerComponentParams"), "Ports")) {
         let ai = g(p, "AttachmentImplementation");
         let outer = g(ai, "Helper");
-        let Some(main) = parse_helper(g(outer, "Helper")) else { continue };
+        let Some(main) = parse_helper(g(outer, "Helper")) else {
+            continue;
+        };
         let subs = parse_variants(g(outer, "SubHelpers"));
-        out.push(PortPlace { name: s(g(p, "Name")).to_string(), main, subs });
+        out.push(PortPlace {
+            name: s(g(p, "Name")).to_string(),
+            main,
+            subs,
+        });
     }
     out
 }
@@ -126,15 +159,29 @@ pub fn port_places(stats: &ItemStats, cls: &str) -> Vec<PortPlace> {
 /// Inverse of a rigid (rotation + translation, uniform or no scale assumed orthonormal) 3x4 matrix; general 3x3 inverse via the adjugate.
 pub fn invert(m: &Mat) -> Mat {
     let a = [[m[0], m[1], m[2]], [m[4], m[5], m[6]], [m[8], m[9], m[10]]];
-    let det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0]) + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+    let det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
+        - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+        + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
     if det.abs() < 1e-12 {
         return IDENT;
     }
     let d = 1.0 / det;
     let inv = [
-        [(a[1][1] * a[2][2] - a[1][2] * a[2][1]) * d, (a[0][2] * a[2][1] - a[0][1] * a[2][2]) * d, (a[0][1] * a[1][2] - a[0][2] * a[1][1]) * d],
-        [(a[1][2] * a[2][0] - a[1][0] * a[2][2]) * d, (a[0][0] * a[2][2] - a[0][2] * a[2][0]) * d, (a[0][2] * a[1][0] - a[0][0] * a[1][2]) * d],
-        [(a[1][0] * a[2][1] - a[1][1] * a[2][0]) * d, (a[0][1] * a[2][0] - a[0][0] * a[2][1]) * d, (a[0][0] * a[1][1] - a[0][1] * a[1][0]) * d],
+        [
+            (a[1][1] * a[2][2] - a[1][2] * a[2][1]) * d,
+            (a[0][2] * a[2][1] - a[0][1] * a[2][2]) * d,
+            (a[0][1] * a[1][2] - a[0][2] * a[1][1]) * d,
+        ],
+        [
+            (a[1][2] * a[2][0] - a[1][0] * a[2][2]) * d,
+            (a[0][0] * a[2][2] - a[0][2] * a[2][0]) * d,
+            (a[0][2] * a[1][0] - a[0][0] * a[1][2]) * d,
+        ],
+        [
+            (a[1][0] * a[2][1] - a[1][1] * a[2][0]) * d,
+            (a[0][1] * a[2][0] - a[0][0] * a[2][1]) * d,
+            (a[0][0] * a[1][1] - a[0][1] * a[1][0]) * d,
+        ],
     ];
     let t = [m[3], m[7], m[11]];
     let mut out = IDENT;
@@ -161,13 +208,25 @@ pub fn place_matrix(host_frame: &Mat, off: Option<&Mat>, item_frame: Option<&Mat
 
 /// {lower-case helper name: 3x4 bind-pose matrix} of a host in the model space of the player's bind pose.  The skeleton gives the body bones; a worn
 /// item adds the bones of its own `.skin` (its `*_override` helpers), a rigid model (backpack) its nodes (moved onto the back when `backpack`).
-pub fn host_frames(ctx: &Ctx, cls: &str, sex: &str, is_body: bool, backpack: bool) -> HashMap<String, Mat> {
+pub fn host_frames(
+    ctx: &Ctx,
+    cls: &str,
+    sex: &str,
+    is_body: bool,
+    backpack: bool,
+) -> HashMap<String, Mat> {
     let mut out = gearmodel::skeleton_frames(ctx.p4k, sex);
     if is_body {
-        out.extend(skin_bones(ctx.p4k, &format!("{}.skin", gearmodel::body_file(sex))));
+        out.extend(skin_bones(
+            ctx.p4k,
+            &format!("{}.skin", gearmodel::body_file(sex)),
+        ));
         return out;
     }
-    let Some(look) = crate::gear::look(ctx.items, ctx.stats, ctx.weapons, ctx.p4k, cls, sex, true) else { return out };
+    let Some(look) = crate::gear::look(ctx.items, ctx.stats, ctx.weapons, ctx.p4k, cls, sex, true)
+    else {
+        return out;
+    };
     let path = s(&look["model"]).to_string();
     if path.to_lowercase().ends_with(".skin") {
         out.extend(skin_bones(ctx.p4k, &path));
@@ -175,7 +234,14 @@ pub fn host_frames(ctx: &Ctx, cls: &str, sex: &str, is_body: bool, backpack: boo
         if let Ok(m) = wm::load_model(ctx.p4k, ctx.items, &path, None) {
             let back = gearmodel::back_frame(&out);
             for (k, v) in m.frames {
-                out.insert(k, if backpack { socpak::compose(&back, &v) } else { v });
+                out.insert(
+                    k,
+                    if backpack {
+                        socpak::compose(&back, &v)
+                    } else {
+                        v
+                    },
+                );
             }
         }
     }
@@ -184,9 +250,19 @@ pub fn host_frames(ctx: &Ctx, cls: &str, sex: &str, is_body: bool, backpack: boo
 
 /// Bones of a `.skin` as {lower-case name: model-space matrix}.
 pub fn skin_bones(p4k: &P4k, path: &str) -> HashMap<String, Mat> {
-    let Some(ent) = p4k.find_path(path, ".skin") else { return HashMap::new() };
-    let Ok(bytes) = p4k.read(ent) else { return HashMap::new() };
-    p4k_formats::skeleton::parse_bones(&bytes).map(|b| b.iter().map(|b| (b.name.to_lowercase(), wm::row_major(b.aq, b.ap))).collect()).unwrap_or_default()
+    let Some(ent) = p4k.find_path(path, ".skin") else {
+        return HashMap::new();
+    };
+    let Ok(bytes) = p4k.read(ent) else {
+        return HashMap::new();
+    };
+    p4k_formats::skeleton::parse_bones(&bytes)
+        .map(|b| {
+            b.iter()
+                .map(|b| (b.name.to_lowercase(), wm::row_major(b.aq, b.ap)))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// What `place` found: the matrix (None when the host has no such port helper), and notes for the page.
@@ -203,11 +279,23 @@ pub struct Placement {
 /// Matrix that puts an item with node frames `item_frames` on port `port` of the host `host_cls`.  `hand_side` ("left" / "right") names a hand
 /// port of the body instead (`weapon_attach_hand_<side>`).
 #[allow(clippy::too_many_arguments)]
-pub fn place(ctx: &Ctx, host_cls: &str, port: &str, sex: &str, is_body: bool, backpack: bool, item_frames: &HashMap<String, Mat>, tags: &[String]) -> Placement {
+pub fn place(
+    ctx: &Ctx,
+    host_cls: &str,
+    port: &str,
+    sex: &str,
+    is_body: bool,
+    backpack: bool,
+    item_frames: &HashMap<String, Mat>,
+    tags: &[String],
+) -> Placement {
     let mut out = Placement::default();
     let places = port_places(ctx.stats, host_cls);
     let Some(pp) = places.iter().find(|p| p.name.eq_ignore_ascii_case(port)) else {
-        out.notes.push(format!("port {} of {} names no bone helper", port, host_cls));
+        out.notes.push(format!(
+            "port {} of {} names no bone helper",
+            port, host_cls
+        ));
         return out;
     };
     let frames = host_frames(ctx, host_cls, sex, is_body, backpack);
@@ -215,12 +303,22 @@ pub fn place(ctx: &Ctx, host_cls: &str, port: &str, sex: &str, is_body: bool, ba
     out.helper = hd.helper.clone();
     out.item_helper = hd.item_helper.clone();
     let Some(hf) = frames.get(&hd.helper.to_lowercase()) else {
-        out.notes.push(format!("helper {} of port {} is not on the skeleton or the worn model", hd.helper, pp.name));
+        out.notes.push(format!(
+            "helper {} of port {} is not on the skeleton or the worn model",
+            hd.helper, pp.name
+        ));
         return out;
     };
-    let item = if hd.item_helper.is_empty() { None } else { item_frames.get(&hd.item_helper.to_lowercase()) };
+    let item = if hd.item_helper.is_empty() {
+        None
+    } else {
+        item_frames.get(&hd.item_helper.to_lowercase())
+    };
     if !hd.item_helper.is_empty() && item.is_none() {
-        out.notes.push(format!("item helper {} is not in the item model; its origin is used", hd.item_helper));
+        out.notes.push(format!(
+            "item helper {} is not in the item model; its origin is used",
+            hd.item_helper
+        ));
     }
     out.m = Some(place_matrix(hf, hd.off.as_ref(), item));
     out.parts = Some((*hf, hd.off, item.copied()));
@@ -229,13 +327,30 @@ pub fn place(ctx: &Ctx, host_cls: &str, port: &str, sex: &str, is_body: bool, ba
 
 /// A scene part with its vertices and tangent frame moved by `m`.
 pub fn move_scene_part(p: &ScenePart, m: &Mat) -> ScenePart {
-    let mp = wm::move_part(&wm::MPart { name: p.name.clone(), verts: p.verts.clone(), nrm: p.nrm.clone(), tan: p.tan.clone(), ..Default::default() }, m);
-    ScenePart { verts: mp.verts, nrm: mp.nrm, tan: mp.tan, ..p.clone() }
+    let mp = wm::move_part(
+        &wm::MPart {
+            name: p.name.clone(),
+            verts: p.verts.clone(),
+            nrm: p.nrm.clone(),
+            tan: p.tan.clone(),
+            ..Default::default()
+        },
+        m,
+    );
+    ScenePart {
+        verts: mp.verts,
+        nrm: mp.nrm,
+        tan: mp.tan,
+        ..p.clone()
+    }
 }
 
 /// The scene moved by `m`.
 pub fn move_scene(sc: &Scene, m: &Mat) -> Scene {
-    Scene { parts: sc.parts.iter().map(|p| move_scene_part(p, m)).collect(), ..sc.clone() }
+    Scene {
+        parts: sc.parts.iter().map(|p| move_scene_part(p, m)).collect(),
+        ..sc.clone()
+    }
 }
 
 /// Scene and materials of a carried item that is not in the weapon index (grenade, pen, gadget, melee ...): the model with its default
@@ -252,10 +367,28 @@ pub fn generic_scene(ctx: &Ctx, cls: &str) -> Result<(Scene, Value), String> {
     }
     let looks: HashMap<String, wm::Look> = looks_json
         .iter()
-        .map(|(k, v)| (k.clone(), wm::Look { palette: v["palette"].as_str().map(str::to_string), material: v["material"].as_str().map(str::to_string) }))
+        .map(|(k, v)| {
+            (
+                k.clone(),
+                wm::Look {
+                    palette: v["palette"].as_str().map(str::to_string),
+                    material: v["material"].as_str().map(str::to_string),
+                },
+            )
+        })
         .collect();
     let root = &looks_json[""];
-    let mats = wm::slot_materials(ctx.p4k, ctx.items, &sc.slots, root["palette"].as_str(), root["material"].as_str(), true, 256, &looks, true);
+    let mats = wm::slot_materials(
+        ctx.p4k,
+        ctx.items,
+        &sc.slots,
+        root["palette"].as_str(),
+        root["material"].as_str(),
+        true,
+        256,
+        &looks,
+        true,
+    );
     Ok((sc, mats))
 }
 
@@ -285,12 +418,16 @@ mod tests {
         assert!(d.off.is_none());
         let h2 = json!({"Name": "x", "Offset": {"Rotation": {"x": 0, "y": 0, "z": 90}, "Position": {"x": 1, "y": 0, "z": 0}}});
         let o = parse_helper(&h2).unwrap().off.unwrap();
-        assert!((o[3] - 1.0).abs() < 1e-12 && (o[1] + 1.0).abs() < 1e-9);   // Rz(90): x axis -> y, so the first row's y term is -1
+        assert!((o[3] - 1.0).abs() < 1e-12 && (o[1] + 1.0).abs() < 1e-9); // Rz(90): x axis -> y, so the first row's y term is -1
         assert!(parse_helper(&json!({"Name": ""})).is_none());
     }
 
     fn hd(n: &str) -> HelperDef {
-        HelperDef { helper: n.to_string(), item_helper: String::new(), off: None }
+        HelperDef {
+            helper: n.to_string(),
+            item_helper: String::new(),
+            off: None,
+        }
     }
 
     #[test]
@@ -299,8 +436,20 @@ mod tests {
             name: "p".into(),
             main: hd("root"),
             subs: vec![
-                SubVariant { tags: "Pistol".into(), def: hd("pistol"), subs: vec![] },
-                SubVariant { tags: "shouldered".into(), def: hd("sh"), subs: vec![SubVariant { tags: "heavyhip".into(), def: hd("deep"), subs: vec![] }] },
+                SubVariant {
+                    tags: "Pistol".into(),
+                    def: hd("pistol"),
+                    subs: vec![],
+                },
+                SubVariant {
+                    tags: "shouldered".into(),
+                    def: hd("sh"),
+                    subs: vec![SubVariant {
+                        tags: "heavyhip".into(),
+                        def: hd("deep"),
+                        subs: vec![],
+                    }],
+                },
             ],
         };
         let t = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
@@ -325,7 +474,9 @@ mod tests {
         let item_h = wm::row_major([0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.1]);
         let m = place_matrix(&host, None, Some(&item_h));
         let p = p4k_formats::ivo::xform(&m, [0.0, 0.0, 0.1]);
-        assert!((p[0] - 0.5).abs() < 1e-9 && (p[1] - 0.2).abs() < 1e-9 && (p[2] - 1.0).abs() < 1e-9);
+        assert!(
+            (p[0] - 0.5).abs() < 1e-9 && (p[1] - 0.2).abs() < 1e-9 && (p[2] - 1.0).abs() < 1e-9
+        );
         // no item helper: the item origin lands on the host helper
         let m2 = place_matrix(&host, None, None);
         assert!(close(&m2, &host));
@@ -341,24 +492,50 @@ mod tests {
 
     /// Row-major 3x4 from local axes (columns, in parent space) and a position.
     fn axes(x: [f64; 3], y: [f64; 3], z: [f64; 3], p: [f64; 3]) -> Mat {
-        [x[0], y[0], z[0], p[0], x[1], y[1], z[1], p[1], x[2], y[2], z[2], p[2]]
+        [
+            x[0], y[0], z[0], p[0], x[1], y[1], z[1], p[1], x[2], y[2], z[2], p[2],
+        ]
     }
 
     #[test]
     fn holstered_pistol_points_down() {
         // EMPIRICAL numbers of gmni_pistol_ballistic_01 on the right thigh holster of srvl_armor_heavy_legs: host helper x back, y outward, z up;
         // item helper (attach_offset_left_01) x = item -z, y = item +x, z = item -y.  Item axes: +y barrel, +z top, +x right side.
-        let host = axes([0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.256, 0.057, 0.892]);
-        let item_h = axes([0.0, 0.0, -1.0], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [-0.02, 0.0, 0.027]);
+        let host = axes(
+            [0.0, -1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.256, 0.057, 0.892],
+        );
+        let item_h = axes(
+            [0.0, 0.0, -1.0],
+            [1.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [-0.02, 0.0, 0.027],
+        );
         let m = place_matrix(&host, None, Some(&item_h));
-        let dir = |v: [f64; 3]| [m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[4] * v[0] + m[5] * v[1] + m[6] * v[2], m[8] * v[0] + m[9] * v[1] + m[10] * v[2]];
-        let (barrel, top, right) = (dir([0.0, 1.0, 0.0]), dir([0.0, 0.0, 1.0]), dir([1.0, 0.0, 0.0]));
+        let dir = |v: [f64; 3]| {
+            [
+                m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
+                m[4] * v[0] + m[5] * v[1] + m[6] * v[2],
+                m[8] * v[0] + m[9] * v[1] + m[10] * v[2],
+            ]
+        };
+        let (barrel, top, right) = (
+            dir([0.0, 1.0, 0.0]),
+            dir([0.0, 0.0, 1.0]),
+            dir([1.0, 0.0, 0.0]),
+        );
         assert!((barrel[2] + 1.0).abs() < 1e-9, "muzzle down");
         assert!((top[1] - 1.0).abs() < 1e-9, "sights face forward (+y)");
         assert!((right[0] - 1.0).abs() < 1e-9, "right side outward");
         // the item's helper point (its left face) lands on the host helper
         let p = p4k_formats::ivo::xform(&m, [-0.02, 0.0, 0.027]);
-        assert!((p[0] - 0.256).abs() < 1e-9 && (p[1] - 0.057).abs() < 1e-9 && (p[2] - 0.892).abs() < 1e-9);
+        assert!(
+            (p[0] - 0.256).abs() < 1e-9
+                && (p[1] - 0.057).abs() < 1e-9
+                && (p[2] - 0.892).abs() < 1e-9
+        );
     }
 
     #[test]
@@ -367,16 +544,38 @@ mod tests {
         let (ax, ay, az) = (31.0f64, -47.0f64, 112.0f64);
         let h = |d: f64| (d.to_radians() * 0.5).sin_cos();
         let ((sx, cx), (sy, cy), (sz, cz)) = (h(ax), h(ay), h(az));
-        let (x, y, z, w) = (cz * cy * sx - sz * sy * cx, cz * sy * cx + sz * cy * sx, sz * cy * cx - cz * sy * sx, cy * cx * cz + sy * sx * sz);
+        let (x, y, z, w) = (
+            cz * cy * sx - sz * sy * cx,
+            cz * sy * cx + sz * cy * sx,
+            sz * cy * cx - cz * sy * sx,
+            cy * cx * cz + sy * sx * sz,
+        );
         let q = [
-            [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
-            [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
-            [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
+            [
+                1.0 - 2.0 * (y * y + z * z),
+                2.0 * (x * y - z * w),
+                2.0 * (x * z + y * w),
+            ],
+            [
+                2.0 * (x * y + z * w),
+                1.0 - 2.0 * (x * x + z * z),
+                2.0 * (y * z - x * w),
+            ],
+            [
+                2.0 * (x * z - y * w),
+                2.0 * (y * z + x * w),
+                1.0 - 2.0 * (x * x + y * y),
+            ],
         ];
         let m = offset_matrix([0.0; 3], [ax, ay, az]);
         for r in 0..3 {
             for c in 0..3 {
-                assert!((m[r * 4 + c] - q[r][c]).abs() < 1e-9, "r{r} c{c}: {} vs {}", m[r * 4 + c], q[r][c]);
+                assert!(
+                    (m[r * 4 + c] - q[r][c]).abs() < 1e-9,
+                    "r{r} c{c}: {} vs {}",
+                    m[r * 4 + c],
+                    q[r][c]
+                );
             }
         }
     }
@@ -387,6 +586,10 @@ mod tests {
         let m = offset_matrix([0.0; 3], [90.0, 0.0, 90.0]);
         let col = |c: usize| [m[c], m[4 + c], m[8 + c]];
         let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 1e-9);
-        assert!(near(col(0), [0.0, 1.0, 0.0]) && near(col(1), [0.0, 0.0, 1.0]) && near(col(2), [1.0, 0.0, 0.0]));
+        assert!(
+            near(col(0), [0.0, 1.0, 0.0])
+                && near(col(1), [0.0, 0.0, 1.0])
+                && near(col(2), [1.0, 0.0, 0.0])
+        );
     }
 }

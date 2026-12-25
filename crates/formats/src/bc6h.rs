@@ -140,7 +140,11 @@ fn finish(val: i32, signed: bool) -> u16 {
     if !signed {
         ((val * 31) >> 6) as u16
     } else {
-        let v = if val < 0 { -(((-val) * 31) >> 5) } else { (val * 31) >> 5 };
+        let v = if val < 0 {
+            -(((-val) * 31) >> 5)
+        } else {
+            (val * 31) >> 5
+        };
         if v < 0 {
             0x8000 | (-v) as u16
         } else {
@@ -152,7 +156,9 @@ fn finish(val: i32, signed: bool) -> u16 {
 /// Mode index (0..14) of a block, None for the reserved patterns.
 pub fn block_mode(blk: &[u8]) -> Option<usize> {
     let b = blk[0];
-    MODES.iter().position(|m| b & ((1u8 << m.pattern_bits) - 1) == m.pattern)
+    MODES
+        .iter()
+        .position(|m| b & ((1u8 << m.pattern_bits) - 1) == m.pattern)
 }
 
 /// Decodes one 16-byte block to 16 texels (row-major 4x4) of half-float bit patterns, R G B.  Reserved modes give zeros.
@@ -218,7 +224,10 @@ fn decode_block_half_flag(blk: &[u8], signed: bool, out: &mut [[u16; 3]; 16]) ->
     let (weights, ibits): (&[i32], u32) = if m.two_subsets { (&W3, 3) } else { (&W4, 4) };
     for (i, texel) in out.iter_mut().enumerate() {
         let (sub, anchor) = if m.two_subsets {
-            ((PART2[partition] >> i) & 1, i == 0 || i == ANCHOR2[partition] as usize)
+            (
+                (PART2[partition] >> i) & 1,
+                i == 0 || i == ANCHOR2[partition] as usize,
+            )
         } else {
             (0, i == 0)
         };
@@ -263,13 +272,21 @@ pub fn tonemap(x: f32) -> u8 {
         let t = (x - KNEE) / (1.0 - KNEE);
         KNEE + (1.0 - KNEE) * t / (1.0 + t)
     };
-    let s = if l <= 0.0031308 { 12.92 * l } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+    let s = if l <= 0.0031308 {
+        12.92 * l
+    } else {
+        1.055 * l.powf(1.0 / 2.4) - 0.055
+    };
     (s * 255.0 + 0.5).clamp(0.0, 255.0) as u8
 }
 
 fn lut() -> &'static [u8] {
     static L: OnceLock<Vec<u8>> = OnceLock::new();
-    L.get_or_init(|| (0..65536u32).map(|h| tonemap(half_to_f32(h as u16))).collect())
+    L.get_or_init(|| {
+        (0..65536u32)
+            .map(|h| tonemap(half_to_f32(h as u16)))
+            .collect()
+    })
 }
 
 /// Tone-mapped RGBA8 of one block (alpha 255), for `dds::decode_blocks`.
@@ -278,7 +295,12 @@ pub fn decode_block_ldr(blk: &[u8], signed: bool, out: &mut [[u8; 4]; 16]) {
     decode_block_half(blk, signed, &mut h);
     let l = lut();
     for i in 0..16 {
-        out[i] = [l[h[i][0] as usize], l[h[i][1] as usize], l[h[i][2] as usize], 255];
+        out[i] = [
+            l[h[i][0] as usize],
+            l[h[i][1] as usize],
+            l[h[i][2] as usize],
+            255,
+        ];
     }
 }
 
@@ -320,10 +342,38 @@ mod tests {
     fn partition_tables_match_bcdec() {
         // the 32 two-subset shapes of bcdec's `partition_sets`, as masks (bit i = texel i is in subset 1) and the fix-up texel of subset 1
         let shapes: [(u16, u8); 32] = [
-            (0xcccc, 15), (0x8888, 15), (0xeeee, 15), (0xecc8, 15), (0xc880, 15), (0xfeec, 15), (0xfec8, 15), (0xec80, 15), (0xc800, 15),
-            (0xffec, 15), (0xfe80, 15), (0xe800, 15), (0xffe8, 15), (0xff00, 15), (0xfff0, 15), (0xf000, 15), (0xf710, 15), (0x008e, 2),
-            (0x7100, 8), (0x08ce, 2), (0x008c, 2), (0x7310, 8), (0x3100, 8), (0x8cce, 15), (0x088c, 2), (0x3110, 8), (0x6666, 2), (0x366c, 2),
-            (0x17e8, 8), (0x0ff0, 8), (0x718e, 2), (0x399c, 2),
+            (0xcccc, 15),
+            (0x8888, 15),
+            (0xeeee, 15),
+            (0xecc8, 15),
+            (0xc880, 15),
+            (0xfeec, 15),
+            (0xfec8, 15),
+            (0xec80, 15),
+            (0xc800, 15),
+            (0xffec, 15),
+            (0xfe80, 15),
+            (0xe800, 15),
+            (0xffe8, 15),
+            (0xff00, 15),
+            (0xfff0, 15),
+            (0xf000, 15),
+            (0xf710, 15),
+            (0x008e, 2),
+            (0x7100, 8),
+            (0x08ce, 2),
+            (0x008c, 2),
+            (0x7310, 8),
+            (0x3100, 8),
+            (0x8cce, 15),
+            (0x088c, 2),
+            (0x3110, 8),
+            (0x6666, 2),
+            (0x366c, 2),
+            (0x17e8, 8),
+            (0x0ff0, 8),
+            (0x718e, 2),
+            (0x399c, 2),
         ];
         for (p, &(mask, anchor)) in shapes.iter().enumerate() {
             assert_eq!(PART2[p], mask, "shape {}", p);
@@ -336,7 +386,12 @@ mod tests {
         for (i, m) in MODES.iter().enumerate() {
             let ep: u32 = m.ops.iter().map(|o| o.1 as u32).sum();
             let (part, idx) = if m.two_subsets { (5, 46) } else { (0, 63) };
-            assert_eq!(m.pattern_bits as u32 + ep + part + idx, 128, "mode {}", i + 1);
+            assert_eq!(
+                m.pattern_bits as u32 + ep + part + idx,
+                128,
+                "mode {}",
+                i + 1
+            );
             // every bit of every field is written exactly once: field widths per endpoint = base bits (w) or delta bits
             let mut have = [0u32; 12];
             for &(f, n, s, _) in m.ops {
@@ -346,7 +401,14 @@ mod tests {
             for c in 0..3 {
                 assert_eq!(have[c * 4] as i32, m.wbits, "mode {} w", i + 1);
                 for e in 1..if m.two_subsets { 4 } else { 2 } {
-                    assert_eq!(have[c * 4 + e] as i32, m.dbits[c], "mode {} c{} e{}", i + 1, c, e);
+                    assert_eq!(
+                        have[c * 4 + e] as i32,
+                        m.dbits[c],
+                        "mode {} c{} e{}",
+                        i + 1,
+                        c,
+                        e
+                    );
                 }
             }
         }
@@ -354,7 +416,12 @@ mod tests {
             assert!(block_mode(&[b; 16]).is_none());
         }
         for (i, m) in MODES.iter().enumerate() {
-            assert_eq!(block_mode(&[m.pattern; 16]), Some(i), "pattern {:b}", m.pattern);
+            assert_eq!(
+                block_mode(&[m.pattern; 16]),
+                Some(i),
+                "pattern {:b}",
+                m.pattern
+            );
         }
         // reserved mode decodes to black
         assert!(half(0b10011, false).iter().all(|t| *t == [0; 3]));
@@ -364,17 +431,28 @@ mod tests {
     fn mode11_solid_unsigned() {
         // mode 11: both endpoints 0x3FF -> 0xFFFF -> (0xFFFF * 31) >> 6 = 0x7BFF (65504, the largest finite half)
         let f = [(0x3ff, 10); 6];
-        assert!(half(one_subset(0b00011, &f, 0), false).iter().all(|t| *t == [0x7bff; 3]));
+        assert!(half(one_subset(0b00011, &f, 0), false)
+            .iter()
+            .all(|t| *t == [0x7bff; 3]));
         // endpoint 0x1ff: unquantise ((0x1ff << 16) + 0x8000) >> 10 = 0x7FE0
         let f = [(0x1ff, 10); 6];
         let want = (((((0x1ffi32 << 16) + 0x8000) >> 10) * 31) >> 6) as u16;
-        assert!(half(one_subset(0b00011, &f, 0), false).iter().all(|t| *t == [want; 3]));
+        assert!(half(one_subset(0b00011, &f, 0), false)
+            .iter()
+            .all(|t| *t == [want; 3]));
     }
 
     #[test]
     fn mode11_interpolates_between_endpoints() {
         // endpoint 0 = 0, endpoint 1 = 0x3FF; non-anchor indices 15 -> weight 64 -> endpoint 1, texel 0 (index 0) -> endpoint 0
-        let f = [(0, 10), (0, 10), (0, 10), (0x3ff, 10), (0x3ff, 10), (0x3ff, 10)];
+        let f = [
+            (0, 10),
+            (0, 10),
+            (0, 10),
+            (0x3ff, 10),
+            (0x3ff, 10),
+            (0x3ff, 10),
+        ];
         let o = half(one_subset(0b00011, &f, 15), false);
         assert_eq!(o[0], [0; 3]);
         assert!(o[1..].iter().all(|t| *t == [0x7bff; 3]));
@@ -400,12 +478,32 @@ mod tests {
     fn mode12_delta_transform() {
         // mode 12 (11.9): rw[9:0] gw[9:0] bw[9:0] rx[8:0] rw[10] gx[8:0] gw[10] bx[8:0] bw[10]: base 0x400 (bit 10 only), delta -1 (0x1ff)
         // -> endpoint 1 = 0x3ff
-        let f = [(0, 10), (0, 10), (0, 10), (0x1ff, 9), (1, 1), (0x1ff, 9), (1, 1), (0x1ff, 9), (1, 1)];
+        let f = [
+            (0, 10),
+            (0, 10),
+            (0, 10),
+            (0x1ff, 9),
+            (1, 1),
+            (0x1ff, 9),
+            (1, 1),
+            (0x1ff, 9),
+            (1, 1),
+        ];
         let o = half(one_subset(0b00111, &f, 15), false);
         assert_eq!(o[0], [finish(unquantize(0x400, 11, false), false); 3]);
         assert_eq!(o[1], [finish(unquantize(0x3ff, 11, false), false); 3]);
         // signed: base 0x3ff + 0 is sign-extended from 11 bits (0x3ff is +1023); delta 0x100 is -256 (9 bit)
-        let f = [(0x3ff, 10), (0x3ff, 10), (0x3ff, 10), (0x100, 9), (0, 1), (0x100, 9), (0, 1), (0x100, 9), (0, 1)];
+        let f = [
+            (0x3ff, 10),
+            (0x3ff, 10),
+            (0x3ff, 10),
+            (0x100, 9),
+            (0, 1),
+            (0x100, 9),
+            (0, 1),
+            (0x100, 9),
+            (0, 1),
+        ];
         let o = half(one_subset(0b00111, &f, 15), true);
         assert_eq!(o[1], [finish(unquantize(1023 - 256, 11, true), true); 3]);
     }
@@ -413,13 +511,37 @@ mod tests {
     #[test]
     fn mode13_and_14_reversed_high_bits() {
         // mode 13 (12.8): after each 8-bit delta come the two high base bits stored bit 11 first.  Stored "1, 0" -> base 0x800.
-        let f = [(0, 10), (0, 10), (0, 10), (0, 8), (0b01, 2), (0, 8), (0b01, 2), (0, 8), (0b01, 2)];
+        let f = [
+            (0, 10),
+            (0, 10),
+            (0, 10),
+            (0, 8),
+            (0b01, 2),
+            (0, 8),
+            (0b01, 2),
+            (0, 8),
+            (0b01, 2),
+        ];
         // put() is LSB first, so the value 0b01 in 2 bits writes a 1 first (the bit 11), then a 0
         let want = finish(unquantize(0x800, 12, false), false);
-        assert!(half(one_subset(0b01011, &f, 0), false).iter().all(|t| *t == [want; 3]));
+        assert!(half(one_subset(0b01011, &f, 0), false)
+            .iter()
+            .all(|t| *t == [want; 3]));
         // mode 14 (16.4): six stored bits, first one is bit 15 -> base 0x8000, used as 16 bit values as they are
-        let f = [(0, 10), (0, 10), (0, 10), (0, 4), (0b000001, 6), (0, 4), (0b000001, 6), (0, 4), (0b000001, 6)];
-        assert!(half(one_subset(0b01111, &f, 0), false).iter().all(|t| *t == [((0x8000 * 31) >> 6) as u16; 3]));
+        let f = [
+            (0, 10),
+            (0, 10),
+            (0, 10),
+            (0, 4),
+            (0b000001, 6),
+            (0, 4),
+            (0b000001, 6),
+            (0, 4),
+            (0b000001, 6),
+        ];
+        assert!(half(one_subset(0b01111, &f, 0), false)
+            .iter()
+            .all(|t| *t == [((0x8000 * 31) >> 6) as u16; 3]));
     }
 
     #[test]
@@ -441,7 +563,12 @@ mod tests {
             let (p, n) = r_base.unwrap();
             let blk = w.0 | (((1u128 << n) - 1) << p);
             let o = half(blk, false);
-            assert!(o[0][0] > 0 && o[0][1] == 0 && o[0][2] == 0, "mode {} {:x?}", mi + 1, o[0]);
+            assert!(
+                o[0][0] > 0 && o[0][1] == 0 && o[0][2] == 0,
+                "mode {} {:x?}",
+                mi + 1,
+                o[0]
+            );
             // subset 1 (texel 3, index 0 -> endpoint y): equal to w for transformed modes, black for mode 10
             if m.transformed {
                 // delta 0 -> endpoint y equals w
@@ -462,7 +589,9 @@ mod tests {
     /// UNVERIFIED against a second decoder; the arithmetic is the spec's (sign-extend, transform with wrap, unquantise sign-magnitude).
     #[test]
     fn matches_the_reference_on_random_blocks() {
-        let Ok(dir) = std::env::var("P4K_BC6H_REF") else { return };
+        let Ok(dir) = std::env::var("P4K_BC6H_REF") else {
+            return;
+        };
         let blocks = std::fs::read(format!("{}/blocks.bin", dir)).unwrap();
         for (signed, name) in [(false, "pil_u.bin"), (true, "pil_s.bin")] {
             let want = std::fs::read(format!("{}/{}", dir, name)).unwrap();
@@ -499,7 +628,10 @@ mod tests {
                 }
             }
             eprintln!("skipped (wrapped) {}", skipped);
-            eprintln!("signed={} mismatching channel values per mode: {:?}, informative: {:?}", signed, bad, informative);
+            eprintln!(
+                "signed={} mismatching channel values per mode: {:?}, informative: {:?}",
+                signed, bad, informative
+            );
             assert!(bad.iter().all(|&b| b == 0), "signed={} {:?}", signed, bad);
         }
     }
@@ -526,9 +658,17 @@ mod tests {
         assert_eq!(half_to_f32(0x0001), 2f32.powi(-24));
         // ldr block: all-0x7bff -> 255, all-zero -> 0
         let mut px = [[0u8; 4]; 16];
-        decode_block_ldr(&one_subset(0b00011, &[(0x3ff, 10); 6], 0).to_le_bytes(), false, &mut px);
+        decode_block_ldr(
+            &one_subset(0b00011, &[(0x3ff, 10); 6], 0).to_le_bytes(),
+            false,
+            &mut px,
+        );
         assert_eq!(px[5], [255, 255, 255, 255]);
-        decode_block_ldr(&[0b00011, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], false, &mut px);
+        decode_block_ldr(
+            &[0b00011, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            false,
+            &mut px,
+        );
         assert_eq!(px[5], [0, 0, 0, 255]);
     }
 }

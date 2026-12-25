@@ -5,7 +5,13 @@ use serde_json::Value;
 
 fn float_repr(x: f64) -> String {
     if !x.is_finite() {
-        return if x.is_nan() { "NaN".into() } else if x > 0.0 { "Infinity".into() } else { "-Infinity".into() };
+        return if x.is_nan() {
+            "NaN".into()
+        } else if x > 0.0 {
+            "Infinity".into()
+        } else {
+            "-Infinity".into()
+        };
     }
     let s = format!("{:?}", x);
     match s.split_once('e') {
@@ -65,6 +71,9 @@ mod tests {
 
     #[test]
     fn float_spelling() {
-        assert_eq!(compact(&json!([1e-6, 1.0, 1, 1e16, -0.5])), b"[1e-06,1.0,1,1e+16,-0.5]");
+        assert_eq!(
+            compact(&json!([1e-6, 1.0, 1, 1e16, -0.5])),
+            b"[1e-06,1.0,1,1e+16,-0.5]"
+        );
     }
 }

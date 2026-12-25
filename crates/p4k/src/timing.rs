@@ -9,7 +9,9 @@ use std::time::Instant;
 /// Whether the timing lines are wanted (`$EDITORSC_TIMING` or `$P4K_TIMING` set to anything).
 pub fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("EDITORSC_TIMING").is_some() || std::env::var_os("P4K_TIMING").is_some())
+    *ON.get_or_init(|| {
+        std::env::var_os("EDITORSC_TIMING").is_some() || std::env::var_os("P4K_TIMING").is_some()
+    })
 }
 
 /// One timing line for something that took `secs` (no-op when timing is off).
@@ -41,7 +43,12 @@ pub struct Stages {
 impl Stages {
     pub fn new(title: &'static str) -> Stages {
         let now = Instant::now();
-        Stages { title, start: now, last: now, rows: vec![] }
+        Stages {
+            title,
+            start: now,
+            last: now,
+            rows: vec![],
+        }
     }
 
     /// The time since the previous mark is booked under `stage` (marks with the same name add up).
@@ -71,7 +78,12 @@ impl Stages {
         for (s, d) in &self.rows {
             eprintln!("timing: {}: {:<28} {:>8.1} ms", self.title, s, d * 1000.0);
         }
-        eprintln!("timing: {}: {:<28} {:>8.1} ms", self.title, "TOTAL", self.start.elapsed().as_secs_f64() * 1000.0);
+        eprintln!(
+            "timing: {}: {:<28} {:>8.1} ms",
+            self.title,
+            "TOTAL",
+            self.start.elapsed().as_secs_f64() * 1000.0
+        );
     }
 }
 
@@ -87,7 +99,10 @@ mod tests {
         s.mark("b");
         s.mark("a");
         if on() {
-            assert_eq!(s.rows().iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+            assert_eq!(
+                s.rows().iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
+                ["a", "b"]
+            );
         } else {
             assert!(s.rows().is_empty());
         }

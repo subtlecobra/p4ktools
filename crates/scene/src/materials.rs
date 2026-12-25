@@ -20,9 +20,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use base64::Engine;
+use p4k::P4k;
 use p4k_formats::mtl::{self, float_text, Layer, SubMaterial, TexMod};
 use p4k_formats::surfacetypes::{self, Surface};
-use p4k::P4k;
 use rayon::prelude::*;
 use serde_json::{json, Map, Value};
 
@@ -94,12 +94,21 @@ fn r4s(c: &[f64]) -> Value {
 
 /// The `chan` the diffuse map of `s` is asked with: the tint table's row for a `%LUT_TINTING` material, else the map as it is.
 fn tint_channel(s: &Sub) -> String {
-    let row = if gen_has(&s.gen_mask, "LUT_TINTING") { param(&s.params, "GradientIndex").and_then(|v| v.parse::<u16>().ok()) } else { None };
-    row.map_or(String::new(), |r| format!("{}{}", textures::TINT_CHANNEL, r))
+    let row = if gen_has(&s.gen_mask, "LUT_TINTING") {
+        param(&s.params, "GradientIndex").and_then(|v| v.parse::<u16>().ok())
+    } else {
+        None
+    };
+    row.map_or(String::new(), |r| {
+        format!("{}{}", textures::TINT_CHANNEL, r)
+    })
 }
 
 fn param<'a>(params: &'a [(String, String)], k: &str) -> Option<&'a str> {
-    params.iter().find(|(pk, _)| pk == k).map(|(_, v)| v.as_str())
+    params
+        .iter()
+        .find(|(pk, _)| pk == k)
+        .map(|(_, v)| v.as_str())
 }
 
 /// `float(params.get(k, d))` with a default for a missing or malformed value.
@@ -159,7 +168,12 @@ fn insert_gloss(maps: &mut Map<String, Value>, s: &Sub) {
 /// (crack mask path, crack ddna path) of a GlassPBR sub-material, found by file name (a slot whose path has `crack` in it and ends in
 /// `_mask` / `_ddna`); None without a mask.
 fn crack_maps(s: &Sub) -> Option<(String, Option<String>)> {
-    let find = |tail: &str| s.textures.iter().map(|(_, v)| v.as_str()).find(|v| v.to_lowercase().contains("crack") && name_tail(v) == tail);
+    let find = |tail: &str| {
+        s.textures
+            .iter()
+            .map(|(_, v)| v.as_str())
+            .find(|v| v.to_lowercase().contains("crack") && name_tail(v) == tail)
+    };
     let mask = find("mask")?;
     Some((mask.to_string(), find("ddna").map(str::to_string)))
 }
@@ -167,7 +181,6 @@ fn crack_maps(s: &Sub) -> Option<(String, Option<String>)> {
 fn is_ddna(n: &str) -> bool {
     matches!(name_tail(n).as_str(), "ddna" | "ddn")
 }
-
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // shader rules
@@ -203,24 +216,58 @@ pub const SHADER_FX: [(&str, &str); 10] = [
 /// the generic `fam` block (`MatRegistry::family`).  The list is the families the area census found without a program
 /// (docs/material_coverage.md section 8).  The coarse `SHADER_FX` mapping stays for the WebGL2 renderer.
 pub const FAMILY_SHADERS: [&str; 18] = [
-    "Monitor", "TemplBeamProc", "GeometryBeam", "Laser_projectile", "Lightning", "LightBeam", "VFX_Transparent", "Waterfall", "Organic", "Layer", "Vegetation", "Cloth",
-    "Hologram", "HologramCIG", "UIMesh", "Ping", "HumanSkin_V2", "Eye",
+    "Monitor",
+    "TemplBeamProc",
+    "GeometryBeam",
+    "Laser_projectile",
+    "Lightning",
+    "LightBeam",
+    "VFX_Transparent",
+    "Waterfall",
+    "Organic",
+    "Layer",
+    "Vegetation",
+    "Cloth",
+    "Hologram",
+    "HologramCIG",
+    "UIMesh",
+    "Ping",
+    "HumanSkin_V2",
+    "Eye",
 ];
 
 pub fn shader_fx(shader: &str) -> Option<&'static str> {
-    SHADER_FX.iter().find(|(k, _)| *k == shader).map(|(_, v)| *v)
+    SHADER_FX
+        .iter()
+        .find(|(k, _)| *k == shader)
+        .map(|(_, v)| *v)
 }
 
 /// Shaders the zone viewer has a rule for; any other shader is drawn by the plain program as colour * TexSlot1.
 pub fn is_supported_shader(shader: &str) -> bool {
-    ["Illum", "MeshDecal", "LayerBlend_V2", "HardSurface", "GlassPBR", "NoDraw", "DisplayScreen", "UIPlane"].contains(&shader) || shader_fx(shader).is_some()
+    [
+        "Illum",
+        "MeshDecal",
+        "LayerBlend_V2",
+        "HardSurface",
+        "GlassPBR",
+        "NoDraw",
+        "DisplayScreen",
+        "UIPlane",
+    ]
+    .contains(&shader)
+        || shader_fx(shader).is_some()
 }
 
 /// A MeshDecal whose diffuse is the engine placeholder '$RenderToTexture' (EMPIRICAL: the 'RTT_Text_To_Decal' sub-materials of ship
 /// hulls, %USE_RTT_UV_FOR_DIFFUSE: the ship's name painted at run time by a RenderToTexture entity).  The viewer has no such texture
 /// and drew the decal quad in its flat Diffuse colour; these ranges are left out of the zone meshes instead.
 pub fn is_rtt_text(s: &SubMaterial) -> bool {
-    s.shader.to_lowercase() == "meshdecal" && s.texture("TexSlot1").unwrap_or("").to_lowercase().starts_with("$rendertotexture")
+    s.shader.to_lowercase() == "meshdecal"
+        && s.texture("TexSlot1")
+            .unwrap_or("")
+            .to_lowercase()
+            .starts_with("$rendertotexture")
 }
 
 /// MatEmissiveColor.a of sub-material `s`: (20 g)^2 with g = GlowAmount * 0.1 when the material has GlowAmount, else the raw `Glow`
@@ -294,7 +341,9 @@ pub fn emission(s: &SubMaterial) -> Option<Emission> {
         return None;
     }
     let a = glow_intensity(s);
-    let macro_map = sh == "HardSurface" && gen_has(&s.gen_mask, "MACRO_EMISSIVE_MAP") && s.texture("TexSlot14").is_some();
+    let macro_map = sh == "HardSurface"
+        && gen_has(&s.gen_mask, "MACRO_EMISSIVE_MAP")
+        && s.texture("TexSlot14").is_some();
     let kind = if macro_map {
         'm'
     } else if a > 0.0 {
@@ -302,11 +351,25 @@ pub fn emission(s: &SubMaterial) -> Option<Emission> {
     } else {
         return None;
     };
-    let cut = if sh != "LayerBlend_V2" { cl(num_param(&s.params, "AlphaGlowCutoff", 0.0), 0.0, 0.999) } else { 0.0 };
+    let cut = if sh != "LayerBlend_V2" {
+        cl(num_param(&s.params, "AlphaGlowCutoff", 0.0), 0.0, 0.999)
+    } else {
+        0.0
+    };
     let far = param(&s.params, "FarGlowMultiplier").map(|_| {
-        [num_param(&s.params, "FarGlowStartDistance", 0.0), num_param(&s.params, "FarGlowEndDistance", 0.0), num_param(&s.params, "FarGlowMultiplier", 1.0)]
+        [
+            num_param(&s.params, "FarGlowStartDistance", 0.0),
+            num_param(&s.params, "FarGlowEndDistance", 0.0),
+            num_param(&s.params, "FarGlowMultiplier", 1.0),
+        ]
     });
-    Some(Emission { kind, a, cut, far, col: s.emissive })
+    Some(Emission {
+        kind,
+        a,
+        cut,
+        far,
+        col: s.emissive,
+    })
 }
 
 pub fn reinhard(e: f64) -> f64 {
@@ -365,10 +428,19 @@ pub fn hairpbr_params(s: &SubMaterial) -> Option<Hair> {
     }
     let v3 = |k: &str, d: [f64; 3]| vec3(pr, k).unwrap_or(d);
     Some(Hair {
-        mel: [num_param(pr, "BaseMelanin", 0.5), num_param(pr, "BaseMelaninVariation", 0.0), num_param(pr, "BaseMelaninRedness", 0.0)],
+        mel: [
+            num_param(pr, "BaseMelanin", 0.5),
+            num_param(pr, "BaseMelaninVariation", 0.0),
+            num_param(pr, "BaseMelaninRedness", 0.0),
+        ],
         tint: v3("BaseTintColor", [1.0; 3]),
         mul: s.diffuse,
-        dye: [num_param(pr, "DyeAmount", 0.0), num_param(pr, "DyePigmentVariation", 0.0), num_param(pr, "DyeShift", 0.0), num_param(pr, "DyeFadeout", 0.0)],
+        dye: [
+            num_param(pr, "DyeAmount", 0.0),
+            num_param(pr, "DyePigmentVariation", 0.0),
+            num_param(pr, "DyeShift", 0.0),
+            num_param(pr, "DyeFadeout", 0.0),
+        ],
         dcol: v3("DyeColor", [1.0; 3]),
         cards: gen_has(&s.gen_mask, "CARD_ID_MAP"),
     })
@@ -388,23 +460,40 @@ pub fn hairpbr_albedo(h: &Hair, card_id: f64, strand: f64) -> [f64; 3] {
     let k = -(1.0 - m * m).max(1e-4).ln();
     let mut mel = [0.0; 3];
     for i in 0..3 {
-        mel[i] = (-5.8884 * (HAIR_SIGMA_BROWN[i] * k * (1.0 - red) + HAIR_SIGMA_RED[i] * k * red).sqrt()).exp() * h.tint[i];
+        mel[i] = (-5.8884
+            * (HAIR_SIGMA_BROWN[i] * k * (1.0 - red) + HAIR_SIGMA_RED[i] * k * red).sqrt())
+        .exp()
+            * h.tint[i];
     }
     let mut rgb = mel;
     let [amount0, pigvar, shift, fade] = h.dye;
     if amount0 > 0.0 {
         let mut dye = [0.0; 3];
         for i in 0..3 {
-            dye[i] = cl(h.dcol[i].sqrt() + (0.5 - card_id) * 0.75 * pigvar, 1e-4, 0.99).powi(2);
+            dye[i] = cl(
+                h.dcol[i].sqrt() + (0.5 - card_id) * 0.75 * pigvar,
+                1e-4,
+                0.99,
+            )
+            .powi(2);
         }
-        let w = cl((amount0 - card_id) * 2.0, 0.0, 1.0).sqrt() * (1.0 - amount0.powi(2)) + amount0.powi(2);
-        let x = cl(cl(strand.max(1e-3) - shift, 0.0, 1.0) / fade.max(1e-3), 0.0, 1.0);
+        let w = cl((amount0 - card_id) * 2.0, 0.0, 1.0).sqrt() * (1.0 - amount0.powi(2))
+            + amount0.powi(2);
+        let x = cl(
+            cl(strand.max(1e-3) - shift, 0.0, 1.0) / fade.max(1e-3),
+            0.0,
+            1.0,
+        );
         let tt = x * x * (3.0 - 2.0 * x);
         for i in 0..3 {
             rgb[i] = mel[i] + (dye[i] - mel[i]) * w * tt;
         }
     }
-    [cl(rgb[0] * h.mul[0], 1e-4, 0.99), cl(rgb[1] * h.mul[1], 1e-4, 0.99), cl(rgb[2] * h.mul[2], 1e-4, 0.99)]
+    [
+        cl(rgb[0] * h.mul[0], 1e-4, 0.99),
+        cl(rgb[1] * h.mul[1], 1e-4, 0.99),
+        cl(rgb[2] * h.mul[2], 1e-4, 0.99),
+    ]
 }
 
 /// Whether the HardSurface Secondary layer whose layer file is `f` is drawn: whenever the layer file resolves.  Its blend map
@@ -422,14 +511,18 @@ fn static_screen_pic(s: &SubMaterial) -> Option<&str> {
     if s.shader != "DisplayScreen" || !gen_has(&s.gen_mask, "EMISSIVE_MAP") {
         return None;
     }
-    s.texture("TexSlot9").filter(|t| !t.is_empty() && !t.starts_with('$'))
+    s.texture("TexSlot9")
+        .filter(|t| !t.is_empty() && !t.starts_with('$'))
 }
 
 /// Names of the features of sub-material `s` that the zone viewer does NOT draw (for a survey of the gaps).
 /// `layer_file(path, submtl)` returns a layer's sub-material or None.  The list follows the viewer: when a feature gets drawn its
 /// entry goes away here.  EMPIRICAL slot meanings, see the methods of `MatRegistry`.  A HardSurface layer map whose permutation
 /// token is missing (%USE_SPECULAR_MAPS / %USE_DETAIL_MAPS) is not counted: that permutation does not read it (INFERRED).
-pub fn undrawn_features(s: &SubMaterial, layer_file: &mut dyn FnMut(&str, &str) -> Option<SubMaterial>) -> Vec<String> {
+pub fn undrawn_features(
+    s: &SubMaterial,
+    layer_file: &mut dyn FnMut(&str, &str) -> Option<SubMaterial>,
+) -> Vec<String> {
     let mut out = vec![];
     let sh = s.shader.as_str();
     if sh == "HardSurface" || sh == "LayerBlend_V2" {
@@ -438,7 +531,10 @@ pub fn undrawn_features(s: &SubMaterial, layer_file: &mut dyn FnMut(&str, &str) 
         // glossTexArray, there is no detail or specular sampler in any of them; the engine does not draw a LayerBlend layer
         // detail / specular map; neither does the viewer.
         for l in &s.layers {
-            if l.name == "Secondary" && !l.path.is_empty() && gen_has(&s.gen_mask, "SECONDARY_LAYER") {
+            if l.name == "Secondary"
+                && !l.path.is_empty()
+                && gen_has(&s.gen_mask, "SECONDARY_LAYER")
+            {
                 let f = layer_file(&l.path, &l.submtl);
                 if !secondary_drawn(f.as_ref()) {
                     out.push("hs-secondary".to_string());
@@ -456,7 +552,13 @@ pub fn undrawn_features(s: &SubMaterial, layer_file: &mut dyn FnMut(&str, &str) 
             out.push("glass-cracks".to_string());
         }
     }
-    if sh == "DisplayScreen" && !s.textures.iter().any(|(_, v)| v.to_lowercase() == "$rendertotexture") && static_screen_pic(s).is_none() {
+    if sh == "DisplayScreen"
+        && !s
+            .textures
+            .iter()
+            .any(|(_, v)| v.to_lowercase() == "$rendertotexture")
+        && static_screen_pic(s).is_none()
+    {
         // a static screen with a picture in TexSlot9 is drawn (`pic`); one without a picture stays plain colour
         out.push("static-screen".to_string());
     }
@@ -469,12 +571,31 @@ const RTT_SCREEN_GLOW: [f64; 3] = [0.14, 0.46, 0.66];
 
 /// (face colour, glow) of a render-target screen that has no picture and no glow of its own: VIEWER CHOICE, INFERRED from how the game
 /// looks (no data names the colour).  The .mtl glows with nothing, so the screen would draw as a pale wall; the game shows a lit UI there.
-fn lit_screen(rtt: Option<&str>, shader: &str, has_picture: bool, emissive: &[f64]) -> Option<([f64; 3], [f64; 3])> {
-    let lit = rtt == Some("screen") && shader == "DisplayScreen" && !has_picture && emissive.iter().all(|c| *c <= 0.0);
+fn lit_screen(
+    rtt: Option<&str>,
+    shader: &str,
+    has_picture: bool,
+    emissive: &[f64],
+) -> Option<([f64; 3], [f64; 3])> {
+    let lit = rtt == Some("screen")
+        && shader == "DisplayScreen"
+        && !has_picture
+        && emissive.iter().all(|c| *c <= 0.0);
     lit.then_some((RTT_SCREEN_FACE, RTT_SCREEN_GLOW))
 }
 
-pub const CUTOUT_SKIP_SHADERS: [&str; 10] = ["MeshDecal", "Decal", "WaterDecal", "GlassPBR", "VFX_Transparent", "NoDraw", "UIPlane", "UIMesh", "Hologram", "HologramCIG"];
+pub const CUTOUT_SKIP_SHADERS: [&str; 10] = [
+    "MeshDecal",
+    "Decal",
+    "WaterDecal",
+    "GlassPBR",
+    "VFX_Transparent",
+    "NoDraw",
+    "UIPlane",
+    "UIMesh",
+    "Hologram",
+    "HologramCIG",
+];
 
 /// Whether a sub-material is drawn in the blended pass (the zone viewer reads the `trans` flag set from this; the single-asset page uses opacity).
 /// Shaders named for transparency (ALWAYS_BLENDED) are blended whatever the .mtl says: EMPIRICAL over the 1,426 ship .mtl files,
@@ -530,14 +651,37 @@ pub fn vcol_mode(shader: &str, gen_mask: &str) -> i64 {
 }
 
 pub const DECAL_KEY_TOKENS: [&str; 13] = [
-    "DECAL", "DECALS", "VERTCOLORS", "VERTDATA", "USE_DAMAGE_MAP", "PARALLAX_OCCLUSION_MAPPING", "BLENDLAYER", "DISABLE_ALPHA_BLEND", "STENCIL_MAP", "STENCIL_AS_STICKER",
-    "USE_RTT_UV_FOR_DIFFUSE", "DECAL_OPACITY_MAP", "NORMAL_MAP",
+    "DECAL",
+    "DECALS",
+    "VERTCOLORS",
+    "VERTDATA",
+    "USE_DAMAGE_MAP",
+    "PARALLAX_OCCLUSION_MAPPING",
+    "BLENDLAYER",
+    "DISABLE_ALPHA_BLEND",
+    "STENCIL_MAP",
+    "STENCIL_AS_STICKER",
+    "USE_RTT_UV_FOR_DIFFUSE",
+    "DECAL_OPACITY_MAP",
+    "NORMAL_MAP",
 ];
 
 /// 'Shader | tokens' key of a decal-like material (the zone viewer's census counts ranges by it).
 pub fn decal_variant(shader: &str, gen_mask: &str) -> String {
-    let t: Vec<&str> = DECAL_KEY_TOKENS.iter().copied().filter(|k| gen_has(gen_mask, k)).collect();
-    format!("{} | {}", shader, if t.is_empty() { "-".to_string() } else { t.join(" ") })
+    let t: Vec<&str> = DECAL_KEY_TOKENS
+        .iter()
+        .copied()
+        .filter(|k| gen_has(gen_mask, k))
+        .collect();
+    format!(
+        "{} | {}",
+        shader,
+        if t.is_empty() {
+            "-".to_string()
+        } else {
+            t.join(" ")
+        }
+    )
 }
 
 fn texmod_value(t: &TexMod) -> Value {
@@ -549,7 +693,10 @@ fn texmod_value(t: &TexMod) -> Value {
         m.insert("off".into(), json!([u, v]));
     }
     if let Some(r) = &t.rot {
-        m.insert("rot".into(), json!({"type": r.rtype, "w": r.w, "rate": r.rate, "c": [r.c.0, r.c.1]}));
+        m.insert(
+            "rot".into(),
+            json!({"type": r.rtype, "w": r.w, "rate": r.rate, "c": [r.c.0, r.c.1]}),
+        );
     }
     if let Some((u, v)) = t.scroll {
         m.insert("scroll".into(), json!([u, v]));
@@ -572,11 +719,19 @@ const DEFAULT_TERRAIN_BLEND: f64 = 1.0;
 /// (as seen on a screen, as tint and layer diffuse are) and the amounts as 0, so that the page blends nothing more.  `terrain`
 /// is the soil's colour (linear), which the game gives the part of the surface no layer covers.
 fn ground_layers(fam: &mut Value, planet: PlanetColours) {
-    let layers = fam.get("layers").and_then(Value::as_array).map_or(0, Vec::len);
-    let number = |n: usize, key: &str| fam.pointer(&format!("/p/Layer{n}_{key}")).and_then(Value::as_f64);
+    let layers = fam
+        .get("layers")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let number = |n: usize, key: &str| {
+        fam.pointer(&format!("/p/Layer{n}_{key}"))
+            .and_then(Value::as_f64)
+    };
     let blends: Vec<(f64, [f64; 3])> = (1..=layers)
         .map(|n| {
-            let amount = number(n, "TerrainBlendAmount").unwrap_or(DEFAULT_TERRAIN_BLEND).clamp(0.0, 1.0);
+            let amount = number(n, "TerrainBlendAmount")
+                .unwrap_or(DEFAULT_TERRAIN_BLEND)
+                .clamp(0.0, 1.0);
             let soil = number(n, "UseGroundLUT").is_some_and(|v| v != 0.0);
             (amount, if soil { planet.soil } else { planet.bedrock })
         })
@@ -589,10 +744,17 @@ fn ground_layers(fam: &mut Value, planet: PlanetColours) {
     if let Some(fam) = fam.as_object_mut() {
         fam.insert("terrain".into(), r4s(&planet.soil));
     }
-    let Some(layers) = fam.get_mut("layers").and_then(Value::as_array_mut) else { return };
+    let Some(layers) = fam.get_mut("layers").and_then(Value::as_array_mut) else {
+        return;
+    };
     for (l, (amount, colour)) in layers.iter_mut().zip(blends) {
         let Some(l) = l.as_object_mut() else { continue };
-        let of = |key: &str, k: usize| l.get(key).and_then(|v| v.get(k)).and_then(Value::as_f64).unwrap_or(1.0);
+        let of = |key: &str, k: usize| {
+            l.get(key)
+                .and_then(|v| v.get(k))
+                .and_then(Value::as_f64)
+                .unwrap_or(1.0)
+        };
         let tint: [f64; 3] = [0, 1, 2].map(|k| {
             let own = (of("tint", k) * of("ldiff", k)).max(0.0).powf(2.2);
             (own + (colour[k] - own) * amount).max(0.0).powf(1.0 / 2.2)
@@ -642,7 +804,6 @@ fn colour_texture(s: &Sub, hair: bool) -> Option<&str> {
     }
 }
 
-
 type Sub = SubMaterial;
 
 impl<'a> MatRegistry<'a> {
@@ -651,7 +812,12 @@ impl<'a> MatRegistry<'a> {
         Self::with_options(p4k, 256, true, false)
     }
 
-    pub fn with_options(p4k: &'a P4k, max_tex: usize, with_textures: bool, lazy_textures: bool) -> Self {
+    pub fn with_options(
+        p4k: &'a P4k,
+        max_tex: usize,
+        with_textures: bool,
+        lazy_textures: bool,
+    ) -> Self {
         MatRegistry {
             p4k,
             max_tex,
@@ -677,9 +843,11 @@ impl<'a> MatRegistry<'a> {
     /// the bytes are deterministic.  The disk cache of the zone feed stores this (zonecache.rs): material and texture ids are handed
     /// out in request order, so a stored geometry blob is only meaningful with the registry it was built against.
     pub fn state_json(&self) -> Value {
-        let mut mi: Vec<(&(String, i64), &i64)> = self.mat_idx.iter().filter(|(_, i)| **i >= 0).collect();
+        let mut mi: Vec<(&(String, i64), &i64)> =
+            self.mat_idx.iter().filter(|(_, i)| **i >= 0).collect();
         mi.sort_by_key(|(_, i)| **i);
-        let mut ti: Vec<(&(String, String), &i64)> = self.tex_idx.iter().filter(|(_, i)| **i >= 0).collect();
+        let mut ti: Vec<(&(String, String), &i64)> =
+            self.tex_idx.iter().filter(|(_, i)| **i >= 0).collect();
         ti.sort_by_key(|(_, i)| **i);
         json!({
             "m": self.materials, "t": self.textures,
@@ -692,7 +860,11 @@ impl<'a> MatRegistry<'a> {
     /// snapshot's (equal entries), else nothing changes and the error says why.  Afterwards every id the snapshot handed out means the
     /// same here, and `resolve` / `texture` reuse them.
     pub fn adopt_state(&mut self, st: &Value) -> Result<(), String> {
-        let list = |k: &str| st.get(k).and_then(Value::as_array).ok_or_else(|| format!("snapshot has no '{}'", k));
+        let list = |k: &str| {
+            st.get(k)
+                .and_then(Value::as_array)
+                .ok_or_else(|| format!("snapshot has no '{}'", k))
+        };
         let (m, t, mi, ti) = (list("m")?, list("t")?, list("mi")?, list("ti")?);
         if m.len() < self.materials.len() || m[..self.materials.len()] != self.materials[..] {
             return Err("materials are not an extension of the live registry".into());
@@ -703,20 +875,28 @@ impl<'a> MatRegistry<'a> {
         let mut mat_idx = vec![];
         for e in mi {
             match (e[0].as_str(), e[1].as_i64(), e[2].as_i64()) {
-                (Some(f), Some(s), Some(i)) if i >= 0 && (i as usize) < m.len() => mat_idx.push(((f.to_string(), s), i)),
+                (Some(f), Some(s), Some(i)) if i >= 0 && (i as usize) < m.len() => {
+                    mat_idx.push(((f.to_string(), s), i))
+                }
                 _ => return Err("bad material index entry".into()),
             }
         }
         let mut tex_idx = vec![];
         for e in ti {
             match (e[0].as_str(), e[1].as_str(), e[2].as_i64()) {
-                (Some(p), Some(c), Some(i)) if i >= 0 && (i as usize) < t.len() => tex_idx.push(((p.to_string(), c.to_string()), i)),
+                (Some(p), Some(c), Some(i)) if i >= 0 && (i as usize) < t.len() => {
+                    tex_idx.push(((p.to_string(), c.to_string()), i))
+                }
                 _ => return Err("bad texture index entry".into()),
             }
         }
         // a live id must not be reassigned
-        if mat_idx.iter().any(|(k, i)| self.mat_idx.get(k).is_some_and(|j| *j >= 0 && j != i))
-            || tex_idx.iter().any(|(k, i)| self.tex_idx.get(k).is_some_and(|j| *j >= 0 && j != i))
+        if mat_idx
+            .iter()
+            .any(|(k, i)| self.mat_idx.get(k).is_some_and(|j| *j >= 0 && j != i))
+            || tex_idx
+                .iter()
+                .any(|(k, i)| self.tex_idx.get(k).is_some_and(|j| *j >= 0 && j != i))
         {
             return Err("an index entry disagrees with the live registry".into());
         }
@@ -729,11 +909,19 @@ impl<'a> MatRegistry<'a> {
 
     /// {global material index: (material file, sub-material)} of everything `resolve` has described so far.
     pub fn mat_keys(&self) -> HashMap<i64, (String, i64)> {
-        self.mat_idx.iter().filter(|(_, gi)| **gi >= 0).map(|(k, gi)| (*gi, k.clone())).collect()
+        self.mat_idx
+            .iter()
+            .filter(|(_, gi)| **gi >= 0)
+            .map(|(k, gi)| (*gi, k.clone()))
+            .collect()
     }
 
     pub fn is_nodraw(&self, gmat: i64) -> bool {
-        gmat >= 0 && self.materials.get(gmat as usize).is_some_and(|m| m["nodraw"] == Value::Bool(true))
+        gmat >= 0
+            && self
+                .materials
+                .get(gmat as usize)
+                .is_some_and(|m| m["nodraw"] == Value::Bool(true))
     }
 
     pub fn load_mtl(&mut self, mtl_path: &str) -> Option<Arc<Vec<SubMaterial>>> {
@@ -741,14 +929,24 @@ impl<'a> MatRegistry<'a> {
             let mut subs = None;
             match self.p4k.find_path(&format!("{}.mtl", mtl_path), ".mtl") {
                 None => {
-                    self.notes.insert(format!("material file not in the archive: {}", mtl_path));
+                    self.notes
+                        .insert(format!("material file not in the archive: {}", mtl_path));
                 }
                 Some(ent) => {
                     // a broken material file must not stop the model from showing
-                    match self.p4k.read(ent).map_err(|e| e.to_string()).and_then(|d| mtl::parse_mtl(&d).map_err(|e| e.to_string())) {
+                    match self
+                        .p4k
+                        .read(ent)
+                        .map_err(|e| e.to_string())
+                        .and_then(|d| mtl::parse_mtl(&d).map_err(|e| e.to_string()))
+                    {
                         Ok(s) => subs = Some(Arc::new(s)),
                         Err(ex) => {
-                            self.notes.insert(format!("material file unreadable ({}): {}", mtl_path.rsplit('/').next().unwrap(), ex));
+                            self.notes.insert(format!(
+                                "material file unreadable ({}): {}",
+                                mtl_path.rsplit('/').next().unwrap(),
+                                ex
+                            ));
                         }
                     }
                 }
@@ -762,12 +960,20 @@ impl<'a> MatRegistry<'a> {
     fn embed(p4k: &P4k, path: &str, chan: &str, max_tex: usize) -> Option<Value> {
         let b64 = |d: &[u8]| base64::engine::general_purpose::STANDARD.encode(d);
         if chan == "ng" || chan == "or" {
-            let got = if chan == "ng" { textures::ng_png(p4k, &texture_base(path), max_tex) } else { textures::opacity_png(p4k, &texture_base(path), max_tex) }?;
-            return Some(json!({"fmt": "png", "w": got.0, "h": got.1, "srgb": false, "d": b64(&got.2)}));
+            let got = if chan == "ng" {
+                textures::ng_png(p4k, &texture_base(path), max_tex)
+            } else {
+                textures::opacity_png(p4k, &texture_base(path), max_tex)
+            }?;
+            return Some(
+                json!({"fmt": "png", "w": got.0, "h": got.1, "srgb": false, "d": b64(&got.2)}),
+            );
         }
         if let Some(row) = chan.strip_prefix(textures::TINT_CHANNEL) {
             let got = textures::tinted_png(p4k, path, row.parse().ok()?, max_tex)?;
-            return Some(json!({"fmt": "png", "w": got.0, "h": got.1, "srgb": false, "d": b64(&got.2)}));
+            return Some(
+                json!({"fmt": "png", "w": got.0, "h": got.1, "srgb": false, "d": b64(&got.2)}),
+            );
         }
         let t = textures::load_texture(p4k, path, max_tex)?;
         Some(json!({"fmt": t.fmt, "w": t.w, "h": t.h, "srgb": t.srgb, "d": b64(&t.data)}))
@@ -780,10 +986,16 @@ impl<'a> MatRegistry<'a> {
     pub fn texture(&mut self, path: &str, chan: &str) -> i64 {
         if let Some(wear) = chan.strip_prefix("hw:") {
             let p4k = self.p4k;
-            let ok = |pth: &str| !pth.is_empty() && p4k.find_path(&format!("{}.dds", texture_base(pth)), ".dds").is_some();
+            let ok = |pth: &str| {
+                !pth.is_empty()
+                    && p4k
+                        .find_path(&format!("{}.dds", texture_base(pth)), ".dds")
+                        .is_some()
+            };
             // the entry is appended again on every call (the hw key is never looked up), kept as is for identical output
             if (ok(path) || ok(wear)) && self.lazy_textures {
-                self.textures.push(json!({"path": path, "chan": "hw", "wear": wear}));
+                self.textures
+                    .push(json!({"path": path, "chan": "hw", "wear": wear}));
                 return self.textures.len() as i64 - 1;
             }
             return -1;
@@ -796,13 +1008,24 @@ impl<'a> MatRegistry<'a> {
         if self.lazy_textures {
             let base = texture_base(path);
             let alpha = chan == "a";
-            if self.p4k.find_path(&format!("{}{}", base, if alpha { ".dds.a" } else { ".dds" }), if alpha { ".a" } else { ".dds" }).is_some() {
+            if self
+                .p4k
+                .find_path(
+                    &format!("{}{}", base, if alpha { ".dds.a" } else { ".dds" }),
+                    if alpha { ".a" } else { ".dds" },
+                )
+                .is_some()
+            {
                 self.textures.push(json!({"path": path, "chan": chan}));
                 idx = self.textures.len() as i64 - 1;
             }
         } else if self.with_textures {
             let (p4k, max_tex) = (self.p4k, self.max_tex);
-            let got = self.decoded.entry(key.clone()).or_insert_with(|| Self::embed(p4k, path, chan, max_tex)).clone();
+            let got = self
+                .decoded
+                .entry(key.clone())
+                .or_insert_with(|| Self::embed(p4k, path, chan, max_tex))
+                .clone();
             if let Some(t) = got {
                 self.textures.push(t);
                 idx = self.textures.len() as i64 - 1;
@@ -830,12 +1053,22 @@ impl<'a> MatRegistry<'a> {
             }
         }
         if s.shader == "GlassPBR" {
-            if let Some(n) = s.texture("TexSlot2").filter(|n| gen_has(&s.gen_mask, "NORMAL_MAP") && is_ddna(n)) {
+            if let Some(n) = s
+                .texture("TexSlot2")
+                .filter(|n| gen_has(&s.gen_mask, "NORMAL_MAP") && is_ddna(n))
+            {
                 want.push((n.to_string(), "ng".to_string()));
             }
         }
         if s.shader == "Illum" || s.shader == "MeshDecal" {
-            if let Some(n) = s.texture(if s.shader == "MeshDecal" { "TexSlot3" } else { "TexSlot2" }).filter(|n| is_ddna(n)) {
+            if let Some(n) = s
+                .texture(if s.shader == "MeshDecal" {
+                    "TexSlot3"
+                } else {
+                    "TexSlot2"
+                })
+                .filter(|n| is_ddna(n))
+            {
                 want.push((n.to_string(), "ng".to_string()));
             }
         }
@@ -846,7 +1079,10 @@ impl<'a> MatRegistry<'a> {
             return; // nothing to run concurrently
         }
         let (p4k, max_tex) = (self.p4k, self.max_tex);
-        let got: Vec<((String, String), Option<Value>)> = want.into_par_iter().map(|k| (k.clone(), Self::embed(p4k, &k.0, &k.1, max_tex))).collect();
+        let got: Vec<((String, String), Option<Value>)> = want
+            .into_par_iter()
+            .map(|k| (k.clone(), Self::embed(p4k, &k.0, &k.1, max_tex)))
+            .collect();
         self.decoded.extend(got);
     }
 
@@ -867,7 +1103,9 @@ impl<'a> MatRegistry<'a> {
             return String::new();
         }
         match self.load_mtl(mtl_path) {
-            Some(subs) if sub_idx >= 0 && (sub_idx as usize) < subs.len() => subs[sub_idx as usize].surface.clone(),
+            Some(subs) if sub_idx >= 0 && (sub_idx as usize) < subs.len() => {
+                subs[sub_idx as usize].surface.clone()
+            }
             _ => String::new(),
         }
     }
@@ -890,7 +1128,9 @@ impl<'a> MatRegistry<'a> {
     fn outdoors(&self, s: &Sub, mat: &mut Value) {
         let Some(ground) = self.ground else { return };
         if s.shader == "Vegetation" {
-            let tc: Vec<f64> = param(&s.params, "TransmittanceColor").map(|v| v.split(',').filter_map(float_text).collect()).unwrap_or_default();
+            let tc: Vec<f64> = param(&s.params, "TransmittanceColor")
+                .map(|v| v.split(',').filter_map(float_text).collect())
+                .unwrap_or_default();
             if let [r, g, b, ..] = tc[..] {
                 mat["color"] = r4s(&[0, 1, 2].map(|k| s.diffuse[k] * [r, g, b][k]));
             }
@@ -925,7 +1165,11 @@ impl<'a> MatRegistry<'a> {
         let hair = hairpbr_params(s);
         self.prefetch(s, hair.is_some());
         // a hair card's picture is its opacity map, which the tint table has nothing to do with
-        let chan = if hair.is_some() { String::new() } else { tint_channel(s) };
+        let chan = if hair.is_some() {
+            String::new()
+        } else {
+            tint_channel(s)
+        };
         let tex = colour_texture(s, hair.is_some()).map_or(-1, |d| self.texture(d, &chan));
         let sh = s.shader.as_str();
         let mut mat = Map::new();
@@ -933,7 +1177,14 @@ impl<'a> MatRegistry<'a> {
         mat.insert("shader".into(), json!(s.shader));
         mat.insert("nodraw".into(), json!(sh.to_lowercase() == "nodraw"));
         // an Organic material's Diffuse is 0,0,0 in the cave shells (the colour comes from the layers / the macro map): multiplying the macro map by it would draw black
-        mat.insert("color".into(), if sh == "Organic" && tex >= 0 { g4(&[1.0, 1.0, 1.0]) } else { g4(&s.diffuse) });
+        mat.insert(
+            "color".into(),
+            if sh == "Organic" && tex >= 0 {
+                g4(&[1.0, 1.0, 1.0])
+            } else {
+                g4(&s.diffuse)
+            },
+        );
         mat.insert("emissive".into(), json!([0.0, 0.0, 0.0]));
         mat.insert("opacity".into(), json!(s.opacity));
         mat.insert("alpha_test".into(), json!(s.alpha_test));
@@ -942,7 +1193,14 @@ impl<'a> MatRegistry<'a> {
         if let Some(e) = &em {
             mat.insert("emissive".into(), g4(&emission_fallback_rgb(s, Some(e))));
             // the zone viewer evaluates it per pixel
-            mat.insert("emit".into(), e.to_value(if e.kind == 'm' { Some(g4(&e.col)) } else { None }));
+            mat.insert(
+                "emit".into(),
+                e.to_value(if e.kind == 'm' {
+                    Some(g4(&e.col))
+                } else {
+                    None
+                }),
+            );
         } else if !["LayerBlend_V2", "HardSurface", "Illum"].contains(&sh) {
             mat.insert("emissive".into(), g4(&s.emissive)); // Hologram, Monitor, ...: the Emissive colour as before
         }
@@ -970,8 +1228,11 @@ impl<'a> MatRegistry<'a> {
                 }
             }
         }
-        if s.alpha_test > 0.0 && tex >= 0 && s.opacity >= 0.99 && !CUTOUT_SKIP_SHADERS.contains(&sh) {
-            if let Some(cov) = self.cutout_coverage(s.diffuse_tex.as_deref().unwrap_or(""), s.alpha_test) {
+        if s.alpha_test > 0.0 && tex >= 0 && s.opacity >= 0.99 && !CUTOUT_SKIP_SHADERS.contains(&sh)
+        {
+            if let Some(cov) =
+                self.cutout_coverage(s.diffuse_tex.as_deref().unwrap_or(""), s.alpha_test)
+            {
                 mat.insert("acov".into(), json!(rnd(cov, 3)));
             }
         }
@@ -1035,16 +1296,37 @@ impl<'a> MatRegistry<'a> {
             mat.insert("color".into(), g4(&face));
             mat.insert("emissive".into(), g4(&glow));
         }
-        if pic >= 0 || (((rk == Some("screen") && sh == "DisplayScreen") || (rk == Some("hud") && sh == "UIPlane")) && gen_has(&s.gen_mask, "MONITOREFFECTS_HIGHTECH")) {
+        if pic >= 0
+            || (((rk == Some("screen") && sh == "DisplayScreen")
+                || (rk == Some("hud") && sh == "UIPlane"))
+                && gen_has(&s.gen_mask, "MONITOREFFECTS_HIGHTECH"))
+        {
             // the UIPlane (head-up plane) runs the same chain (UIPlanePS GL48, docs/material_coverage.md); its parameter names are taken to be the DisplayScreen ones (EMPIRICAL check: the test below)
             // %MONITOREFFECTS_HIGHTECH of the render-target screens (CONFIRMED, DisplayScreenPS GL4008 vs GL8): see `mfx` in zone.js
             let p = &s.params;
             // the interference / scanline maps are bound by the engine, not by the material (INFERRED from the names in ScreenInterference/: the
             // shader's InterferenceTexture is 256^2 vhs_noise_01, ScanlinesMap is scanlines_01; NoiseMap / BlocksMap only feed the damage glitch)
             let ia = num_param(&s.params, "InterferenceAmount", 0.0);
-            let if_tex = if ia > 0.0 { self.texture("EngineAssets/Textures/ScreenInterference/vhs_noise_01.tif", "") } else { -1 };
-            let sl_tex = if gen_has(&s.gen_mask, "MONITOREFFECTS_VIDEO") { self.texture("EngineAssets/Textures/ScreenInterference/scanlines_01.tif", "") } else { -1 };
-            let grid = s.texture("TexSlot17").map(|g| self.texture(g, "")).unwrap_or(-1);
+            let if_tex = if ia > 0.0 {
+                self.texture(
+                    "EngineAssets/Textures/ScreenInterference/vhs_noise_01.tif",
+                    "",
+                )
+            } else {
+                -1
+            };
+            let sl_tex = if gen_has(&s.gen_mask, "MONITOREFFECTS_VIDEO") {
+                self.texture(
+                    "EngineAssets/Textures/ScreenInterference/scanlines_01.tif",
+                    "",
+                )
+            } else {
+                -1
+            };
+            let grid = s
+                .texture("TexSlot17")
+                .map(|g| self.texture(g, ""))
+                .unwrap_or(-1);
             mat.insert("mfx".into(), json!({"c": num_param(p, "EmissiveContrast", 1.0), "s": num_param(p, "EmissiveSaturation", 1.0), "va": num_param(p, "ViewingAngle", 120.0),
                 "vm": num_param(p, "ViewAngleMode", 0.0), "gx": num_param(p, "PixelGridTilingX", 1.0), "gy": num_param(p, "PixelGridTilingY", 1.0), "g": grid,
                 "ia": num_param(p, "InterferenceAmount", 0.0), "ib": num_param(p, "InterferenceBrightness", 1.0), "isp": num_param(p, "InterferenceSpeed", 0.0),
@@ -1062,7 +1344,9 @@ impl<'a> MatRegistry<'a> {
         // MatSpecColor.x * specularMap.x > 0.25, else class 11 (back-lit), and for class 11 the transmittance colour TransmittanceColor.xyz * sssMap.x in DiffuseRT.w / SpecularRT.zw.
         // INFERRED: sssMap is taken as 1 (its .mtl slot is not known), TransmittanceColor is used as written.  The client decides class 3 / 11 per pixel from the specular.
         if sh == "Illum" && gen_has(&s.gen_mask, "TRANSMITTANCE_LIGHTING") {
-            let tc: Vec<f64> = param(&s.params, "TransmittanceColor").map(|v| v.split(',').filter_map(float_text).collect()).unwrap_or_default();
+            let tc: Vec<f64> = param(&s.params, "TransmittanceColor")
+                .map(|v| v.split(',').filter_map(float_text).collect())
+                .unwrap_or_default();
             if tc.len() >= 3 {
                 mat.insert("sss".into(), r4s(&[tc[0], tc[1], tc[2]]));
             }
@@ -1073,7 +1357,11 @@ impl<'a> MatRegistry<'a> {
         if self.with_textures && !self.lazy_textures {
             // embedded packed normal + gloss for the single-asset 3D page (zone / item pages use maps.norm / nrm instead)
             // MeshDecal keeps its ddna in slot 3
-            let n = s.texture(if sh == "MeshDecal" { "TexSlot3" } else { "TexSlot2" });
+            let n = s.texture(if sh == "MeshDecal" {
+                "TexSlot3"
+            } else {
+                "TexSlot2"
+            });
             if let Some(n) = n.filter(|n| is_ddna(n) && (sh == "Illum" || sh == "MeshDecal")) {
                 let ni = self.texture(n, "ng");
                 if ni >= 0 {
@@ -1090,13 +1378,21 @@ impl<'a> MatRegistry<'a> {
             }
         }
         if let Some(mut md) = self.mesh_decal(s) {
-            let st = if self.lazy_textures { self.stencil(s) } else { None };
+            let st = if self.lazy_textures {
+                self.stencil(s)
+            } else {
+                None
+            };
             if let Some(st) = st {
                 md["st"] = st;
             }
             mat.insert("md".into(), md);
         }
-        let layered = if self.lazy_textures { self.layered(s) } else { None };
+        let layered = if self.lazy_textures {
+            self.layered(s)
+        } else {
+            None
+        };
         if let Some(l) = layered {
             let cov = self.layered_cutout_coverage(s, &l);
             mat.insert("layered".into(), l);
@@ -1119,11 +1415,17 @@ impl<'a> MatRegistry<'a> {
         if layered["hs"] != Value::Bool(true) || s.alpha_test <= 0.0 || s.opacity < 0.99 {
             return None;
         }
-        let tid = layered["layers"][0].get("tex").and_then(Value::as_i64).unwrap_or(-1);
+        let tid = layered["layers"][0]
+            .get("tex")
+            .and_then(Value::as_i64)
+            .unwrap_or(-1);
         if tid < 0 || tid as usize >= self.textures.len() {
             return None;
         }
-        let path = self.textures[tid as usize].get("path")?.as_str()?.to_string();
+        let path = self.textures[tid as usize]
+            .get("path")?
+            .as_str()?
+            .to_string();
         self.cutout_coverage(&path, s.alpha_test)
     }
 
@@ -1155,7 +1457,11 @@ impl<'a> MatRegistry<'a> {
                 out["film"] = json!({"t": t, "str": num_param(p, "ThinFilmStrength", 1.0), "th": num_param(p, "ThinFilmThickness", 1.0)});
             }
         }
-        let dirt = if self.lazy_textures { self.glass_dirt(s) } else { None };
+        let dirt = if self.lazy_textures {
+            self.glass_dirt(s)
+        } else {
+            None
+        };
         if let Some(d) = dirt {
             out["dirt"] = d;
         }
@@ -1185,9 +1491,11 @@ impl<'a> MatRegistry<'a> {
             Some(d) if gen_has(&s.gen_mask, "CRACK_NORMAL_MAP") => self.texture(&d, "ng"),
             _ => -1,
         };
-        Some(json!({"m": m, "n": n, "tile": num_param(p, "CrackTiling", 1.0), "bm": num_param(p, "CrackBlendMask", 1.0),
+        Some(
+            json!({"m": m, "n": n, "tile": num_param(p, "CrackTiling", 1.0), "bm": num_param(p, "CrackBlendMask", 1.0),
                     "bf": num_param(p, "CrackBlendFalloff", 1.0), "mm": num_param(p, "CrackMaskMul", 1.0),
-                    "refl": num_param(p, "CrackReflectance", 1.0), "th": num_param(p, "Thickness", 0.0)}))
+                    "refl": num_param(p, "CrackReflectance", 1.0), "th": num_param(p, "Thickness", 0.0)}),
+        )
     }
 
     /// GlassPBR %DIRT layer for the zone viewer: {t: dirt texture id, tile, base, mask, fall} or None.
@@ -1205,8 +1513,10 @@ impl<'a> MatRegistry<'a> {
         }
         let p = &s.params;
         let t = self.texture(dm, "");
-        Some(json!({"t": t, "tile": num_param(p, "DirtTiling", 1.0), "base": num_param(p, "DirtBlendBase", 0.0), "mask": num_param(p, "DirtBlendMask", 1.0),
-                    "fall": num_param(p, "DirtBlendFalloff", 1.0)}))
+        Some(
+            json!({"t": t, "tile": num_param(p, "DirtTiling", 1.0), "base": num_param(p, "DirtBlendBase", 0.0), "mask": num_param(p, "DirtBlendMask", 1.0),
+                    "fall": num_param(p, "DirtBlendFalloff", 1.0)}),
+        )
     }
 
     /// {d: TexSlot1 TexMod, n: TexSlot2 TexMod} (formats/mtl texmod, either key only when it does something) for the plain program,
@@ -1218,12 +1528,25 @@ impl<'a> MatRegistry<'a> {
     /// units and layout are CONFIRMED, the matrix order (tile, offset, then rotation about RotateCenter) and the animation types are
     /// INFERRED (see mtl::texmod).  Layered, glass and decal shaders have their own tilings and are left alone.
     fn texmods(&self, s: &Sub) -> Option<Value> {
-        if ["LayerBlend_V2", "HardSurface", "GlassPBR", "MeshDecal", "Decal", "WaterDecal"].contains(&s.shader.as_str()) {
+        if [
+            "LayerBlend_V2",
+            "HardSurface",
+            "GlassPBR",
+            "MeshDecal",
+            "Decal",
+            "WaterDecal",
+        ]
+        .contains(&s.shader.as_str())
+        {
             return None;
         }
         let mut out = Map::new();
         // a static screen's picture is TexSlot9, whose TexMod is the one that tiles / offsets it (INFERRED: the shader reads MatDecalOverlayTCMatrix)
-        let dslot = if static_screen_pic(s).is_some() { "TexSlot9" } else { "TexSlot1" };
+        let dslot = if static_screen_pic(s).is_some() {
+            "TexSlot9"
+        } else {
+            "TexSlot1"
+        };
         for (k, slot) in [("d", dslot), ("n", "TexSlot2")] {
             if let Some((_, t)) = s.texmods.iter().find(|(sl, _)| sl == slot) {
                 out.insert(k.into(), texmod_value(t));
@@ -1250,10 +1573,14 @@ impl<'a> MatRegistry<'a> {
         // a material without TexSlot10 gets the engine's default texture of slot type 10 (Iridescence), the system texture thinfilm.dds
         // (sc-45: GetDefaultTextureForSlotType case 10 -> the thinfilm global, CONFIRMED; that the loader falls back to it for a missing
         // slot is INFERRED from the function's shape, and 159 ship sub-materials have no gradient anywhere else)
-        let g = s.texture("TexSlot10").unwrap_or("Engine/EngineAssets/Textures/thinfilm");
+        let g = s
+            .texture("TexSlot10")
+            .unwrap_or("Engine/EngineAssets/Textures/thinfilm");
         let t = self.texture(g, "");
-        Some(json!({"t": t, "s": num_param(&s.params, "IridescenceStrength", 1.0), "u": num_param(&s.params, "IridescenceThicknessU", 1.0),
-                    "v": num_param(&s.params, "IridescenceThicknessV", 1.0)}))
+        Some(
+            json!({"t": t, "s": num_param(&s.params, "IridescenceStrength", 1.0), "u": num_param(&s.params, "IridescenceThicknessU", 1.0),
+                    "v": num_param(&s.params, "IridescenceThicknessV", 1.0)}),
+        )
     }
 
     /// Maps of a MeshDecal (hull panel lines, warning tape, screws).  Slots (CONFIRMED by the shader's
@@ -1275,7 +1602,14 @@ impl<'a> MatRegistry<'a> {
             out.insert("spec".into(), json!(v));
         }
         let spec_ok = out.get("spec").and_then(Value::as_i64).unwrap_or(-1) >= 0;
-        out.insert("specColor".into(), if spec_ok { g4(&s.specular) } else { json!([0.04, 0.04, 0.04]) });
+        out.insert(
+            "specColor".into(),
+            if spec_ok {
+                g4(&s.specular)
+            } else {
+                json!([0.04, 0.04, 0.04])
+            },
+        );
         insert_gloss(&mut out, s);
         let mut has_pom = false;
         if let Some(h) = s.texture("TexSlot4") {
@@ -1287,7 +1621,10 @@ impl<'a> MatRegistry<'a> {
                 }
             }
         }
-        let any = ["norm", "spec"].iter().any(|k| out.get(*k).and_then(Value::as_i64).unwrap_or(-1) >= 0) || has_pom;
+        let any = ["norm", "spec"]
+            .iter()
+            .any(|k| out.get(*k).and_then(Value::as_i64).unwrap_or(-1) >= 0)
+            || has_pom;
         if any {
             Some(Value::Object(out))
         } else {
@@ -1303,7 +1640,14 @@ impl<'a> MatRegistry<'a> {
         let flags: Vec<&str> = s.gen_mask.split('%').filter(|t| !t.is_empty()).collect();
         let mut p = Map::new();
         for (k, v) in &s.params {
-            p.insert(k.clone(), v.trim().parse::<f64>().ok().filter(|x| x.is_finite()).map_or_else(|| json!(v), |x| json!(x)));
+            p.insert(
+                k.clone(),
+                v.trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|x| x.is_finite())
+                    .map_or_else(|| json!(v), |x| json!(x)),
+            );
         }
         let mut tex = Map::new();
         for (slot, file) in &s.textures {
@@ -1335,7 +1679,13 @@ impl<'a> MatRegistry<'a> {
             layers.push(o);
         }
         // the mean colour of an Organic material's macro overlay map (TexSlot11), for a far surface
-        let macro_mean = if organic { tex.get("TexSlot11").and_then(Value::as_i64).and_then(|id| self.texture_mean(id)) } else { None };
+        let macro_mean = if organic {
+            tex.get("TexSlot11")
+                .and_then(Value::as_i64)
+                .and_then(|id| self.texture_mean(id))
+        } else {
+            None
+        };
         json!({"flags": flags, "p": p, "tex": tex, "tile": tile, "layers": layers, "mmean": macro_mean, "spec": g4(&s.specular), "shin": s.shininess, "glow": s.glow_amount.unwrap_or(s.glow)})
     }
 
@@ -1347,8 +1697,15 @@ impl<'a> MatRegistry<'a> {
         if let Some(m) = self.mean_idx.get(&id) {
             return *m;
         }
-        let path = self.textures.get(id as usize).and_then(|t| t.get("path")).and_then(Value::as_str).map(str::to_string);
-        let mean = path.and_then(|p| textures::mean_colour(self.p4k, &p)).map(|m| m.map(|v| (v * MEAN_ROUND).round() / MEAN_ROUND));
+        let path = self
+            .textures
+            .get(id as usize)
+            .and_then(|t| t.get("path"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let mean = path
+            .and_then(|p| textures::mean_colour(self.p4k, &p))
+            .map(|m| m.map(|v| (v * MEAN_ROUND).round() / MEAN_ROUND));
         self.mean_idx.insert(id, mean);
         mean
     }
@@ -1374,7 +1731,11 @@ impl<'a> MatRegistry<'a> {
         if let Some(mean) = self.texture_mean(diff) {
             o.insert("lmean".into(), json!(mean));
         }
-        let ng_chan = if f.texture("TexSlot2").is_some_and(is_ddna) { "ng" } else { "" };
+        let ng_chan = if f.texture("TexSlot2").is_some_and(is_ddna) {
+            "ng"
+        } else {
+            ""
+        };
         o.insert("ng".into(), json!(slot(self, "TexSlot2", ng_chan)));
         o.insert("hgt".into(), json!(slot(self, "TexSlot3", "")));
         let dt = slot(self, "TexSlot7", "");
@@ -1396,7 +1757,9 @@ impl<'a> MatRegistry<'a> {
             return self.decal_maps(s);
         }
         let organic = s.shader == "Organic" && self.lazy_textures;
-        if !self.lazy_textures || (!organic && s.shader != "Illum" && shader_fx(&s.shader) != Some("illum")) {
+        if !self.lazy_textures
+            || (!organic && s.shader != "Illum" && shader_fx(&s.shader) != Some("illum"))
+        {
             return None;
         }
         let mut out = Map::new();
@@ -1411,8 +1774,17 @@ impl<'a> MatRegistry<'a> {
         }
         out.insert("specColor".into(), g4(&s.specular));
         insert_gloss(&mut out, s);
-        let (b2, dt, pm) = if organic { (None, None, None) } else { (self.blend_layer(s), self.detail(s), self.illum_pom(s)) };
-        let any = ["norm", "spec"].iter().any(|k| out.get(*k).and_then(Value::as_i64).unwrap_or(-1) >= 0) || b2.is_some() || dt.is_some() || pm.is_some();
+        let (b2, dt, pm) = if organic {
+            (None, None, None)
+        } else {
+            (self.blend_layer(s), self.detail(s), self.illum_pom(s))
+        };
+        let any = ["norm", "spec"]
+            .iter()
+            .any(|k| out.get(*k).and_then(Value::as_i64).unwrap_or(-1) >= 0)
+            || b2.is_some()
+            || dt.is_some()
+            || pm.is_some();
         if let Some(b) = b2 {
             out.insert("layer2".into(), b);
         }
@@ -1447,7 +1819,9 @@ impl<'a> MatRegistry<'a> {
             Some(t) if gen_has(&s.gen_mask, "BLENDLAYER") => self.texture(t, ""),
             _ => -1,
         };
-        Some(json!({"h": h1, "h2": h2, "disp": num_param(&s.params, "PomDisplacement", 0.025), "bias": num_param(&s.params, "HeightBias", 0.5)}))
+        Some(
+            json!({"h": h1, "h2": h2, "disp": num_param(&s.params, "PomDisplacement", 0.025), "bias": num_param(&s.params, "HeightBias", 0.5)}),
+        )
     }
 
     /// Detail maps of an Illum material with %DETAIL_MAPPING (2,865 of 6,000 sampled material files).  From the Illum pixel
@@ -1462,7 +1836,12 @@ impl<'a> MatRegistry<'a> {
             return None;
         }
         let p = &s.params;
-        let tile = |slot: &str| s.tiles.iter().find(|(k, _)| k == slot).map_or((1.0, 1.0), |(_, t)| *t);
+        let tile = |slot: &str| {
+            s.tiles
+                .iter()
+                .find(|(k, _)| k == slot)
+                .map_or((1.0, 1.0), |(_, t)| *t)
+        };
         let i1 = match s.texture("TexSlot6") {
             Some(t) => self.texture(t, ""),
             None => -1,
@@ -1475,9 +1854,11 @@ impl<'a> MatRegistry<'a> {
             return None;
         }
         let (t6, t13) = (tile("TexSlot6"), tile("TexSlot13"));
-        Some(json!({"t1": i1, "t2": i2, "tile": [t6.0, t6.1, t13.0, t13.1],
+        Some(
+            json!({"t1": i1, "t2": i2, "tile": [t6.0, t6.1, t13.0, t13.1],
                     "s1": [num_param(p, "DetailDiffuseScale", 0.0), num_param(p, "DetailBumpScale", 0.0), num_param(p, "DetailGlossScale", 0.0)],
-                    "s2": [num_param(p, "BlendDetailDiffuseScale", 0.0), num_param(p, "BlendDetailBumpScale", 0.0), num_param(p, "BlendDetailGlossScale", 0.0)]}))
+                    "s2": [num_param(p, "BlendDetailDiffuseScale", 0.0), num_param(p, "BlendDetailBumpScale", 0.0), num_param(p, "BlendDetailGlossScale", 0.0)]}),
+        )
     }
 
     /// The second layer of an Illum material with %BLENDLAYER (3,957 of 6,000 sampled material files have sub-materials with it).
@@ -1495,7 +1876,11 @@ impl<'a> MatRegistry<'a> {
         let is_n = n2.is_some_and(is_ddna);
         let mask_i = self.texture(mask, "");
         let tex_i = self.texture(d2, "");
-        let ng = if is_n { self.texture(n2.unwrap(), "ng") } else { -1 };
+        let ng = if is_n {
+            self.texture(n2.unwrap(), "ng")
+        } else {
+            -1
+        };
         let spec = match sp2 {
             Some(t) => self.texture(t, ""),
             None => -1,
@@ -1515,13 +1900,23 @@ impl<'a> MatRegistry<'a> {
     /// the shader's cbuffer defaults, which are runtime data (UNKNOWN): 1 for the three factors (EMPIRICAL: ColorBlendFactor is 1 in 432 of 496 files), 0 for modes and masks.
     fn projected_decal_params(&mut self, s: &Sub, dj: &mut Value) {
         let p = &s.params;
-        for (k, name, d) in [("cb", "ColorBlendFactor", 1.0), ("nb", "NormalBlendFactor", 1.0), ("gb", "GlossySpecularBlendFactor", 1.0), ("am", "AlbedoBlendMode", 0.0),
-            ("nm", "NormalBlendMode", 0.0), ("sm", "SpecGlossBlendMode", 0.0), ("ic", "IndoorCull", 0.0), ("ot", "ObjectTypeCullMask", 0.0)] {
+        for (k, name, d) in [
+            ("cb", "ColorBlendFactor", 1.0),
+            ("nb", "NormalBlendFactor", 1.0),
+            ("gb", "GlossySpecularBlendFactor", 1.0),
+            ("am", "AlbedoBlendMode", 0.0),
+            ("nm", "NormalBlendMode", 0.0),
+            ("sm", "SpecGlossBlendMode", 0.0),
+            ("ic", "IndoorCull", 0.0),
+            ("ot", "ObjectTypeCullMask", 0.0),
+        ] {
             dj[k] = json!(num_param(p, name, d));
         }
         let tc = |slot: &str| -> Value {
             let t = s.texmods.iter().find(|(sl, _)| sl == slot).map(|(_, t)| t);
-            let (tile, off) = t.map_or(((1.0, 1.0), (0.0, 0.0)), |t| (t.tile.unwrap_or((1.0, 1.0)), t.off.unwrap_or((0.0, 0.0))));
+            let (tile, off) = t.map_or(((1.0, 1.0), (0.0, 0.0)), |t| {
+                (t.tile.unwrap_or((1.0, 1.0)), t.off.unwrap_or((0.0, 0.0)))
+            });
             json!([tile.0, tile.1, off.0, off.1])
         };
         dj["sc"] = g4(&s.specular); // MatSpecColor.rgb (gamma-encoded like every material colour of the feed)
@@ -1577,14 +1972,24 @@ impl<'a> MatRegistry<'a> {
             return None;
         }
         let p = &s.params;
-        let num = |keys: &[&str], default: f64| -> f64 { keys.iter().find_map(|k| param(p, k).and_then(float_text)).unwrap_or(default) };
+        let num = |keys: &[&str], default: f64| -> f64 {
+            keys.iter()
+                .find_map(|k| param(p, k).and_then(float_text))
+                .unwrap_or(default)
+        };
         let mut out = Map::new();
-        out.insert("mult".into(), json!(num(&["DecalAlphaMultiplier", "DecalAlphaMult"], 1.0)));
+        out.insert(
+            "mult".into(),
+            json!(num(&["DecalAlphaMultiplier", "DecalAlphaMult"], 1.0)),
+        );
         out.insert("falloff".into(), json!(num(&["DecalFalloff"], 1.0)));
         out.insert("cut".into(), json!(num(&["AlphaGlowCutoff"], 0.0)));
         // DecalDiffuseOpacity multiplies the diffuse alpha of the GBuffer blend (decals.md 3.2 item 7, CONFIRMED; 1 when unset)
         out.insert("ddo".into(), json!(num(&["DecalDiffuseOpacity"], 1.0)));
-        out.insert("blend".into(), json!(!gen_has(&s.gen_mask, "DISABLE_ALPHA_BLEND")));
+        out.insert(
+            "blend".into(),
+            json!(!gen_has(&s.gen_mask, "DISABLE_ALPHA_BLEND")),
+        );
         out.insert("k".into(), json!(if mesh { 1 } else { 0 }));
         out.insert("v".into(), json!(decal_variant(&s.shader, &s.gen_mask)));
         let mut ga = s.glow_amount;
@@ -1598,7 +2003,11 @@ impl<'a> MatRegistry<'a> {
         if g > 0.0 {
             out.insert("glow".into(), json!(rnd((20.0 * g).powi(2), 4)));
         }
-        if mesh && gen_has(&s.gen_mask, "STENCIL_MAP") && s.diffuse_tex.is_none() && !gen_has(&s.gen_mask, "DIFFUSE_MAP") {
+        if mesh
+            && gen_has(&s.gen_mask, "STENCIL_MAP")
+            && s.diffuse_tex.is_none()
+            && !gen_has(&s.gen_mask, "DIFFUSE_MAP")
+        {
             out.insert("nobase".into(), json!(true));
         }
         if mesh {
@@ -1648,13 +2057,19 @@ impl<'a> MatRegistry<'a> {
         let col = |k: &str| -> Value { vec3(p, k).map_or(json!([1.0, 1.0, 1.0]), |v| g4(&v)) };
         let src = s.texture("TexSlot7").unwrap_or("");
         let pal = src.to_lowercase().starts_with("$tintpalettedecal");
-        let tid = if pal || src.is_empty() { -1 } else { self.texture(src, "") };
+        let tid = if pal || src.is_empty() {
+            -1
+        } else {
+            self.texture(src, "")
+        };
         if !pal && tid < 0 {
             return None;
         }
-        Some(json!({"pal": pal, "tex": tid, "tile": num_param(p, "StencilTiling", 1.0), "op": num_param(p, "StencilOpacity", 1.0),
+        Some(
+            json!({"pal": pal, "tex": tid, "tile": num_param(p, "StencilTiling", 1.0), "op": num_param(p, "StencilOpacity", 1.0),
                     "tint": num_param(p, "StencilTintOverride", 0.0) as i64,
-                    "col": [col("StencilDiffuseColor"), col("StencilDiffuseColor2"), col("StencilDiffuseColor3")]}))
+                    "col": [col("StencilDiffuseColor"), col("StencilDiffuseColor2"), col("StencilDiffuseColor3")]}),
+        )
     }
 
     /// HardSurface %MACRO_EMISSIVE_MAP: {t: TexSlot14 texture id, tile: EmissiveTiling} or None.
@@ -1693,13 +2108,18 @@ impl<'a> MatRegistry<'a> {
     /// earlier INFERRED 'black base'.
     fn layerless_glow(&mut self, s: &Sub) -> Option<Value> {
         let em = emission(s);
-        if s.shader != "HardSurface" || !self.lazy_textures || em.as_ref().is_none_or(|e| e.kind != 'm') {
+        if s.shader != "HardSurface"
+            || !self.lazy_textures
+            || em.as_ref().is_none_or(|e| e.kind != 'm')
+        {
             return None;
         }
         let macro_ = self.macro_emissive(s)?;
         let base = json!({"tint": g4(&s.diffuse), "tiling": 1.0, "pal": 0, "pd": 0, "ps": 0, "tex": -1, "ng": -1, "spec": [0.0, 0.0, 0.0], "gloss": 0.0});
-        Some(json!({"layers": [base, null, null, null], "blend": -1, "btile": 1.0, "hal": -1, "norm": -1, "rot": false, "wear": null, "hs": true, "mtile": 1.0,
-                    "vcol": gen_has(&s.gen_mask, "VERTCOLORS"), "pom": null, "em": macro_}))
+        Some(
+            json!({"layers": [base, null, null, null], "blend": -1, "btile": 1.0, "hal": -1, "norm": -1, "rot": false, "wear": null, "hs": true, "mtile": 1.0,
+                    "vcol": gen_has(&s.gen_mask, "VERTCOLORS"), "pom": null, "em": macro_}),
+        )
     }
 
     /// Specular and detail maps of a HardSurface material's Primary layer file `f` (a Shader="Layer" sub-material), as extra keys
@@ -1750,12 +2170,21 @@ impl<'a> MatRegistry<'a> {
     /// Sub-material of a layer .mtl (the named sub-material, else the first), or None.
     fn layer_file(&mut self, path: &str, submtl: &str) -> Option<SubMaterial> {
         let p = path.replace('\\', "/");
-        let stem = if p.to_lowercase().ends_with(".mtl") { p[..p.len() - 4].to_string() } else { p };
+        let stem = if p.to_lowercase().ends_with(".mtl") {
+            p[..p.len() - 4].to_string()
+        } else {
+            p
+        };
         let subs = self.load_mtl(&stem)?;
         if subs.is_empty() {
             return None;
         }
-        Some(subs.iter().find(|x| !submtl.is_empty() && x.name == submtl).unwrap_or(&subs[0]).clone())
+        Some(
+            subs.iter()
+                .find(|x| !submtl.is_empty() && x.name == submtl)
+                .unwrap_or(&subs[0])
+                .clone(),
+        )
     }
 
     /// Description of one layer entry (a base or a wear layer) of a layered material, or None.
@@ -1771,9 +2200,20 @@ impl<'a> MatRegistry<'a> {
             (Ok(t), Ok(m)) if m.is_finite() => (t * l.tiling, m as i64),
             _ => (l.tiling, 0),
         };
-        let tint = layer_diffuse(mode, l.tint, f.as_ref().map_or([1.0; 3], |f| f.diffuse), s.diffuse);
-        let tex = f.as_ref().and_then(|f| f.texture("TexSlot1")).map(str::to_string);
-        let nrm = f.as_ref().and_then(|f| f.texture("TexSlot2")).map(str::to_string);
+        let tint = layer_diffuse(
+            mode,
+            l.tint,
+            f.as_ref().map_or([1.0; 3], |f| f.diffuse),
+            s.diffuse,
+        );
+        let tex = f
+            .as_ref()
+            .and_then(|f| f.texture("TexSlot1"))
+            .map(str::to_string);
+        let nrm = f
+            .as_ref()
+            .and_then(|f| f.texture("TexSlot2"))
+            .map(str::to_string);
         let ng = match &nrm {
             Some(n) if is_ddna(n) => self.texture(n, "ng"),
             _ => -1,
@@ -1791,13 +2231,15 @@ impl<'a> MatRegistry<'a> {
             Some(t) => self.texture(t, ""),
             None => -1,
         };
-        Some(json!({"tint": g4(&tint), "tiling": rnd(tiling, 4), "pal": l.palette_tint,
+        Some(
+            json!({"tint": g4(&tint), "tiling": rnd(tiling, 4), "pal": l.palette_tint,
                     "pd": if mode == 0 || mode == 1 { 1 } else { 0 }, "ps": if mode == 0 || mode == 2 { 1 } else { 0 },
                     "tex": tex_i, "ng": ng,
                     // how this layer wears where it is the base one: the falloff and the shading model of its wear mask (a byte each in the game's layer definition)
                     "fo": cl(num_param(fp, "WearDirtBlendFalloff", 1.0), 0.0, 1.0), "sm": num_param(fp, "ShadingModel", 0.0) as i64,
                     "spec": f.as_ref().map_or(json!([0.04, 0.04, 0.04]), |f| g4(&layer_specular(mode, l.tint, f.specular))),
-                    "gloss": rnd(gloss.min(1.0), 3)}))
+                    "gloss": rnd(gloss.min(1.0), 3)}),
+        )
     }
 
     /// Description of a LayerBlend_V2 / HardSurface material for the zone viewer, or None.
@@ -1841,7 +2283,11 @@ impl<'a> MatRegistry<'a> {
             return self.layerless_glow(s);
         }
         let lb = shader == "LayerBlend_V2";
-        let names: &[&str] = if lb { &["BaseLayer1", "BaseLayer2", "BaseLayer3", "BaseLayer4"] } else { &["Primary"] };
+        let names: &[&str] = if lb {
+            &["BaseLayer1", "BaseLayer2", "BaseLayer3", "BaseLayer4"]
+        } else {
+            &["Primary"]
+        };
         let mut by_name: HashMap<&str, &Layer> = HashMap::new();
         for l in &s.layers {
             by_name.insert(l.name.as_str(), l);
@@ -1851,7 +2297,10 @@ impl<'a> MatRegistry<'a> {
 
         let mut layers: Vec<Value> = vec![];
         for nm in names {
-            layers.push(self.layer_entry(s, by_name.get(nm).copied()).unwrap_or(Value::Null));
+            layers.push(
+                self.layer_entry(s, by_name.get(nm).copied())
+                    .unwrap_or(Value::Null),
+            );
         }
         if !lb && !layers[0].is_null() {
             let prim = by_name["Primary"];
@@ -1865,7 +2314,10 @@ impl<'a> MatRegistry<'a> {
         if lb {
             let mut wl = vec![];
             for k in 1..=4 {
-                wl.push(self.layer_entry(s, by_name.get(format!("WearLayer{}", k).as_str()).copied()).unwrap_or(Value::Null));
+                wl.push(
+                    self.layer_entry(s, by_name.get(format!("WearLayer{}", k).as_str()).copied())
+                        .unwrap_or(Value::Null),
+                );
             }
             if wl.iter().any(|w| !w.is_null()) {
                 let wm = match s.texture("TexSlot11") {
@@ -1881,7 +2333,8 @@ impl<'a> MatRegistry<'a> {
             // viewer uses wf = wearAmount, and only above a wear slider of 0.
             if let Some(wl) = self.layer_entry(s, by_name.get("Wear").copied()) {
                 let base = por(p, "WearBlendBase", 0.0).unwrap_or(0.0);
-                let mut w = json!({"map": -1, "layers": [wl, null, null, null], "hs": true, "base": base});
+                let mut w =
+                    json!({"map": -1, "layers": [wl, null, null, null], "hs": true, "base": base});
                 let prim = by_name.get("Primary").copied();
                 let pf = match prim {
                     Some(pr) if !pr.path.is_empty() => self.layer_file(&pr.path, &pr.submtl),
@@ -1906,7 +2359,11 @@ impl<'a> MatRegistry<'a> {
                 wear = w;
             }
         }
-        let sec = if !lb { self.hs_secondary(s, &by_name, &mut layers) } else { None };
+        let sec = if !lb {
+            self.hs_secondary(s, &by_name, &mut layers)
+        } else {
+            None
+        };
         if layers.iter().all(Value::is_null) {
             return None;
         }
@@ -1936,7 +2393,10 @@ impl<'a> MatRegistry<'a> {
             // with a neutral hue and luminance), both at uv * MacroTiling.  The vertex colour blue (a second AO factor) is not
             // applied: the vertex colour byte order is unconfirmed.  The macro height map is the POM height when
             // %MACRO_HEIGHT_MAP.  Not drawn: stencil.
-            if let (true, Some(t)) = (gen_has(&s.gen_mask, "MACRO_NORMAL_MAP"), s.texture("TexSlot3")) {
+            if let (true, Some(t)) = (
+                gen_has(&s.gen_mask, "MACRO_NORMAL_MAP"),
+                s.texture("TexSlot3"),
+            ) {
                 norm = self.texture(t, "ng");
             }
             if let (true, Some(t)) = (gen_has(&s.gen_mask, "MACRO_AO_MAP"), s.texture("TexSlot1")) {
@@ -1947,7 +2407,10 @@ impl<'a> MatRegistry<'a> {
         }
         if wear["map"].as_i64().is_some_and(|m| m >= 0) {
             // the wear map (TexSlot11, UV0 untiled like the hue/AO/luminance map) rides in the alpha of the packed hal image
-            hal = self.texture(hal_path.unwrap_or(""), &format!("hw:{}", s.texture("TexSlot11").unwrap_or("")));
+            hal = self.texture(
+                hal_path.unwrap_or(""),
+                &format!("hw:{}", s.texture("TexSlot11").unwrap_or("")),
+            );
             wear["map"] = json!(hal);
         }
         let mut pom = Value::Null;
@@ -1961,10 +2424,17 @@ impl<'a> MatRegistry<'a> {
                 _ => None,
             };
             let (h, ht);
-            if let (true, Some(t6)) = (gen_has(&s.gen_mask, "MACRO_HEIGHT_MAP"), s.texture("TexSlot6")) {
+            if let (true, Some(t6)) = (
+                gen_has(&s.gen_mask, "MACRO_HEIGHT_MAP"),
+                s.texture("TexSlot6"),
+            ) {
                 h = self.texture(t6, "");
                 ht = mtile;
-            } else if let Some((pf, prim)) = pf.as_ref().zip(prim).filter(|(pf, _)| pf.texture("TexSlot3").is_some()) {
+            } else if let Some((pf, prim)) = pf
+                .as_ref()
+                .zip(prim)
+                .filter(|(pf, _)| pf.texture("TexSlot3").is_some())
+            {
                 let t3 = pf.texture("TexSlot3").unwrap().to_string();
                 // CONFIRMED (HardSurfacePS, PARALLAX_OCCLUSION_MAPPING): sampled at uv0 * the HIGH half of the packed
                 // tiling, as the blend map; DetailTiling is in the other half.
@@ -2008,7 +2478,11 @@ impl<'a> MatRegistry<'a> {
         if let Some(ir) = ir {
             out.insert("ir".into(), ir);
         }
-        let dec = if lb { self.lb_decals(s, by_name.get("BaseLayer1").copied()) } else { None };
+        let dec = if lb {
+            self.lb_decals(s, by_name.get("BaseLayer1").copied())
+        } else {
+            None
+        };
         if let Some(d) = dec {
             out.insert("dec".into(), d);
         }
@@ -2037,11 +2511,19 @@ impl<'a> MatRegistry<'a> {
     /// primaryIntact = (1 - wf) * share, primaryWorn = wf * share, secondary = ws / (wp + ws).  A missing blend map
     /// (`blend` -1, 36 of 330 ship Secondary layers) is sampled as black, the INFERRED default texture.  Not drawn: POM materials
     /// (the Secondary diffuse and the POM height share a texture unit; 4 of 330).
-    fn hs_secondary(&mut self, s: &Sub, by_name: &HashMap<&str, &Layer>, layers: &mut Vec<Value>) -> Option<Value> {
+    fn hs_secondary(
+        &mut self,
+        s: &Sub,
+        by_name: &HashMap<&str, &Layer>,
+        layers: &mut Vec<Value>,
+    ) -> Option<Value> {
         if !gen_has(&s.gen_mask, "SECONDARY_LAYER") || !self.lazy_textures {
             return None;
         }
-        let (sl, prim) = (by_name.get("Secondary").copied(), by_name.get("Primary").copied());
+        let (sl, prim) = (
+            by_name.get("Secondary").copied(),
+            by_name.get("Primary").copied(),
+        );
         let (sl, prim) = (sl?, prim?);
         if sl.path.is_empty() || prim.path.is_empty() || layers[0].is_null() {
             return None;
@@ -2059,8 +2541,13 @@ impl<'a> MatRegistry<'a> {
         };
         let mut fmt = None;
         if let Some(b) = bm {
-            if let Some(ent) = self.p4k.find_path(&format!("{}.dds", texture_base(b)), ".dds") {
-                fmt = DdsTexture::new(self.p4k, ent, false).ok().map(|t| t.format.name);
+            if let Some(ent) = self
+                .p4k
+                .find_path(&format!("{}.dds", texture_base(b)), ".dds")
+            {
+                fmt = DdsTexture::new(self.p4k, ent, false)
+                    .ok()
+                    .map(|t| t.format.name);
             }
         }
         let sec_layer = self.layer_entry(s, Some(sl))?;
@@ -2070,12 +2557,14 @@ impl<'a> MatRegistry<'a> {
         let tile = sec_layer["tiling"].clone();
         layers[1] = sec_layer;
         let p = &s.params;
-        Some(json!({"blend": blend, "bc4": matches!(fmt, Some("bc4") | Some("bc4s")), "tile": tile,
+        Some(
+            json!({"blend": blend, "bc4": matches!(fmt, Some("bc4") | Some("bc4s")), "tile": tile,
                     "wm": if num_param(p, "WearMasksSecondaryLayer", 0.0) != 0.0 { 1 } else { 0 },
                     "bias": num_param(p, "SecondaryLayerHeightBias", 0.0), "base": num_param(p, "WearBlendBase", 0.0),
                     "pfo": cl(num_param(&pf.params, "WearDirtBlendFalloff", 1.0), 0.0, 1.0),
                     "sfo": cl(num_param(&sf.params, "WearDirtBlendFalloff", 1.0), 0.0, 1.0),
-                    "h": [prim.height_scale, prim.height_bias, sl.height_scale, sl.height_bias]}))
+                    "h": [prim.height_scale, prim.height_bias, sl.height_scale, sl.height_bias]}),
+        )
     }
 
     /// LayerBlend_V2 %DECALS (9,463 sub-materials: armor, clothing, FPS weapons, buildings; no ship .mtl has it).
@@ -2111,8 +2600,17 @@ impl<'a> MatRegistry<'a> {
         out.insert("ps".into(), json!(-1));
         out.insert("hs".into(), json!(false));
         out.insert("ph".into(), json!(false));
-        out.insert("spec".into(), g4(&vec3(p, "DiffuseDecalSpec").unwrap_or([0.04; 3])));
-        out.insert("gloss".into(), json!(rnd(cl(num_param(p, "DiffuseDecalGloss", 128.0), 0.0, 255.0) / 255.0, 4)));
+        out.insert(
+            "spec".into(),
+            g4(&vec3(p, "DiffuseDecalSpec").unwrap_or([0.04; 3])),
+        );
+        out.insert(
+            "gloss".into(),
+            json!(rnd(
+                cl(num_param(p, "DiffuseDecalGloss", 128.0), 0.0, 255.0) / 255.0,
+                4
+            )),
+        );
         out.insert("disp".into(), json!(num_param(p, "PomDisplacement", 0.0)));
         out.insert("bias".into(), json!(num_param(p, "PomHeightBias", 1.0)));
         if let Some(n) = s.texture("TexSlot2").filter(|n| pd >= 0 && is_ddna(n)) {
@@ -2146,7 +2644,8 @@ impl<'a> MatRegistry<'a> {
                 );
             }
         }
-        if out["diff"].as_i64() < Some(0) && out["pd"].as_i64() < Some(0) && !out.contains_key("st") {
+        if out["diff"].as_i64() < Some(0) && out["pd"].as_i64() < Some(0) && !out.contains_key("st")
+        {
             return None;
         }
         if let Some(b) = base1.filter(|b| !b.path.is_empty()) {
@@ -2164,7 +2663,10 @@ impl<'a> MatRegistry<'a> {
 
     /// `{"materials": [...], "textures": [...]}` of the scene JSON.
     pub fn export(&self) -> (Value, Value) {
-        (Value::Array(self.materials.clone()), Value::Array(self.textures.clone()))
+        (
+            Value::Array(self.materials.clone()),
+            Value::Array(self.textures.clone()),
+        )
     }
 }
 
@@ -2193,7 +2695,11 @@ fn layer_specular(mode: i64, entry_tint: [f64; 3], layer: [f64; 3]) -> [f64; 3] 
         return layer;
     }
     let tinted: [f64; 3] = std::array::from_fn(|k| entry_tint[k] * layer[k]);
-    if tinted.iter().all(|c| *c < MIN_TINTED_METAL_SPECULAR) { layer } else { tinted }
+    if tinted.iter().all(|c| *c < MIN_TINTED_METAL_SPECULAR) {
+        layer
+    } else {
+        tinted
+    }
 }
 
 #[cfg(test)]
@@ -2204,18 +2710,37 @@ mod tests {
     fn a_planet_driven_layer_takes_the_soils_or_the_rocks_colour_by_its_amount() {
         let tint = [1.0, 0.5, 0.0];
         let mut fam = json!({"p": {"Layer1_TerrainBlendAmount": 0.0, "Layer2_UseGroundLUT": 1.0}, "layers": [{"tint": tint, "ldiff": [1.0, 1.0, 1.0]}, {"tint": tint}, {"tint": tint}]});
-        ground_layers(&mut fam, PlanetColours { soil: [0.2; 3], bedrock: [0.05; 3] });
+        ground_layers(
+            &mut fam,
+            PlanetColours {
+                soil: [0.2; 3],
+                bedrock: [0.05; 3],
+            },
+        );
         // the first layer takes none of it; the second the soil's, all of it (no amount named); the third names no table and takes the rock's
         let seen = |v: f64| r4s(&[v.powf(1.0 / 2.2); 3]);
         assert_eq!(fam["layers"][0]["tint"], r4s(&tint));
-        assert_eq!((&fam["layers"][1]["tint"], &fam["layers"][2]["tint"]), (&seen(0.2), &seen(0.05)));
+        assert_eq!(
+            (&fam["layers"][1]["tint"], &fam["layers"][2]["tint"]),
+            (&seen(0.2), &seen(0.05))
+        );
         assert_eq!(fam["terrain"], r4s(&[0.2; 3]));
-        assert_eq!((fam["p"]["Layer1_TerrainBlendAmount"].as_f64(), fam["p"]["Layer2_TerrainBlendAmount"].as_f64()), (Some(0.0), Some(0.0)));
+        assert_eq!(
+            (
+                fam["p"]["Layer1_TerrainBlendAmount"].as_f64(),
+                fam["p"]["Layer2_TerrainBlendAmount"].as_f64()
+            ),
+            (Some(0.0), Some(0.0))
+        );
     }
 
     #[test]
     fn a_tinted_material_asks_for_its_row_of_the_table() {
-        let mut s = Sub { gen_mask: "%NORMAL_MAP%LUT_TINTING".into(), params: vec![("GradientIndex".into(), "34".into())], ..Sub::default() };
+        let mut s = Sub {
+            gen_mask: "%NORMAL_MAP%LUT_TINTING".into(),
+            params: vec![("GradientIndex".into(), "34".into())],
+            ..Sub::default()
+        };
         assert_eq!(tint_channel(&s), "lut:34");
         s.gen_mask = "%NORMAL_MAP".into();
         assert_eq!(tint_channel(&s), "");
@@ -2226,7 +2751,10 @@ mod tests {
         let (tint, white) = ([0.5, 0.4, 0.3], [1.0; 3]);
         assert_eq!(layer_diffuse(2, tint, [0.0; 3], white), [0.0; 3]); // a metal: dark, coloured by the palette's specular
         assert_eq!(layer_diffuse(2, tint, [0.5; 3], white), [0.5; 3]); // not multiplied by the entry's TintColor
-        assert_eq!(layer_diffuse(1, tint, [0.5; 3], [0.5; 3]), [0.125, 0.1, 0.075]);
+        assert_eq!(
+            layer_diffuse(1, tint, [0.5; 3], [0.5; 3]),
+            [0.125, 0.1, 0.075]
+        );
     }
 
     #[test]
@@ -2266,22 +2794,44 @@ mod tests {
             let mag = 10f64.powi((i % 19) as i32 - 9);
             let x = (u - 0.5) * 2.0 * mag;
             for nd in [0usize, 2, 3, 4, 5, 9] {
-                assert_eq!(rnd(x, nd).to_bits(), rnd_text(x, nd).to_bits(), "{} {}", x, nd);
+                assert_eq!(
+                    rnd(x, nd).to_bits(),
+                    rnd_text(x, nd).to_bits(),
+                    "{} {}",
+                    x,
+                    nd
+                );
                 n += 1;
             }
         }
         for k in -2000i32..2000 {
             for nd in [0usize, 1, 3, 4] {
                 let tie = (k as f64 + 0.5) / 10f64.powi(nd as i32);
-                for x in [tie, f64::from_bits(tie.to_bits() + 1), f64::from_bits(tie.to_bits() - 1), k as f64 / 10f64.powi(nd as i32), -0.0, 0.0] {
-                    assert_eq!(rnd(x, nd).to_bits(), rnd_text(x, nd).to_bits(), "{} {}", x, nd);
+                for x in [
+                    tie,
+                    f64::from_bits(tie.to_bits() + 1),
+                    f64::from_bits(tie.to_bits() - 1),
+                    k as f64 / 10f64.powi(nd as i32),
+                    -0.0,
+                    0.0,
+                ] {
+                    assert_eq!(
+                        rnd(x, nd).to_bits(),
+                        rnd_text(x, nd).to_bits(),
+                        "{} {}",
+                        x,
+                        nd
+                    );
                     n += 1;
                 }
             }
         }
         assert!(n > 2_000_000);
         assert_eq!(rnd(1e300, 3), 1e300);
-        assert_eq!(rnd(123456789012.3456, 2).to_bits(), rnd_text(123456789012.3456, 2).to_bits());
+        assert_eq!(
+            rnd(123456789012.3456, 2).to_bits(),
+            rnd_text(123456789012.3456, 2).to_bits()
+        );
     }
 
     #[test]
@@ -2294,17 +2844,34 @@ mod tests {
 
     #[test]
     fn variants_and_modes() {
-        assert_eq!(decal_variant("MeshDecal", "%VERTCOLORS%NORMAL_MAP"), "MeshDecal | VERTCOLORS NORMAL_MAP");
+        assert_eq!(
+            decal_variant("MeshDecal", "%VERTCOLORS%NORMAL_MAP"),
+            "MeshDecal | VERTCOLORS NORMAL_MAP"
+        );
         assert_eq!(decal_variant("Illum", ""), "Illum | -");
         assert_eq!(vcol_mode("MeshDecal", "%VERTDATA"), VCOL_MDATA);
-        assert_eq!(vcol_mode("Illum", "%VERTCOLORS%USE_DAMAGE_MAP"), VCOL_DAMAGE);
+        assert_eq!(
+            vcol_mode("Illum", "%VERTCOLORS%USE_DAMAGE_MAP"),
+            VCOL_DAMAGE
+        );
         assert_eq!(vcol_mode("HardSurface", "%VERTCOLORS"), VCOL_ALPHA);
-        assert!(is_translucent("GlassPBR", 1.0, 1.0) && is_translucent("Illum", 0.5, 0.0) && !is_translucent("Illum", 0.5, 0.4));
+        assert!(
+            is_translucent("GlassPBR", 1.0, 1.0)
+                && is_translucent("Illum", 0.5, 0.0)
+                && !is_translucent("Illum", 0.5, 0.4)
+        );
     }
 
     #[test]
     fn hair_albedo_default_is_dark_brown() {
-        let h = Hair { mel: [0.5, 0.0, 0.0], tint: [1.0; 3], mul: [1.0; 3], dye: [0.0; 4], dcol: [1.0; 3], cards: false };
+        let h = Hair {
+            mel: [0.5, 0.0, 0.0],
+            tint: [1.0; 3],
+            mul: [1.0; 3],
+            dye: [0.0; 4],
+            dcol: [1.0; 3],
+            cards: false,
+        };
         let c = hairpbr_albedo(&h, 0.5, 1.0);
         assert!(c[0] > c[1] && c[1] > c[2] && c[0] < 0.99);
     }
@@ -2321,16 +2888,26 @@ mod tests {
     /// Real archive: the projected-decal parameters of a Decal material with a normal map (decals.md 6.3) and the MeshDecal DecalDiffuseOpacity.  Skips without the archive.
     #[test]
     fn real_archive_projected_decal_params() {
-        let Ok(path) = std::env::var("P4K_PATH") else { return };
-        let Ok(p4k) = P4k::open(std::path::Path::new(&path)) else { return };
+        let Ok(path) = std::env::var("P4K_PATH") else {
+            return;
+        };
+        let Ok(p4k) = P4k::open(std::path::Path::new(&path)) else {
+            return;
+        };
         let mut reg = MatRegistry::with_options(&p4k, 256, false, true);
         let gi = reg.resolve("materials/decals/rocks/riverbankrocks", 0);
         assert!(gi >= 0);
         let d = reg.materials[gi as usize]["decal"].clone();
-        for k in ["cb", "nb", "gb", "am", "nm", "sm", "ic", "ot", "dt", "nt", "sc", "norm"] {
+        for k in [
+            "cb", "nb", "gb", "am", "nm", "sm", "ic", "ot", "dt", "nt", "sc", "norm",
+        ] {
             assert!(d.get(k).is_some(), "decal.{} missing: {}", k, d);
         }
-        assert!(d["norm"].as_i64().unwrap() >= 0, "TexSlot2 rock_01_ddna is the normal map: {}", d);
+        assert!(
+            d["norm"].as_i64().unwrap() >= 0,
+            "TexSlot2 rock_01_ddna is the normal map: {}",
+            d
+        );
         assert_eq!(d["dt"].as_array().unwrap().len(), 4);
         assert!(d["cb"].as_f64().unwrap() > 0.0);
     }
@@ -2338,33 +2915,98 @@ mod tests {
     #[test]
     fn family_shaders_are_not_the_programs() {
         for sh in FAMILY_SHADERS {
-            assert!(!["Illum", "MeshDecal", "LayerBlend_V2", "HardSurface", "GlassPBR", "NoDraw", "DisplayScreen", "UIPlane"].contains(&sh), "{}", sh);
+            assert!(
+                ![
+                    "Illum",
+                    "MeshDecal",
+                    "LayerBlend_V2",
+                    "HardSurface",
+                    "GlassPBR",
+                    "NoDraw",
+                    "DisplayScreen",
+                    "UIPlane"
+                ]
+                .contains(&sh),
+                "{}",
+                sh
+            );
         }
         for (sh, _) in SHADER_FX {
-            assert!(FAMILY_SHADERS.contains(&sh), "the stand-in family {} has no module slot", sh);
+            assert!(
+                FAMILY_SHADERS.contains(&sh),
+                "the stand-in family {} has no module slot",
+                sh
+            );
         }
     }
 
     /// Real archive: an Organic cave material carries the generic `fam` block (flags, numeric params, registered textures, layers); an Illum one does not.  Skips without the archive.
     #[test]
     fn real_archive_family_block() {
-        let Ok(path) = std::env::var("P4K_PATH") else { return };
-        let Ok(p4k) = P4k::open(std::path::Path::new(&path)) else { return };
+        let Ok(path) = std::env::var("P4K_PATH") else {
+            return;
+        };
+        let Ok(p4k) = P4k::open(std::path::Path::new(&path)) else {
+            return;
+        };
         let mut reg = MatRegistry::with_options(&p4k, 256, false, true);
-        let subs = reg.load_mtl("objects/planets/cave/rock01/rock01").expect("rock01.mtl");
-        let i = subs.iter().position(|s| s.shader == "Organic").expect("an Organic sub-material") as i64;
+        let subs = reg
+            .load_mtl("objects/planets/cave/rock01/rock01")
+            .expect("rock01.mtl");
+        let i = subs
+            .iter()
+            .position(|s| s.shader == "Organic")
+            .expect("an Organic sub-material") as i64;
         let gi = reg.resolve("objects/planets/cave/rock01/rock01", i);
         assert!(gi >= 0);
         let f = reg.materials[gi as usize]["fam"].clone();
-        assert!(f["flags"].as_array().is_some_and(|a| !a.is_empty()), "{}", f);
-        assert!(f["p"].as_object().is_some_and(|p| p.values().any(Value::is_number)), "{}", f);
-        assert!(f["tex"].as_object().is_some_and(|t| t.values().any(|v| v.as_i64().unwrap_or(-1) >= 0)), "{}", f);
-        assert!(f["layers"].as_array().is_some_and(|a| !a.is_empty()), "{}", f);
+        assert!(
+            f["flags"].as_array().is_some_and(|a| !a.is_empty()),
+            "{}",
+            f
+        );
+        assert!(
+            f["p"]
+                .as_object()
+                .is_some_and(|p| p.values().any(Value::is_number)),
+            "{}",
+            f
+        );
+        assert!(
+            f["tex"]
+                .as_object()
+                .is_some_and(|t| t.values().any(|v| v.as_i64().unwrap_or(-1) >= 0)),
+            "{}",
+            f
+        );
+        assert!(
+            f["layers"].as_array().is_some_and(|a| !a.is_empty()),
+            "{}",
+            f
+        );
         // the Organic layers carry their layer file's textures (blended by the zone viewer's organic module)
         let l0 = &f["layers"][0];
-        assert!(l0["diff"].as_i64().unwrap_or(-1) >= 0 && l0["ng"].as_i64().unwrap_or(-1) >= 0 && l0["hgt"].as_i64().unwrap_or(-1) >= 0, "{}", l0);
-        assert!(f["tex"]["L1.diff"].as_i64().unwrap_or(-1) >= 0 && f["tex"]["L1.ng"].as_i64().unwrap_or(-1) >= 0 && f["tex"]["L1.hgt"].is_number(), "{}", f["tex"]);
-        assert!(l0["ltile"].as_f64().is_some_and(|t| t > 0.0) && l0["dt"]["tile"].is_number() && l0["lspec"].is_array(), "{}", l0);
+        assert!(
+            l0["diff"].as_i64().unwrap_or(-1) >= 0
+                && l0["ng"].as_i64().unwrap_or(-1) >= 0
+                && l0["hgt"].as_i64().unwrap_or(-1) >= 0,
+            "{}",
+            l0
+        );
+        assert!(
+            f["tex"]["L1.diff"].as_i64().unwrap_or(-1) >= 0
+                && f["tex"]["L1.ng"].as_i64().unwrap_or(-1) >= 0
+                && f["tex"]["L1.hgt"].is_number(),
+            "{}",
+            f["tex"]
+        );
+        assert!(
+            l0["ltile"].as_f64().is_some_and(|t| t > 0.0)
+                && l0["dt"]["tile"].is_number()
+                && l0["lspec"].is_array(),
+            "{}",
+            l0
+        );
         let gi = reg.resolve("materials/decals/rocks/riverbankrocks", 0);
         assert!(reg.materials[gi as usize].get("fam").is_none());
     }
@@ -2403,7 +3045,8 @@ mod tests {
         o.diffuse_tex = Some("rock/made_up_blend.dds".into());
         o.textures = vec![("TexSlot1".into(), "rock/made_up_blend.dds".into())];
         assert_eq!(colour_texture(&o, false), None);
-        o.textures.push(("TexSlot11".into(), "rock/made_up_diff.dds".into()));
+        o.textures
+            .push(("TexSlot11".into(), "rock/made_up_diff.dds".into()));
         assert_eq!(colour_texture(&o, false), Some("rock/made_up_diff.dds"));
         let mut h = mtl_stub();
         h.diffuse_tex = Some("plain_diff.dds".into());

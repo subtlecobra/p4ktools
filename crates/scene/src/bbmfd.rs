@@ -77,7 +77,9 @@ pub struct Readout {
 }
 
 fn word(s: &str) -> bool {
-    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 fn optional<T: std::str::FromStr>(s: &str) -> Option<Option<T>> {
@@ -96,23 +98,42 @@ impl Readout {
     /// The end of a display key that carries these values: empty when there are none.
     pub fn suffix(&self) -> String {
         let mut out = String::new();
-        let mut section = |id: char, body: String| out.push_str(&format!("{VALUES_MARK}{id}{body}"));
+        let mut section =
+            |id: char, body: String| out.push_str(&format!("{VALUES_MARK}{id}{body}"));
         if let Some(class) = self.class.as_ref().filter(|c| word(c)) {
             section(SECTION_CLASS, class.clone());
         }
         if !self.pips.is_empty() {
             let pips = self.pips.iter().filter(|(c, _)| word(c)).take(MAX_PARTS);
-            section(SECTION_PIPS, pips.map(|(c, n)| format!("{c}:{n}")).collect::<Vec<_>>().join(","));
+            section(
+                SECTION_PIPS,
+                pips.map(|(c, n)| format!("{c}:{n}"))
+                    .collect::<Vec<_>>()
+                    .join(","),
+            );
         }
         if self.hull.is_some() {
             section(SECTION_HULL, written(&self.hull));
         }
         if !self.shields.is_empty() {
-            section(SECTION_SHIELDS, self.shields.iter().map(written).collect::<Vec<_>>().join(","));
+            section(
+                SECTION_SHIELDS,
+                self.shields
+                    .iter()
+                    .map(written)
+                    .collect::<Vec<_>>()
+                    .join(","),
+            );
         }
         if !self.parts.is_empty() {
             let parts = self.parts.iter().filter(|(c, _)| word(c)).take(MAX_PARTS);
-            section(SECTION_PARTS, parts.map(|(c, h)| format!("{c}:{}", written(h))).collect::<Vec<_>>().join(","));
+            section(
+                SECTION_PARTS,
+                parts
+                    .map(|(c, h)| format!("{c}:{}", written(h)))
+                    .collect::<Vec<_>>()
+                    .join(","),
+            );
         }
         out
     }
@@ -129,18 +150,33 @@ impl Readout {
                 SECTION_PIPS => {
                     r.pips = body
                         .split(',')
-                        .map(|p| p.split_once(':').filter(|(c, _)| word(c)).and_then(|(c, n)| Some((c.to_string(), n.parse().ok().filter(|n| *n <= MAX_PIPS)?))))
+                        .map(|p| {
+                            p.split_once(':')
+                                .filter(|(c, _)| word(c))
+                                .and_then(|(c, n)| {
+                                    Some((
+                                        c.to_string(),
+                                        n.parse().ok().filter(|n| *n <= MAX_PIPS)?,
+                                    ))
+                                })
+                        })
                         .collect::<Option<_>>()?;
                     if r.pips.len() > MAX_PARTS {
                         return None;
                     }
                 }
                 SECTION_HULL => r.hull = optional(body)?,
-                SECTION_SHIELDS => r.shields = body.split(',').map(optional).collect::<Option<_>>()?,
+                SECTION_SHIELDS => {
+                    r.shields = body.split(',').map(optional).collect::<Option<_>>()?
+                }
                 SECTION_PARTS => {
                     r.parts = body
                         .split(',')
-                        .map(|p| p.split_once(':').filter(|(c, _)| word(c)).and_then(|(c, h)| Some((c.to_string(), optional(h)?))))
+                        .map(|p| {
+                            p.split_once(':')
+                                .filter(|(c, _)| word(c))
+                                .and_then(|(c, h)| Some((c.to_string(), optional(h)?)))
+                        })
                         .collect::<Option<_>>()?;
                     if r.parts.len() > MAX_PARTS {
                         return None;
@@ -155,11 +191,17 @@ impl Readout {
 
 /// The parts of a display key: maker, view and aspect in hundredths.
 pub fn parse_key(key: &str) -> Option<(&str, &str, u32)> {
-    let key = key.split_once(VALUES_MARK).map_or(key, |(screen, _)| screen);
+    let key = key
+        .split_once(VALUES_MARK)
+        .map_or(key, |(screen, _)| screen);
     let mut it = key.strip_prefix(KEY_PREFIX)?.split('.');
     let (maker, view, aspect) = (it.next()?, it.next()?, it.next()?.parse().ok()?);
     let word = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric());
-    (it.next().is_none() && maker.chars().all(|c| c.is_ascii_uppercase()) && word(view) && ASPECTS.contains(&aspect)).then_some((maker, view, aspect))
+    (it.next().is_none()
+        && maker.chars().all(|c| c.is_ascii_uppercase())
+        && word(view)
+        && ASPECTS.contains(&aspect))
+    .then_some((maker, view, aspect))
 }
 
 /// The key of a display's picture (see the module doc).
@@ -171,14 +213,28 @@ pub fn key(maker: &str, view: &str, aspect: f64) -> String {
 
 /// Width over height of a screen as it lies in the model, measured along the texture axes of its first triangle with an area in both;
 /// `None` when there is none. `span` is the size of the screen's rectangle in texture coordinates.
-pub fn quad_aspect(triangles: impl Iterator<Item = ([[f64; 3]; 3], [[f64; 2]; 3])>, span: [f64; 2]) -> Option<f64> {
+pub fn quad_aspect(
+    triangles: impl Iterator<Item = ([[f64; 3]; 3], [[f64; 2]; 3])>,
+    span: [f64; 2],
+) -> Option<f64> {
     for (p, t) in triangles {
-        let (du1, dv1, du2, dv2) = (t[1][0] - t[0][0], t[1][1] - t[0][1], t[2][0] - t[0][0], t[2][1] - t[0][1]);
+        let (du1, dv1, du2, dv2) = (
+            t[1][0] - t[0][0],
+            t[1][1] - t[0][1],
+            t[2][0] - t[0][0],
+            t[2][1] - t[0][1],
+        );
         let det = du1 * dv2 - du2 * dv1;
         if det.abs() < 1e-9 {
             continue;
         }
-        let axis = |a: f64, b: f64| (0..3).map(|k| (a * (p[1][k] - p[0][k]) + b * (p[2][k] - p[0][k])) / det).map(|x| x * x).sum::<f64>().sqrt();
+        let axis = |a: f64, b: f64| {
+            (0..3)
+                .map(|k| (a * (p[1][k] - p[0][k]) + b * (p[2][k] - p[0][k])) / det)
+                .map(|x| x * x)
+                .sum::<f64>()
+                .sqrt()
+        };
         let (u, v) = (axis(dv2, -dv1) * span[0], axis(-du2, du1) * span[1]);
         if u > 0.0 && v > 0.0 {
             return Some(u / v);
@@ -191,15 +247,25 @@ pub fn quad_aspect(triangles: impl Iterator<Item = ([[f64; 3]; 3], [[f64; 2]; 3]
 fn view_of(d: &Dcb, view: &str) -> Option<(String, String)> {
     let wanted = format!("{VIEW_ENUM_PREFIX}{view}");
     let mut found: Vec<usize> = d.find_records(VIEW_PREFIX, false);
-    found.sort_by_key(|&r| d.record_name(r).map(|n| (n.contains(TURRET_VIEW), n.into_owned())).unwrap_or_default());
+    found.sort_by_key(|&r| {
+        d.record_name(r)
+            .map(|n| (n.contains(TURRET_VIEW), n.into_owned()))
+            .unwrap_or_default()
+    });
     found.into_iter().find_map(|r| {
-        let data = d.record(r).ok().and_then(|rec| d.record_data(&rec, 2).ok())?;
+        let data = d
+            .record(r)
+            .ok()
+            .and_then(|rec| d.record_data(&rec, 2).ok())?;
         if data.get("viewType").and_then(Value::as_str) != Some(wanted.as_str()) {
             return None;
         }
         let name = data.get("name").and_then(Value::as_str)?.to_string();
         let canvas = match data.get("landscapeCanvas")? {
-            Value::Ref(_, guid) => (0..d.n_rec).find(|&i| d.record_guid_bytes(i).is_ok_and(|b| p4k_formats::dcb::guid_str(b) == *guid))?,
+            Value::Ref(_, guid) => (0..d.n_rec).find(|&i| {
+                d.record_guid_bytes(i)
+                    .is_ok_and(|b| p4k_formats::dcb::guid_str(b) == *guid)
+            })?,
             _ => return None,
         };
         Some((name, d.record_name(canvas).ok()?.into_owned()))
@@ -226,31 +292,63 @@ const ENTITY_DEPTH: usize = 6;
 
 /// The components of the entity class `class`, decoded deep enough to reach its attachment definition.
 pub(crate) fn components_of(d: &Dcb, class: &str) -> Option<Vec<Value>> {
-    let rec = d.find_records(&format!("{ENTITY_PREFIX}{class}"), true).first().copied()?;
-    let data = d.record(rec).ok().and_then(|r| d.record_data(&r, ENTITY_DEPTH).ok())?;
+    let rec = d
+        .find_records(&format!("{ENTITY_PREFIX}{class}"), true)
+        .first()
+        .copied()?;
+    let data = d
+        .record(rec)
+        .ok()
+        .and_then(|r| d.record_data(&r, ENTITY_DEPTH).ok())?;
     Some(data.get("Components")?.as_list()?.to_vec())
 }
 
 /// The attachment definition among the components of an entity class.
 pub(crate) fn attach_def(components: &[Value]) -> Option<&Value> {
-    components.iter().find(|c| c.as_obj().is_some_and(|o| o.struct_name == ATTACH_STRUCT))?.get("AttachDef")
+    components
+        .iter()
+        .find(|c| c.as_obj().is_some_and(|o| o.struct_name == ATTACH_STRUCT))?
+        .get("AttachDef")
 }
 
 fn item_of(d: &Dcb, class: &str, health: Option<u8>) -> Option<Item> {
     let components = components_of(d, class)?;
-    let component = |name: &str| components.iter().find(|c| c.as_obj().is_some_and(|o| o.struct_name == name));
+    let component = |name: &str| {
+        components
+            .iter()
+            .find(|c| c.as_obj().is_some_and(|o| o.struct_name == name))
+    };
     let attach = attach_def(&components)?;
-    let shield = component(SHIELD_STRUCT).and_then(|c| c.get("MaxShieldHealth")).and_then(Value::as_f64);
+    let shield = component(SHIELD_STRUCT)
+        .and_then(|c| c.get("MaxShieldHealth"))
+        .and_then(Value::as_f64);
     let kind = attach.get("Type").and_then(Value::as_str)?.to_string();
-    let written = |k: &str| attach.get("Localization").and_then(|l| l.get(k)).and_then(Value::as_str).filter(|k| !k.is_empty() && *k != EMPTY_TEXT_KEY);
-    let name = written("ShortName").or_else(|| written("Name"))?.to_string();
-    Some(Item { kind, name, health, shield })
+    let written = |k: &str| {
+        attach
+            .get("Localization")
+            .and_then(|l| l.get(k))
+            .and_then(Value::as_str)
+            .filter(|k| !k.is_empty() && *k != EMPTY_TEXT_KEY)
+    };
+    let name = written("ShortName")
+        .or_else(|| written("Name"))?
+        .to_string();
+    Some(Item {
+        kind,
+        name,
+        health,
+        shield,
+    })
 }
 
 /// A text for a list, in both languages; the key itself when it has no text.
 fn lit(loc: TextOf, key: &str) -> Var {
     let [en, es] = loc(key).unwrap_or_default();
-    let en = if en.is_empty() { key.trim_start_matches('@').to_string() } else { en };
+    let en = if en.is_empty() {
+        key.trim_start_matches('@').to_string()
+    } else {
+        en
+    };
     let es = if es.is_empty() { en.clone() } else { es };
     Var::Lit(crate::bbflat::both(&en, &es))
 }
@@ -274,18 +372,34 @@ const PIP_SPACING: f64 = 4.0;
 /// The variables of the power page: a column of pips for each system the distribution feeds.
 fn power_vars(pips: &[(String, u8)]) -> Vec<(String, Var)> {
     const POWER: &str = "resourcenetworkui/powermanagement";
-    let columns: Vec<(&str, u8)> = POWER_COLUMNS.iter().filter_map(|(system, icon)| pips.iter().find(|(s, n)| s == system && *n > 0).map(|(_, n)| (*icon, *n))).collect();
+    let columns: Vec<(&str, u8)> = POWER_COLUMNS
+        .iter()
+        .filter_map(|(system, icon)| {
+            pips.iter()
+                .find(|(s, n)| s == system && *n > 0)
+                .map(|(_, n)| (*icon, *n))
+        })
+        .collect();
     let longest = columns.iter().map(|(_, n)| *n).max().unwrap_or(0);
     let mut vars = vec![
-        (format!("{POWER}/systemlist"), Var::Num(columns.len() as f64)),
-        (format!("{POWER}/pipslengthmax"), Var::Num(f64::from(longest))),
+        (
+            format!("{POWER}/systemlist"),
+            Var::Num(columns.len() as f64),
+        ),
+        (
+            format!("{POWER}/pipslengthmax"),
+            Var::Num(f64::from(longest)),
+        ),
         ("_pipheight".to_string(), Var::Num(PIP_HEIGHT)),
         ("_pipspacing".to_string(), Var::Num(PIP_SPACING)),
     ];
     for (i, (icon, n)) in columns.iter().enumerate() {
         let at = format!("{POWER}/systemlist/[{i:04}]");
         if !icon.is_empty() {
-            vars.push((format!("{at}/itemicon"), Var::Str(format!("{COMMON_ICONS}{icon}.svg"))));
+            vars.push((
+                format!("{at}/itemicon"),
+                Var::Str(format!("{COMMON_ICONS}{icon}.svg")),
+            ));
         }
         vars.push((format!("{at}/piplist"), Var::Num(f64::from(*n))));
         for pip in 0..*n {
@@ -312,17 +426,30 @@ fn readout_vars(d: &Dcb, r: &Readout, loc: TextOf) -> HashMap<String, Var> {
         set(CONTROLS.into(), Var::Num(r.shields.len() as f64));
         for (i, face) in r.shields.iter().enumerate() {
             if let Some(face) = face {
-                set(format!("{CONTROLS}/[{i:04}]/shieldlevel"), Var::Num(f64::from(*face)));
+                set(
+                    format!("{CONTROLS}/[{i:04}]/shieldlevel"),
+                    Var::Num(f64::from(*face)),
+                );
             }
         }
         if r.shields.iter().any(Option::is_some) {
-            set("shieldcontroller/overalllevel".into(), Var::Num(r.shields.iter().flatten().map(|&f| f64::from(f)).sum()));
+            set(
+                "shieldcontroller/overalllevel".into(),
+                Var::Num(r.shields.iter().flatten().map(|&f| f64::from(f)).sum()),
+            );
         }
     }
-    let items: Vec<Item> = r.parts.iter().filter_map(|(c, h)| item_of(d, c, *h)).collect();
+    let items: Vec<Item> = r
+        .parts
+        .iter()
+        .filter_map(|(c, h)| item_of(d, c, *h))
+        .collect();
     let capacity: f64 = items.iter().filter_map(|i| i.shield).sum();
     if capacity > 0.0 && !r.shields.is_empty() {
-        set("shieldcontroller/overalllevelmax".into(), Var::Num(capacity));
+        set(
+            "shieldcontroller/overalllevelmax".into(),
+            Var::Num(capacity),
+        );
     }
     let mut kinds: Vec<&str> = vec![];
     for i in &items {
@@ -334,7 +461,10 @@ fn readout_vars(d: &Dcb, r: &Readout, loc: TextOf) -> HashMap<String, Var> {
     set(HEADERS.into(), Var::Num(kinds.len() as f64));
     for (k, kind) in kinds.iter().enumerate() {
         let at = format!("{HEADERS}/[{k:04}]");
-        set(format!("{at}/typename"), lit(loc, &format!("{TYPE_KEY_PREFIX}{kind}")));
+        set(
+            format!("{at}/typename"),
+            lit(loc, &format!("{TYPE_KEY_PREFIX}{kind}")),
+        );
         // no power state is recorded: -1 hides the on/off button
         set(format!("{at}/isonline"), Var::Num(-1.0));
         let of: Vec<&Item> = items.iter().filter(|i| i.kind == *kind).collect();
@@ -344,7 +474,10 @@ fn readout_vars(d: &Dcb, r: &Readout, loc: TextOf) -> HashMap<String, Var> {
             set(format!("{at}/displayname"), lit(loc, &item.name));
             set(format!("{at}/isonline"), Var::Num(-1.0));
             if let Some(h) = item.health {
-                set(format!("{at}/healthratio"), Var::Num(f64::from(h) / PERCENT));
+                set(
+                    format!("{at}/healthratio"),
+                    Var::Num(f64::from(h) / PERCENT),
+                );
             }
         }
     }
@@ -381,11 +514,23 @@ pub fn mfd_json(d: &Dcb, key: &str, loc: TextOf) -> Option<Json> {
         (VAR_POWER.to_string(), Var::Num(POWERED)),
     ]);
     vars.extend(readout_vars(d, &readout, loc));
-    let ctx = Ctx { d, loc, brand: brand.clone(), palette: pal, vars, deep_styles: false, library_rows: false, inventory: false };
+    let ctx = Ctx {
+        d,
+        loc,
+        brand: brand.clone(),
+        palette: pal,
+        vars,
+        deep_styles: false,
+        library_rows: false,
+        inventory: false,
+    };
     let mut widgets = flatten(&ctx, content);
     if let Some(class) = &readout.class {
         let base = ctx.palette.get("Base").copied();
-        for w in widgets.iter_mut().filter(|w| w["kind"] == HOLOGRAM_KIND && w["name"] == HOLOGRAM_NAME) {
+        for w in widgets
+            .iter_mut()
+            .filter(|w| w["kind"] == HOLOGRAM_KIND && w["name"] == HOLOGRAM_NAME)
+        {
             w["image"] = json!(format!("{HOLOGRAM_PREFIX}{class}{HOLOGRAM_SUFFIX}"));
             w["color"] = json!(base);
             if view.eq_ignore_ascii_case(HOLOGRAM_BEHIND) {
@@ -394,7 +539,15 @@ pub fn mfd_json(d: &Dcb, key: &str, loc: TextOf) -> Option<Json> {
             w["contain"] = json!(true);
         }
     }
-    Some(doc_json(&ctx, key, CONTENT_CANVAS, &brand, [(HEIGHT * f64::from(aspect) / 100.0).round(), HEIGHT], widgets, ""))
+    Some(doc_json(
+        &ctx,
+        key,
+        CONTENT_CANVAS,
+        &brand,
+        [(HEIGHT * f64::from(aspect) / 100.0).round(), HEIGHT],
+        widgets,
+        "",
+    ))
 }
 
 #[cfg(test)]
@@ -403,32 +556,66 @@ mod tests {
 
     #[test]
     fn the_power_page_has_a_column_for_each_system_fed() {
-        let pips = [("shields".to_string(), 2), ("weapons".to_string(), 3), ("mining".to_string(), 0)];
+        let pips = [
+            ("shields".to_string(), 2),
+            ("weapons".to_string(), 3),
+            ("mining".to_string(), 0),
+        ];
         let vars: std::collections::HashMap<_, _> = power_vars(&pips).into_iter().collect();
-        let num = |name: &str| match vars.get(&format!("resourcenetworkui/powermanagement/{name}")) {
+        let num = |name: &str| match vars.get(&format!("resourcenetworkui/powermanagement/{name}"))
+        {
             Some(Var::Num(n)) => Some(*n),
             _ => None,
         };
-        assert_eq!((num("systemlist"), num("pipslengthmax")), (Some(2.0), Some(3.0)), "a system without pips has no column");
-        assert_eq!((num("systemlist/[0000]/piplist"), num("systemlist/[0001]/piplist")), (Some(3.0), Some(2.0)), "weapons stand before shields");
+        assert_eq!(
+            (num("systemlist"), num("pipslengthmax")),
+            (Some(2.0), Some(3.0)),
+            "a system without pips has no column"
+        );
+        assert_eq!(
+            (
+                num("systemlist/[0000]/piplist"),
+                num("systemlist/[0001]/piplist")
+            ),
+            (Some(3.0), Some(2.0)),
+            "weapons stand before shields"
+        );
         assert_eq!(num("systemlist/[0001]/piplist/[0001]/pipamount"), Some(1.0));
     }
 
     #[test]
     fn the_aspect_of_a_quad_follows_its_texture_axes() {
         // 4 m wide, 3 m high, mapped on the top left quarter of the texture
-        let tri = ([[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 0.0, -3.0]], [[0.0, 0.0], [0.5, 0.0], [0.0, 0.5]]);
+        let tri = (
+            [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 0.0, -3.0]],
+            [[0.0, 0.0], [0.5, 0.0], [0.0, 0.5]],
+        );
         assert!((quad_aspect([tri].into_iter(), [0.5, 0.5]).unwrap() - 4.0 / 3.0).abs() < 1e-9);
-        assert_eq!(quad_aspect([(tri.0, [[0.0, 0.0]; 3])].into_iter(), [1.0, 1.0]), None);
+        assert_eq!(
+            quad_aspect([(tri.0, [[0.0, 0.0]; 3])].into_iter(), [1.0, 1.0]),
+            None
+        );
     }
 
     #[test]
     fn a_readout_goes_into_a_key_and_back() {
-        let r = Readout { class: Some("AEGS_X".into()), pips: vec![("engines".into(), 4)], hull: Some(50), shields: vec![Some(6169), None], parts: vec![("COOL_X_S01".into(), Some(100)), ("RADR_Y".into(), None)] };
+        let r = Readout {
+            class: Some("AEGS_X".into()),
+            pips: vec![("engines".into(), 4)],
+            hull: Some(50),
+            shields: vec![Some(6169), None],
+            parts: vec![("COOL_X_S01".into(), Some(100)), ("RADR_Y".into(), None)],
+        };
         let k = format!("{}{}", key("DRAK", "Shields", 1.0), r.suffix());
         assert_eq!(parse_key(&k), Some(("DRAK", "Shields", 100)));
-        assert_eq!(k, "mfd.DRAK.Shields.100~cAEGS_X~wengines:4~h50~s6169,x~pCOOL_X_S01:100,RADR_Y:x");
-        assert_eq!(Readout::parse(k.split_once(VALUES_MARK).unwrap().1), Some(r));
+        assert_eq!(
+            k,
+            "mfd.DRAK.Shields.100~cAEGS_X~wengines:4~h50~s6169,x~pCOOL_X_S01:100,RADR_Y:x"
+        );
+        assert_eq!(
+            Readout::parse(k.split_once(VALUES_MARK).unwrap().1),
+            Some(r)
+        );
         assert_eq!(Readout::default().suffix(), "");
         for bad in ["", "q1", "h", "s1,b", "pa b:1", "pA"] {
             assert_eq!(Readout::parse(bad), None, "{bad}");
@@ -439,8 +626,18 @@ mod tests {
     fn keys_round_trip_and_refuse_anything_else() {
         let k = key("DRAK", "SelfStatus", 4.0 / 3.0);
         assert_eq!(parse_key(&k), Some(("DRAK", "SelfStatus", 133)));
-        assert_eq!(parse_key(&key("", "Shields", 100.0)), Some(("", "Shields", 600)));
-        for bad in ["mfd.DRAK.Shields", "mfd.drak.Shields.100", "mfd.DRAK.../.100", "mfd.DRAK.Shields.100.x", "mfd.DRAK.Shields.7", "SomeClass"] {
+        assert_eq!(
+            parse_key(&key("", "Shields", 100.0)),
+            Some(("", "Shields", 600))
+        );
+        for bad in [
+            "mfd.DRAK.Shields",
+            "mfd.drak.Shields.100",
+            "mfd.DRAK.../.100",
+            "mfd.DRAK.Shields.100.x",
+            "mfd.DRAK.Shields.7",
+            "SomeClass",
+        ] {
             assert_eq!(parse_key(bad), None, "{bad}");
         }
     }

@@ -123,7 +123,9 @@ fn ri16(b: &[u8], o: usize) -> R<i16> {
 fn var(b: &[u8], mut o: usize) -> R<(u64, usize)> {
     let mut v = 0u64;
     loop {
-        let Some(&c) = b.get(o) else { return bad("truncated var") };
+        let Some(&c) = b.get(o) else {
+            return bad("truncated var");
+        };
         o += 1;
         v = (v << 7) | (c & 0x7F) as u64;
         if c & 0x80 == 0 {
@@ -134,7 +136,9 @@ fn var(b: &[u8], mut o: usize) -> R<(u64, usize)> {
 
 /// `b[i]` with an out-of-range index mapped to the node-base error.
 fn ix(b: &[u8], i: usize) -> R<u8> {
-    b.get(i).copied().map_or_else(|| bad("truncated node base"), Ok)
+    b.get(i)
+        .copied()
+        .map_or_else(|| bad("truncated node base"), Ok)
 }
 
 /// Parses a node base (module docs) starting at `o`: (parent id, offset after it).  Errors for positioning / aux flags never seen.
@@ -232,7 +236,13 @@ fn music_node(b: &[u8], forced: Option<usize>) -> R<(MusicNode, usize)> {
     let (kids, o2) = ids_at(b, o)?;
     o = o2;
     chk(b, o, 23)?;
-    let (grid, off, tempo, beats, unit) = (rf64(b, o)?, rf64(b, o + 8)?, rf32(b, o + 16)?, r8(b, o + 20)?, r8(b, o + 21)?);
+    let (grid, off, tempo, beats, unit) = (
+        rf64(b, o)?,
+        rf64(b, o + 8)?,
+        rf32(b, o + 16)?,
+        r8(b, o + 20)?,
+        r8(b, o + 21)?,
+    );
     r8(b, o + 22)?; // flags
     o += 23;
     let ns = r32(b, o)? as usize;
@@ -241,7 +251,14 @@ fn music_node(b: &[u8], forced: Option<usize>) -> R<(MusicNode, usize)> {
     for i in 0..ns {
         let q = o + 24 * i;
         chk(b, q, 24)?;
-        stingers.push((r32(b, q)?, r32(b, q + 4)?, r32(b, q + 8)?, r32(b, q + 12)?, ri32(b, q + 16)?, r32(b, q + 20)?));
+        stingers.push((
+            r32(b, q)?,
+            r32(b, q + 4)?,
+            r32(b, q + 8)?,
+            r32(b, q + 12)?,
+            ri32(b, q + 16)?,
+            r32(b, q + 20)?,
+        ));
     }
     o += 24 * ns;
     let node = MusicNode {
@@ -260,7 +277,11 @@ fn music_node(b: &[u8], forced: Option<usize>) -> R<(MusicNode, usize)> {
 
 fn expect_end(b: &[u8], o: usize, what: &str) -> R<()> {
     if o != b.len() {
-        return bad(format!("{}: {} bytes left", what, b.len() as i64 - o as i64));
+        return bad(format!(
+            "{}: {} bytes left",
+            what,
+            b.len() as i64 - o as i64
+        ));
     }
     Ok(())
 }
@@ -281,13 +302,23 @@ pub fn parse_music_segment(b: &[u8], forced: Option<usize>) -> R<Segment> {
     for _ in 0..n {
         chk(b, o, 12)?;
         let (mid, pos) = (r32(b, o)?, rf64(b, o + 4)?);
-        let Some(rel) = b.get(o + 12..).and_then(|s| s.iter().position(|&c| c == 0)) else { return bad("marker name") };
+        let Some(rel) = b.get(o + 12..).and_then(|s| s.iter().position(|&c| c == 0)) else {
+            return bad("marker name");
+        };
         let end = o + 12 + rel;
-        markers.push((mid, pos, b[o + 12..end].iter().map(|&c| c as char).collect()));
+        markers.push((
+            mid,
+            pos,
+            b[o + 12..end].iter().map(|&c| c as char).collect(),
+        ));
         o = end + 1;
     }
     expect_end(b, o, "segment")?;
-    Ok(Segment { node, duration: dur, markers })
+    Ok(Segment {
+        node,
+        duration: dur,
+        markers,
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -333,7 +364,13 @@ pub fn parse_music_track(b: &[u8]) -> R<Track> {
     for i in 0..ns {
         let q = o + 18 * i;
         chk(b, q, 17)?;
-        sources.push((r32(b, q)?, r8(b, q + 4)?, r32(b, q + 5)?, r32(b, q + 9)?, r32(b, q + 13)?));
+        sources.push((
+            r32(b, q)?,
+            r8(b, q + 4)?,
+            r32(b, q + 5)?,
+            r32(b, q + 9)?,
+            r32(b, q + 13)?,
+        ));
     }
     o += 18 * ns + 1;
     let npl = r32(b, o)? as usize;
@@ -385,13 +422,27 @@ pub fn parse_music_track(b: &[u8]) -> R<Track> {
         for i in 0..n {
             switches.push(r32(b, o + 4 * i)?);
         }
-        sw = Some(TrackSwitch { group, default, switches, group_type: b[o - 13] });
+        sw = Some(TrackSwitch {
+            group,
+            default,
+            switches,
+            group_type: b[o - 13],
+        });
         o += 4 * n + 32;
     }
     let look = ri32(b, o)?;
     o += 4;
     expect_end(b, o, "track")?;
-    Ok(Track { parent, sources, clips, subtracks, ttype, switch: sw, look_ahead: look, automations: na })
+    Ok(Track {
+        parent,
+        sources,
+        clips,
+        subtracks,
+        ttype,
+        switch: sw,
+        look_ahead: look,
+        automations: na,
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -413,9 +464,26 @@ fn trans_rules(b: &[u8], mut o: usize) -> R<(Vec<Rule>, usize)> {
         o = o3;
         chk(b, o, 21)?;
         chk(b, o + 21, 26)?;
-        let sr = (ri32(b, o)?, r32(b, o + 4)?, ri32(b, o + 8)?, r32(b, o + 12)?, r32(b, o + 16)?, r8(b, o + 20)?);
+        let sr = (
+            ri32(b, o)?,
+            r32(b, o + 4)?,
+            ri32(b, o + 8)?,
+            r32(b, o + 12)?,
+            r32(b, o + 16)?,
+            r8(b, o + 20)?,
+        );
         let q = o + 21;
-        let dr = (ri32(b, q)?, r32(b, q + 4)?, ri32(b, q + 8)?, r32(b, q + 12)?, r32(b, q + 16)?, r16(b, q + 20)?, r16(b, q + 22)?, r8(b, q + 24)?, r8(b, q + 25)?);
+        let dr = (
+            ri32(b, q)?,
+            r32(b, q + 4)?,
+            ri32(b, q + 8)?,
+            r32(b, q + 12)?,
+            r32(b, q + 16)?,
+            r16(b, q + 20)?,
+            r16(b, q + 22)?,
+            r8(b, q + 24)?,
+            r8(b, q + 25)?,
+        );
         o += 47;
         let flag = r8(b, o)?;
         o += 1;
@@ -424,7 +492,13 @@ fn trans_rules(b: &[u8], mut o: usize) -> R<(Vec<Rule>, usize)> {
             seg = r32(b, o)?;
             o += 30;
         }
-        rules.push(Rule { sources: src, destinations: dst, src_rule: sr, dst_rule: dr, transition_segment: seg });
+        rules.push(Rule {
+            sources: src,
+            destinations: dst,
+            src_rule: sr,
+            dst_rule: dr,
+            transition_segment: seg,
+        });
     }
     Ok((rules, o))
 }
@@ -464,7 +538,10 @@ pub fn parse_music_switch(b: &[u8], forced: Option<usize>) -> R<MSwitch> {
         gids.push(r32(b, o + 4 * i)?);
     }
     o += 4 * depth;
-    let gtypes: Vec<u8> = b.get(o..).map_or(&[][..], |s| &s[..depth.min(s.len())]).to_vec();
+    let gtypes: Vec<u8> = b
+        .get(o..)
+        .map_or(&[][..], |s| &s[..depth.min(s.len())])
+        .to_vec();
     o += depth;
     chk(b, o, 5)?;
     let (size, mode) = (r32(b, o)? as usize, r8(b, o + 4)?);
@@ -472,30 +549,71 @@ pub fn parse_music_switch(b: &[u8], forced: Option<usize>) -> R<MSwitch> {
     if size % 12 != 0 || o + size != b.len() {
         return bad("decision tree size");
     }
-    fn read(b: &[u8], base: usize, size: usize, depth: usize, i: usize, level: usize, seen: &mut usize) -> R<Tree> {
+    fn read(
+        b: &[u8],
+        base: usize,
+        size: usize,
+        depth: usize,
+        i: usize,
+        level: usize,
+        seen: &mut usize,
+    ) -> R<Tree> {
         if i >= size / 12 || *seen > size / 12 {
             return bad("decision tree index");
         }
         *seen += 1;
         let q = base + 12 * i;
         chk(b, q, 12)?;
-        let (key, a, c, w, p) = (r32(b, q)?, r16(b, q + 4)? as usize, r16(b, q + 6)? as usize, r16(b, q + 8)?, r16(b, q + 10)?);
+        let (key, a, c, w, p) = (
+            r32(b, q)?,
+            r16(b, q + 4)? as usize,
+            r16(b, q + 6)? as usize,
+            r16(b, q + 8)?,
+            r16(b, q + 10)?,
+        );
         if level == depth {
-            return Ok(Tree { key, target: Some(r32(b, q + 4)?), children: vec![], weight: w, probability: p });
+            return Ok(Tree {
+                key,
+                target: Some(r32(b, q + 4)?),
+                children: vec![],
+                weight: w,
+                probability: p,
+            });
         }
         let mut kids = Vec::with_capacity(c);
         for j in 0..c {
             kids.push(read(b, base, size, depth, a + j, level + 1, seen)?);
         }
-        Ok(Tree { key, target: None, children: kids, weight: w, probability: p })
+        Ok(Tree {
+            key,
+            target: None,
+            children: kids,
+            weight: w,
+            probability: p,
+        })
     }
     let mut seen = 0;
-    let tree = if size > 0 { Some(read(b, o, size, depth, 0, 0, &mut seen)?) } else { None };
+    let tree = if size > 0 {
+        Some(read(b, o, size, depth, 0, 0, &mut seen)?)
+    } else {
+        None
+    };
     if size > 0 && seen != size / 12 {
-        return bad(format!("decision tree has {} nodes, {} reachable", size / 12, seen));
+        return bad(format!(
+            "decision tree has {} nodes, {} reachable",
+            size / 12,
+            seen
+        ));
     }
     let groups = gids.into_iter().zip(gtypes).collect();
-    Ok(MSwitch { node, rules, continue_playback: cont, groups, mode, tree })
+    Ok(MSwitch {
+        node,
+        rules,
+        continue_playback: cont,
+        groups,
+        mode,
+        tree,
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -585,7 +703,14 @@ fn scan_music<T>(parse: Parse<T>, b: &[u8], ids: &std::collections::HashSet<u32>
     if b.len() > 13 {
         for o in 5..b.len() - 8 {
             let n = u32::from_le_bytes(b[o..o + 4].try_into().unwrap()) as usize;
-            if n >= 1 && (n as i64) < (b.len() as i64 - o as i64).div_euclid(4) && (0..n).all(|i| ids.contains(&u32::from_le_bytes(b[o + 4 + 4 * i..o + 8 + 4 * i].try_into().unwrap()))) {
+            if n >= 1
+                && (n as i64) < (b.len() as i64 - o as i64).div_euclid(4)
+                && (0..n).all(|i| {
+                    ids.contains(&u32::from_le_bytes(
+                        b[o + 4 + 4 * i..o + 8 + 4 * i].try_into().unwrap(),
+                    ))
+                })
+            {
                 if let Ok(v) = parse(b, Some(o)) {
                     return Ok(v);
                 }
@@ -635,8 +760,13 @@ pub fn parse_action(b: &[u8]) -> ActionInfo {
 
 /// DIRECT PARENT id of a node whose parameters start at `start`; the computed offset is checked against the bank's ids.
 fn parent_of(body: &[u8], start: usize, ids: &std::collections::HashSet<u32>) -> u32 {
-    let u32_opt = |o: usize| body.get(o..o + 4).map(|s| u32::from_le_bytes(s.try_into().unwrap()));
-    let Some(&nfx) = body.get(start + 1) else { return 0 };
+    let u32_opt = |o: usize| {
+        body.get(o..o + 4)
+            .map(|s| u32::from_le_bytes(s.try_into().unwrap()))
+    };
+    let Some(&nfx) = body.get(start + 1) else {
+        return 0;
+    };
     let nfx = nfx as usize;
     let off = start + 2 + (if nfx > 0 { 1 + 6 * nfx + 1 } else { 1 }) + 5;
     let Some(v) = u32_opt(off) else { return 0 };
@@ -701,12 +831,22 @@ fn u32_at_e(b: &[u8], o: usize) -> Result<u32> {
 
 /// Decodes one music object into `out.music`; one that cannot be decoded is recorded in `undecoded` with its error and keeps the
 /// heuristic parent (and, for a track, the media of its sources) so that event -> media lookups still work.
-fn music_object(out: &mut Bank, ty: u8, oid: u32, b: &[u8], ids: &std::collections::HashSet<u32>) -> std::result::Result<(), ()> {
+fn music_object(
+    out: &mut Bank,
+    ty: u8,
+    oid: u32,
+    b: &[u8],
+    ids: &std::collections::HashSet<u32>,
+) -> std::result::Result<(), ()> {
     macro_rules! scan {
         ($f:expr, $field:ident) => {{
             match scan_music(&$f, b, ids) {
                 Ok(mut node) => {
-                    let parent = if node.node.approx { parent_of(b, 5, ids) } else { node.node.parent };
+                    let parent = if node.node.approx {
+                        parent_of(b, 5, ids)
+                    } else {
+                        node.node.parent
+                    };
                     node.node.parent = parent;
                     out.parents.insert(oid, parent);
                     out.music.$field.insert(oid, node);
@@ -725,7 +865,14 @@ fn music_object(out: &mut Bank, ty: u8, oid: u32, b: &[u8], ids: &std::collectio
         _ => match parse_music_track(b) {
             Ok(t) => {
                 out.parents.insert(oid, t.parent);
-                out.music_media.insert(oid, t.sources.iter().filter(|s| s.0 >> 16 == 4).map(|s| s.2).collect());
+                out.music_media.insert(
+                    oid,
+                    t.sources
+                        .iter()
+                        .filter(|s| s.0 >> 16 == 4)
+                        .map(|s| s.2)
+                        .collect(),
+                );
                 out.music.tracks.insert(oid, t);
                 return Ok(());
             }
@@ -743,7 +890,9 @@ fn music_object(out: &mut Bank, ty: u8, oid: u32, b: &[u8], ids: &std::collectio
     let mut media = Vec::new();
     for i in 0..n {
         let q = 8 + 18 * i;
-        let (Ok(plugin), Ok(m)) = (u32_at_e(b, q), u32_at_e(b, q + 5)) else { return Err(()) };
+        let (Ok(plugin), Ok(m)) = (u32_at_e(b, q), u32_at_e(b, q + 5)) else {
+            return Err(());
+        };
         if b.get(q + 4).is_none() {
             return Err(());
         }
@@ -777,23 +926,35 @@ pub fn parse_bank(data: &[u8]) -> Result<Bank> {
     if let (Some(&(a, n)), Some(&(base, _))) = (ch.get("DIDX"), ch.get("DATA")) {
         for i in 0..n / 12 {
             let q = a + 12 * i;
-            let (mid, off, size) = (u32_at_e(data, q)?, u32_at_e(data, q + 4)?, u32_at_e(data, q + 8)?);
+            let (mid, off, size) = (
+                u32_at_e(data, q)?,
+                u32_at_e(data, q + 4)?,
+                u32_at_e(data, q + 8)?,
+            );
             out.media.insert(mid, (base + off as usize, size as usize));
         }
     }
-    let Some(&(a, _)) = ch.get("HIRC") else { return Ok(out) };
+    let Some(&(a, _)) = ch.get("HIRC") else {
+        return Ok(out);
+    };
     let count = u32_at_e(data, a)?;
     let mut q = a + 4;
     let mut objs: Vec<(u8, &[u8])> = Vec::new();
     for _ in 0..count {
-        let ty = *data.get(q).ok_or_else(|| Error::msg("index out of range"))?;
+        let ty = *data
+            .get(q)
+            .ok_or_else(|| Error::msg("index out of range"))?;
         let size = u32_at_e(data, q + 1)? as usize;
         let lo = (q + 5).min(data.len());
         let hi = (q + 5).saturating_add(size).min(data.len());
         objs.push((ty, &data[lo..hi]));
         q = q.saturating_add(5).saturating_add(size);
     }
-    let ids: std::collections::HashSet<u32> = objs.iter().filter(|(_, b)| b.len() >= 4).map(|(_, b)| u32::from_le_bytes(b[..4].try_into().unwrap())).collect();
+    let ids: std::collections::HashSet<u32> = objs
+        .iter()
+        .filter(|(_, b)| b.len() >= 4)
+        .map(|(_, b)| u32::from_le_bytes(b[..4].try_into().unwrap()))
+        .collect();
     for (ty, b) in objs {
         let oid = u32_at_e(b, 0)?;
         out.types.insert(oid, ty);
@@ -820,7 +981,11 @@ pub fn parse_bank(data: &[u8]) -> Result<Bank> {
                     let plugin = u32_at_e(b, 4).map_err(|_| ())?;
                     let stream = *b.get(8).ok_or(())?;
                     let mid = u32_at_e(b, 9).map_err(|_| ())?;
-                    let mid = if plugin & 0xFFFF == 1 && plugin >> 16 == 4 { Some(mid) } else { None };
+                    let mid = if plugin & 0xFFFF == 1 && plugin >> 16 == 4 {
+                        Some(mid)
+                    } else {
+                        None
+                    };
                     let par = parent_of(b, 22, &ids);
                     out.sounds.insert(oid, (mid, stream, par));
                     out.parents.insert(oid, par);
@@ -873,7 +1038,9 @@ pub fn name_ids(bank: &Bank) -> std::collections::HashSet<u32> {
 /// Bytes of an embedded .wem (DIDX/DATA) of a bank, or None.
 pub fn embedded_media(data: &[u8], media_id: u32) -> Result<Option<Vec<u8>>> {
     let b = parse_bank(data)?;
-    Ok(b.media.get(&media_id).map(|&(o, s)| data[o.min(data.len())..(o + s).min(data.len())].to_vec()))
+    Ok(b.media
+        .get(&media_id)
+        .map(|&(o, s)| data[o.min(data.len())..(o + s).min(data.len())].to_vec()))
 }
 
 // ---- JSON forms ----------------------------------------------------------
@@ -891,7 +1058,15 @@ fn node_json(n: &MusicNode) -> Map<String, Value> {
     m.insert("beat_unit".into(), json!(n.beat_unit));
     m.insert("grid_ms".into(), json!(n.grid_ms));
     m.insert("grid_offset_ms".into(), json!(n.grid_offset_ms));
-    m.insert("stingers".into(), Value::Array(n.stingers.iter().map(|s| json!([s.0, s.1, s.2, s.3, s.4, s.5])).collect()));
+    m.insert(
+        "stingers".into(),
+        Value::Array(
+            n.stingers
+                .iter()
+                .map(|s| json!([s.0, s.1, s.2, s.3, s.4, s.5]))
+                .collect(),
+        ),
+    );
     if n.approx {
         m.insert("approx".into(), json!(true));
     }
@@ -913,8 +1088,12 @@ fn rules_json(r: &[Rule]) -> Value {
 
 fn tree_json(t: &Tree) -> Value {
     match t.target {
-        Some(tg) => json!({"key": t.key, "target": tg, "weight": t.weight, "probability": t.probability}),
-        None => json!({"key": t.key, "children": t.children.iter().map(tree_json).collect::<Vec<_>>(), "weight": t.weight, "probability": t.probability}),
+        Some(tg) => {
+            json!({"key": t.key, "target": tg, "weight": t.weight, "probability": t.probability})
+        }
+        None => {
+            json!({"key": t.key, "children": t.children.iter().map(tree_json).collect::<Vec<_>>(), "weight": t.weight, "probability": t.probability})
+        }
     }
 }
 
@@ -925,7 +1104,10 @@ impl Bank {
         for (k, s) in &self.music.segments {
             let mut m = node_json(&s.node);
             m.insert("duration".into(), json!(s.duration));
-            m.insert("markers".into(), Value::Array(s.markers.iter().map(|x| json!([x.0, x.1, x.2])).collect()));
+            m.insert(
+                "markers".into(),
+                Value::Array(s.markers.iter().map(|x| json!([x.0, x.1, x.2])).collect()),
+            );
             segs.insert(*k, Value::Object(m));
         }
         let mut tracks = IndexMap::new();
@@ -947,9 +1129,15 @@ impl Bank {
             let mut m = node_json(&s.node);
             m.insert("rules".into(), rules_json(&s.rules));
             m.insert("continue_playback".into(), json!(s.continue_playback));
-            m.insert("groups".into(), Value::Array(s.groups.iter().map(|g| json!([g.0, g.1])).collect()));
+            m.insert(
+                "groups".into(),
+                Value::Array(s.groups.iter().map(|g| json!([g.0, g.1])).collect()),
+            );
             m.insert("mode".into(), json!(s.mode));
-            m.insert("tree".into(), s.tree.as_ref().map_or(Value::Null, tree_json));
+            m.insert(
+                "tree".into(),
+                s.tree.as_ref().map_or(Value::Null, tree_json),
+            );
             switches.insert(*k, Value::Object(m));
         }
         let mut ranseqs = IndexMap::new();
@@ -971,9 +1159,18 @@ impl Bank {
         for (k, (t, e)) in &self.music.undecoded {
             undec.insert(*k, json!([t, e]));
         }
-        let media: IndexMap<u32, Value> = self.media.iter().map(|(k, v)| (*k, json!([v.0, v.1]))).collect();
-        let events: IndexMap<u32, Value> = self.events.iter().map(|(k, v)| (*k, json!(v))).collect();
-        let actions: IndexMap<u32, Value> = self.actions.iter().map(|(k, v)| (*k, json!([v.0, v.1]))).collect();
+        let media: IndexMap<u32, Value> = self
+            .media
+            .iter()
+            .map(|(k, v)| (*k, json!([v.0, v.1])))
+            .collect();
+        let events: IndexMap<u32, Value> =
+            self.events.iter().map(|(k, v)| (*k, json!(v))).collect();
+        let actions: IndexMap<u32, Value> = self
+            .actions
+            .iter()
+            .map(|(k, v)| (*k, json!([v.0, v.1])))
+            .collect();
         let ainfo: IndexMap<u32, Value> = self
             .action_info
             .iter()
@@ -991,10 +1188,19 @@ impl Bank {
                 (*k, Value::Object(m))
             })
             .collect();
-        let sounds: IndexMap<u32, Value> = self.sounds.iter().map(|(k, v)| (*k, json!([v.0, v.1, v.2]))).collect();
-        let parents: IndexMap<u32, Value> = self.parents.iter().map(|(k, v)| (*k, json!(v))).collect();
+        let sounds: IndexMap<u32, Value> = self
+            .sounds
+            .iter()
+            .map(|(k, v)| (*k, json!([v.0, v.1, v.2])))
+            .collect();
+        let parents: IndexMap<u32, Value> =
+            self.parents.iter().map(|(k, v)| (*k, json!(v))).collect();
         let types: IndexMap<u32, Value> = self.types.iter().map(|(k, v)| (*k, json!(v))).collect();
-        let mm: IndexMap<u32, Value> = self.music_media.iter().map(|(k, v)| (*k, json!(v))).collect();
+        let mm: IndexMap<u32, Value> = self
+            .music_media
+            .iter()
+            .map(|(k, v)| (*k, json!(v)))
+            .collect();
         json!({"version": self.version, "id": self.id, "media": key(&media), "events": key(&events), "actions": key(&actions), "action_info": key(&ainfo),
                "sounds": key(&sounds), "parents": key(&parents), "types": key(&types), "music_media": key(&mm),
                "music": {"segments": key(&segs), "tracks": key(&tracks), "switches": key(&switches), "ranseqs": key(&ranseqs), "undecoded": key(&undec)}})

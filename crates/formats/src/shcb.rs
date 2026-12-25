@@ -34,7 +34,16 @@ pub fn parse(d: &[u8]) -> Result<(Shcb, &[u8]), String> {
         return Err("not a SHCB entry".to_string());
     }
     let hash = u64::from_le_bytes([d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15]]);
-    Ok((Shcb { tag: u32_at(d, 4), hash, size: u32_at(d, 16), unknown20: u32_at(d, 20), unknown24: u32_at(d, 24) }, &d[HEADER..]))
+    Ok((
+        Shcb {
+            tag: u32_at(d, 4),
+            hash,
+            size: u32_at(d, 16),
+            unknown20: u32_at(d, 20),
+            unknown24: u32_at(d, 24),
+        },
+        &d[HEADER..],
+    ))
 }
 
 /// A cache entry's file name taken apart.
@@ -52,7 +61,11 @@ pub struct ShaderName {
 pub fn parse_name(base: &str) -> Option<ShaderName> {
     let (shader, tail) = base.split_once('@')?;
     let open = tail.find('(').unwrap_or(tail.len());
-    let mut n = ShaderName { shader: shader.to_string(), entry: tail[..open].to_string(), ..Default::default() };
+    let mut n = ShaderName {
+        shader: shader.to_string(),
+        entry: tail[..open].to_string(),
+        ..Default::default()
+    };
     // top-level groups only: out(PS) nests
     let (mut depth, mut start) = (0usize, 0usize);
     for (k, c) in tail.char_indices().skip_while(|x| x.0 < open) {
@@ -67,7 +80,10 @@ pub fn parse_name(base: &str) -> Option<ShaderName> {
                 depth = depth.saturating_sub(1);
                 if depth == 0 {
                     let g = &tail[start..k];
-                    let hex = |p: &str| g.strip_prefix(p).and_then(|h| u64::from_str_radix(h, 16).ok());
+                    let hex = |p: &str| {
+                        g.strip_prefix(p)
+                            .and_then(|h| u64::from_str_radix(h, 16).ok())
+                    };
                     if let Some(v) = hex("GL") {
                         n.gl = v;
                     } else if let Some(v) = hex("RT") {
@@ -97,25 +113,46 @@ pub fn parse_ext(text: &str) -> Vec<ExtFlag> {
     let mut rest = text;
     while let Some(k) = rest.find("Property") {
         let after = &rest[k + "Property".len()..];
-        let Some(open) = after.find(|c: char| !c.is_whitespace()).filter(|p| after[*p..].starts_with('{')) else {
+        let Some(open) = after
+            .find(|c: char| !c.is_whitespace())
+            .filter(|p| after[*p..].starts_with('{'))
+        else {
             rest = after;
             continue;
         };
-        let Some(end) = after[open..].find('}') else { break };
+        let Some(end) = after[open..].find('}') else {
+            break;
+        };
         let body = &after[open + 1..open + end];
         let (mut name, mut mask, mut description) = (None, None, String::new());
         for line in body.lines().map(str::trim) {
-            if let Some(v) = line.strip_prefix("Name").and_then(|l| l.trim_start().strip_prefix('=')) {
+            if let Some(v) = line
+                .strip_prefix("Name")
+                .and_then(|l| l.trim_start().strip_prefix('='))
+            {
                 name = Some(v.trim().trim_start_matches('%').to_string());
-            } else if let Some(v) = line.strip_prefix("Mask").and_then(|l| l.trim_start().strip_prefix('=')) {
+            } else if let Some(v) = line
+                .strip_prefix("Mask")
+                .and_then(|l| l.trim_start().strip_prefix('='))
+            {
                 let v = v.trim();
-                mask = v.strip_prefix("0x").map_or(v.parse().ok(), |h| u64::from_str_radix(h, 16).ok());
+                mask = v
+                    .strip_prefix("0x")
+                    .map_or(v.parse().ok(), |h| u64::from_str_radix(h, 16).ok());
             } else if let Some(v) = line.strip_prefix("Description") {
-                description = v.trim().trim_start_matches('(').trim_end_matches(')').to_string();
+                description = v
+                    .trim()
+                    .trim_start_matches('(')
+                    .trim_end_matches(')')
+                    .to_string();
             }
         }
         if let (Some(name), Some(mask)) = (name, mask) {
-            out.push(ExtFlag { name, mask, description });
+            out.push(ExtFlag {
+                name,
+                mask,
+                description,
+            });
         }
         rest = &after[open + end..];
     }
@@ -157,11 +194,17 @@ mod tests {
     #[test]
     fn names() {
         let n = parse_name("WaterVolume@WV_WaterBufferProducerVS(GL6)(RT0)(out(PS))").unwrap();
-        assert_eq!((n.shader.as_str(), n.entry.as_str(), n.gl, n.rt), ("WaterVolume", "WV_WaterBufferProducerVS", 6, 0));
+        assert_eq!(
+            (n.shader.as_str(), n.entry.as_str(), n.gl, n.rt),
+            ("WaterVolume", "WV_WaterBufferProducerVS", 6, 0)
+        );
         assert_eq!(n.rest, ["out(PS)"]);
         let n = parse_name("HardSurface@HardSurfacePS(GL401)(RTa20000000)").unwrap();
         assert_eq!((n.gl, n.rt), (0x401, 0xa_2000_0000));
-        assert_eq!(parse_name("AuxGeom@AuxGeomLineVS").unwrap().entry, "AuxGeomLineVS");
+        assert_eq!(
+            parse_name("AuxGeom@AuxGeomLineVS").unwrap().entry,
+            "AuxGeomLineVS"
+        );
         assert!(parse_name("no_at_sign").is_none());
     }
 
@@ -170,7 +213,10 @@ mod tests {
         let t = "// c\nVersion (1.00)\n\nProperty\n{\n  Name = %NORMAL_MAP\n  Mask = 0x1\n  Property    (Normal map)\n  Description (Normal map for glass)\n  Hidden\n}\n\nProperty\n{\n\tName = %_RT_QUALITY\n\tMask = 0x8000000000\n}\n";
         let f = parse_ext(t);
         assert_eq!(f.len(), 2);
-        assert_eq!((f[0].name.as_str(), f[0].mask, f[0].description.as_str()), ("NORMAL_MAP", 1, "Normal map for glass"));
+        assert_eq!(
+            (f[0].name.as_str(), f[0].mask, f[0].description.as_str()),
+            ("NORMAL_MAP", 1, "Normal map for glass")
+        );
         assert_eq!(f[1].mask, 0x80_0000_0000);
         assert_eq!(flag_names(&f, 3), (vec!["NORMAL_MAP".to_string()], 2));
     }

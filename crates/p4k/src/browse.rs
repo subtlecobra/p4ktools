@@ -15,7 +15,11 @@ pub struct ArchiveIndex<'a> {
 impl<'a> ArchiveIndex<'a> {
     pub fn new(p4k: &'a P4k) -> Self {
         let mut order: Vec<u32> = (0..p4k.entries.len() as u32).collect();
-        order.par_sort_unstable_by(|&a, &b| p4k.entries[a as usize].name.cmp(&p4k.entries[b as usize].name));
+        order.par_sort_unstable_by(|&a, &b| {
+            p4k.entries[a as usize]
+                .name
+                .cmp(&p4k.entries[b as usize].name)
+        });
         ArchiveIndex { p4k, order }
     }
 
@@ -25,7 +29,8 @@ impl<'a> ArchiveIndex<'a> {
 
     /// First position whose name is >= `key`.
     fn bisect_left(&self, key: &str) -> usize {
-        self.order.partition_point(|&i| &*self.p4k.entries[i as usize].name < key)
+        self.order
+            .partition_point(|&i| &*self.p4k.entries[i as usize].name < key)
     }
 
     pub fn len(&self) -> usize {
@@ -64,7 +69,11 @@ impl<'a> ArchiveIndex<'a> {
 
     /// Names containing every lowercase term (and ending in .ext); returns at most limit + 1 so callers can tell the list was cut.
     pub fn search(&self, terms: &[&str], ext: &str, limit: usize) -> Vec<&'a str> {
-        let dot_ext = if ext.is_empty() { String::new() } else { format!(".{}", ext) };
+        let dot_ext = if ext.is_empty() {
+            String::new()
+        } else {
+            format!(".{}", ext)
+        };
         let mut out = Vec::new();
         for &i in &self.order {
             let name: &str = &self.p4k.entries[i as usize].name;

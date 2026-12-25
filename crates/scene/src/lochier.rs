@@ -15,8 +15,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use p4k_formats::socpak::SocZip;
 use p4k::P4k;
+use p4k_formats::socpak::SocZip;
 use serde_json::{json, Value};
 
 use crate::itemmaterials::ItemMaterials;
@@ -48,43 +48,81 @@ fn dds_path(tif: &str) -> Option<String> {
     }
     let t = t.trim_start_matches('/');
     let stem = t.rsplit_once('.').map_or(t, |x| x.0);
-    let full = if t.to_lowercase().starts_with("data/") { stem.to_string() } else { format!("Data/{}", stem) };
+    let full = if t.to_lowercase().starts_with("data/") {
+        stem.to_string()
+    } else {
+        format!("Data/{}", stem)
+    };
     Some(format!("{}.dds", full))
 }
 
 /// Folder of the pictures fetched from the Star Citizen wiki: `$P4K_BODYPICS` or `~/.cache/p4ktools/bodypics` (kept out of the repo on purpose).
 pub fn wiki_dir() -> Option<std::path::PathBuf> {
-    let d = std::env::var_os("P4K_BODYPICS").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".cache/p4ktools/bodypics")))?;
+    let d = std::env::var_os("P4K_BODYPICS")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(|h| std::path::Path::new(&h).join(".cache/p4ktools/bodypics"))
+        })?;
     d.is_dir().then_some(d)
 }
 
 /// All StarMapObject records (localised names, parents, pictures).
 pub fn read_bodies(items: &ItemMaterials, stats: &ItemStats, p4k: &P4k) -> Vec<Body> {
-    let Some(d) = items.datacore() else { return vec![] };
+    let Some(d) = items.datacore() else {
+        return vec![];
+    };
     let mut out = vec![];
     for (name, ids) in d.record_index() {
-        let Some(short) = name.strip_prefix("StarMapObject.") else { continue };
+        let Some(short) = name.strip_prefix("StarMapObject.") else {
+            continue;
+        };
         for &i in ids {
             let Ok(rec) = d.record(i) else { continue };
-            let Ok(data) = d.record_data(&rec, 3) else { continue };
+            let Ok(data) = d.record_data(&rec, 3) else {
+                continue;
+            };
             let data = data.to_json();
             let st = |k: &str| data[k].as_str().unwrap_or("").to_string();
-            let label = stats.localise_str(&st("name")).filter(|x| !x.is_empty() && !x.contains("PLACEHOLDER")).unwrap_or_else(|| short.to_string());
+            let label = stats
+                .localise_str(&st("name"))
+                .filter(|x| !x.is_empty() && !x.contains("PLACEHOLDER"))
+                .unwrap_or_else(|| short.to_string());
             let parent = data["parent"]
                 .as_array()
                 .filter(|a| a.len() == 3 && a[0] == "ref")
                 .and_then(|a| a[2].as_str())
                 .and_then(|g| items.guid_record(g))
-                .and_then(|pi| d.record_name(pi).ok().map(|n| n.split_once('.').map_or(n.to_string(), |x| x.1.to_string())));
+                .and_then(|pi| {
+                    d.record_name(pi)
+                        .ok()
+                        .map(|n| n.split_once('.').map_or(n.to_string(), |x| x.1.to_string()))
+                });
             let am = &data["assetManagerLocationParams"];
-            let pic = |k: &str| am[k].as_str().and_then(dds_path).filter(|p| p4k.get(p).is_some());
-            out.push(Body { id: short.to_string(), label, parent, kind: st("navIcon").to_lowercase(), preview: pic("previewImagePath"), icon: pic("previewIconPath"), wiki: None });
+            let pic = |k: &str| {
+                am[k]
+                    .as_str()
+                    .and_then(dds_path)
+                    .filter(|p| p4k.get(p).is_some())
+            };
+            out.push(Body {
+                id: short.to_string(),
+                label,
+                parent,
+                kind: st("navIcon").to_lowercase(),
+                preview: pic("previewImagePath"),
+                icon: pic("previewIconPath"),
+                wiki: None,
+            });
         }
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));
     // wiki pictures of the systems (parentless bodies with no archive picture): `<system key>.png` in the picture folder
     if let Some(dir) = wiki_dir() {
-        for b in out.iter_mut().filter(|b| b.parent.is_none() && b.preview.is_none() && b.icon.is_none()) {
+        for b in out
+            .iter_mut()
+            .filter(|b| b.parent.is_none() && b.preview.is_none() && b.icon.is_none())
+        {
             let f = dir.join(format!("{}.png", system_key(b)));
             if f.is_file() {
                 b.wiki = Some(f.to_string_lossy().into_owned());
@@ -98,12 +136,16 @@ pub fn read_bodies(items: &ItemMaterials, stats: &ItemStats, p4k: &P4k) -> Vec<B
 /// Reads every container once (seconds), so callers cache it.
 pub fn parent_map(p4k: &P4k) -> HashMap<String, Vec<String>> {
     let mut out: HashMap<String, Vec<String>> = HashMap::new();
-    for e in p4k.entries.iter().filter(|e| e.name.to_lowercase().ends_with(".socpak") && e.name.contains("ObjectContainers")) {
+    for e in p4k.entries.iter().filter(|e| {
+        e.name.to_lowercase().ends_with(".socpak") && e.name.contains("ObjectContainers")
+    }) {
         let Ok(data) = p4k.read(e) else { continue };
         let Ok(z) = SocZip::open(&data) else { continue };
         for c in p4k_formats::socpak::read_child_containers(&z) {
             if let Some(path) = c.container.as_deref() {
-                out.entry(crate::loot::container_key(path)).or_default().push(e.name.to_string());
+                out.entry(crate::loot::container_key(path))
+                    .or_default()
+                    .push(e.name.to_string());
             }
         }
     }
@@ -122,12 +164,19 @@ fn segments(path: &str) -> Vec<String> {
 
 /// The body stems and the system a container path names: bodies live in `.../system/<system>/<stem>(.socpak|/)`, systems also show as
 /// `.../loc/(mod|flagship)/<system>/`.  `known` maps lower-case record names to themselves; `systems` are lower-case system keys.
-pub fn path_places(path: &str, known: &HashSet<String>, systems: &HashSet<String>) -> (Vec<String>, Option<String>) {
+pub fn path_places(
+    path: &str,
+    known: &HashSet<String>,
+    systems: &HashSet<String>,
+) -> (Vec<String>, Option<String>) {
     let seg = segments(path);
     let mut bodies = vec![];
     let mut sys = None;
     for (i, s) in seg.iter().enumerate() {
-        if systems.contains(s) && i > 0 && matches!(seg[i - 1].as_str(), "system" | "mod" | "flagship") {
+        if systems.contains(s)
+            && i > 0
+            && matches!(seg[i - 1].as_str(), "system" | "mod" | "flagship")
+        {
             sys = Some(s.clone());
             // `system/<sys>/<stem>`: the stem right below the system folder, or any deeper folder named like a body
             if seg[i - 1] == "system" {
@@ -161,7 +210,11 @@ fn stem_bodies(stem: &str, known: &HashSet<String>) -> Vec<String> {
         return vec![];
     }
     for end in [j + 1, j] {
-        if end <= b.len() && stem.is_char_boundary(end) && (end == j || b[j].is_ascii_alphabetic()) && known.contains(&stem[..end]) {
+        if end <= b.len()
+            && stem.is_char_boundary(end)
+            && (end == j || b[j].is_ascii_alphabetic())
+            && known.contains(&stem[..end])
+        {
             // `stanton2b_x` is Daymar-ish; a trailing letter is part of the key only when it is directly followed by a separator or the end
             if end == j + 1 && b.get(end).is_some_and(|c| c.is_ascii_alphanumeric()) {
                 continue;
@@ -192,7 +245,10 @@ pub fn placements(
                 if !seen.insert(key.clone()) || seen.len() > 20000 {
                     continue;
                 }
-                let (b, s) = memo.entry(key.clone()).or_insert_with(|| path_places(&cur, known, systems)).clone();
+                let (b, s) = memo
+                    .entry(key.clone())
+                    .or_insert_with(|| path_places(&cur, known, systems))
+                    .clone();
                 bodies.extend(b);
                 if sys.is_none() {
                     sys = s;
@@ -241,7 +297,10 @@ pub fn system_key(root: &Body) -> String {
 pub fn build_tree(bodies: &[Body], place: &[(BTreeSet<String>, Option<String>)]) -> Value {
     let by_id: HashMap<String, &Body> = bodies.iter().map(|b| (b.id.clone(), b)).collect();
     let lower: HashMap<String, &Body> = bodies.iter().map(|b| (b.id.to_lowercase(), b)).collect();
-    let roots: Vec<&Body> = bodies.iter().filter(|b| b.parent.as_deref().is_none_or(|p| !by_id.contains_key(p))).collect();
+    let roots: Vec<&Body> = bodies
+        .iter()
+        .filter(|b| b.parent.as_deref().is_none_or(|p| !by_id.contains_key(p)))
+        .collect();
     let mut sys_root: HashMap<String, &Body> = HashMap::new();
     for b in roots.iter().filter(|b| b.kind == "star") {
         sys_root.entry(system_key(b)).or_insert(b);
@@ -250,7 +309,13 @@ pub fn build_tree(bodies: &[Body], place: &[(BTreeSet<String>, Option<String>)])
     let mut sys_label: HashMap<String, String> = HashMap::new();
     for b in &roots {
         if b.id.to_lowercase().ends_with("solarsystem") {
-            sys_label.insert(system_key(b), b.label.trim_end_matches(" System").trim_end_matches(" system").to_string());
+            sys_label.insert(
+                system_key(b),
+                b.label
+                    .trim_end_matches(" System")
+                    .trim_end_matches(" system")
+                    .to_string(),
+            );
         }
     }
     // orphan bodies (no parent record, no star of their own key) go under the system they were seen in
@@ -258,14 +323,22 @@ pub fn build_tree(bodies: &[Body], place: &[(BTreeSet<String>, Option<String>)])
     for (bs, sys) in place {
         for b in bs {
             if let (Some(body), Some(sy)) = (lower.get(b), sys) {
-                if roots.iter().any(|r| r.id == body.id) && !sys_root.values().any(|r| r.id == body.id) {
-                    orphan_sys.entry(body.id.clone()).or_insert_with(|| sy.clone());
+                if roots.iter().any(|r| r.id == body.id)
+                    && !sys_root.values().any(|r| r.id == body.id)
+                {
+                    orphan_sys
+                        .entry(body.id.clone())
+                        .or_insert_with(|| sy.clone());
                 }
             }
         }
     }
     for b in &roots {
-        if b.kind != "star" && !b.id.to_lowercase().ends_with("solarsystem") && !sys_root.contains_key(&system_key(b)) && !orphan_sys.contains_key(&b.id) {
+        if b.kind != "star"
+            && !b.id.to_lowercase().ends_with("solarsystem")
+            && !sys_root.contains_key(&system_key(b))
+            && !orphan_sys.contains_key(&b.id)
+        {
             sys_root.entry(system_key(b)).or_insert(b);
         }
     }
@@ -300,19 +373,42 @@ pub fn build_tree(bodies: &[Body], place: &[(BTreeSet<String>, Option<String>)])
             kids.entry(root.id.as_str()).or_default().push(b);
         }
     }
-    fn node(b: &Body, depth: usize, kids: &HashMap<&str, Vec<&Body>>, at: &BTreeMap<String, Vec<usize>>) -> Option<Value> {
-        let mut ch: Vec<Value> = kids.get(b.id.as_str()).into_iter().flatten().filter_map(|k| node(k, depth + 1, kids, at)).collect();
-        ch.sort_by(|a, b| a["label"].as_str().cmp(&b["label"].as_str()).then(a["id"].as_str().cmp(&b["id"].as_str())));
+    fn node(
+        b: &Body,
+        depth: usize,
+        kids: &HashMap<&str, Vec<&Body>>,
+        at: &BTreeMap<String, Vec<usize>>,
+    ) -> Option<Value> {
+        let mut ch: Vec<Value> = kids
+            .get(b.id.as_str())
+            .into_iter()
+            .flatten()
+            .filter_map(|k| node(k, depth + 1, kids, at))
+            .collect();
+        ch.sort_by(|a, b| {
+            a["label"]
+                .as_str()
+                .cmp(&b["label"].as_str())
+                .then(a["id"].as_str().cmp(&b["id"].as_str()))
+        });
         let locs = at.get(&b.id).cloned().unwrap_or_default();
         if ch.is_empty() && locs.is_empty() {
             return None;
         }
         let mut all: BTreeSet<usize> = locs.iter().copied().collect();
         for c in &ch {
-            all.extend(c["all"].as_array().into_iter().flatten().filter_map(|x| x.as_u64().map(|v| v as usize)));
+            all.extend(
+                c["all"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|x| x.as_u64().map(|v| v as usize)),
+            );
         }
-        Some(json!({"id": b.id, "label": b.label, "kind": node_kind(b, depth), "img": b.preview.as_ref().or(b.icon.as_ref()).or(b.wiki.as_ref()), "src": if b.preview.is_some() || b.icon.is_some() { "archive" } else if b.wiki.is_some() { "wiki" } else { "" }, "n": all.len(),
-                    "locs": locs, "children": ch, "all": all.into_iter().collect::<Vec<_>>()}))
+        Some(
+            json!({"id": b.id, "label": b.label, "kind": node_kind(b, depth), "img": b.preview.as_ref().or(b.icon.as_ref()).or(b.wiki.as_ref()), "src": if b.preview.is_some() || b.icon.is_some() { "archive" } else if b.wiki.is_some() { "wiki" } else { "" }, "n": all.len(),
+                    "locs": locs, "children": ch, "all": all.into_iter().collect::<Vec<_>>()}),
+        )
     }
     let mut systems: Vec<Value> = sys_root
         .iter()
@@ -324,7 +420,12 @@ pub fn build_tree(bodies: &[Body], place: &[(BTreeSet<String>, Option<String>)])
             Some(v)
         })
         .collect();
-    systems.sort_by(|a, b| b["n"].as_u64().cmp(&a["n"].as_u64()).then(a["label"].as_str().cmp(&b["label"].as_str())));
+    systems.sort_by(|a, b| {
+        b["n"]
+            .as_u64()
+            .cmp(&a["n"].as_u64())
+            .then(a["label"].as_str().cmp(&b["label"].as_str()))
+    });
     let placed: usize = place.len() - unplaced.len();
     json!({"systems": systems, "unplaced": unplaced, "stats": {"locations": place.len(), "placed": placed, "unplaced": unplaced.len()}})
 }
@@ -332,7 +433,11 @@ pub fn build_tree(bodies: &[Body], place: &[(BTreeSet<String>, Option<String>)])
 /// Bodies' lower-case record names and system keys, for [`placements`].
 pub fn known_sets(bodies: &[Body]) -> (HashSet<String>, HashSet<String>) {
     let known = bodies.iter().map(|b| b.id.to_lowercase()).collect();
-    let systems = bodies.iter().filter(|b| b.parent.is_none()).map(system_key).collect();
+    let systems = bodies
+        .iter()
+        .filter(|b| b.parent.is_none())
+        .map(system_key)
+        .collect();
     (known, systems)
 }
 
@@ -341,7 +446,15 @@ mod tests {
     use super::*;
 
     fn body(id: &str, parent: Option<&str>, kind: &str) -> Body {
-        Body { id: id.into(), label: id.to_uppercase(), parent: parent.map(String::from), kind: kind.into(), preview: None, icon: None, wiki: None }
+        Body {
+            id: id.into(),
+            label: id.to_uppercase(),
+            parent: parent.map(String::from),
+            kind: kind.into(),
+            preview: None,
+            icon: None,
+            wiki: None,
+        }
     }
     fn synthetic() -> Vec<Body> {
         vec![
@@ -363,7 +476,10 @@ mod tests {
 
     #[test]
     fn dds_path_maps_tif_to_archive() {
-        assert_eq!(dds_path("UI/mobiGlas/a/b.tif").as_deref(), Some("Data/UI/mobiGlas/a/b.dds"));
+        assert_eq!(
+            dds_path("UI/mobiGlas/a/b.tif").as_deref(),
+            Some("Data/UI/mobiGlas/a/b.dds")
+        );
         assert_eq!(dds_path("Data/UI/x.TIF").as_deref(), Some("Data/UI/x.dds"));
         assert_eq!(dds_path(""), None);
     }
@@ -373,30 +489,57 @@ mod tests {
         let (known, systems) = sets();
         assert!(systems.contains("stanton") && systems.contains("pyro"));
         let p = |s: &str| path_places(s, &known, &systems);
-        assert_eq!(p("Data/ObjectContainers/PU/system/stanton/stanton2b.socpak").0, vec!["stanton2b"]);
-        assert_eq!(p("Data/ObjectContainers/PU/system/stanton/stanton2/foo/bar.socpak").0, vec!["stanton2"]);
-        assert_eq!(p("Data/ObjectContainers/PU/system/stanton/stanton3_planet_only.socpak").0, vec!["stanton3"]);
-        assert_eq!(p("Data/ObjectContainers/PU/system/pyro/pyro9.socpak").0, Vec::<String>::new());
+        assert_eq!(
+            p("Data/ObjectContainers/PU/system/stanton/stanton2b.socpak").0,
+            vec!["stanton2b"]
+        );
+        assert_eq!(
+            p("Data/ObjectContainers/PU/system/stanton/stanton2/foo/bar.socpak").0,
+            vec!["stanton2"]
+        );
+        assert_eq!(
+            p("Data/ObjectContainers/PU/system/stanton/stanton3_planet_only.socpak").0,
+            vec!["stanton3"]
+        );
+        assert_eq!(
+            p("Data/ObjectContainers/PU/system/pyro/pyro9.socpak").0,
+            Vec::<String>::new()
+        );
         let (b, s) = p("Data/ObjectContainers/PU/loc/mod/pyro/station/x.socpak");
         assert!(b.is_empty());
         assert_eq!(s.as_deref(), Some("pyro"));
-        assert_eq!(p("Data/ObjectContainers/PU/loc/mod/outpost/x.socpak"), (vec![], None));
+        assert_eq!(
+            p("Data/ObjectContainers/PU/loc/mod/outpost/x.socpak"),
+            (vec![], None)
+        );
     }
 
     #[test]
     fn placement_climbs_parent_chains() {
         let (known, systems) = sets();
         let mut parents = HashMap::new();
-        parents.insert("objectcontainers/pu/loc/mod/a/leaf.socpak".to_string(), vec!["Data/ObjectContainers/PU/loc/mod/a/mid.socpak".to_string()]);
-        parents.insert("objectcontainers/pu/loc/mod/a/mid.socpak".to_string(), vec![
-            "Data/ObjectContainers/PU/system/stanton/stanton2b.socpak".to_string(),
-            "Data/ObjectContainers/PU/system/stanton/stanton3.socpak".to_string(),
-            // a cycle must not hang
+        parents.insert(
+            "objectcontainers/pu/loc/mod/a/leaf.socpak".to_string(),
+            vec!["Data/ObjectContainers/PU/loc/mod/a/mid.socpak".to_string()],
+        );
+        parents.insert(
+            "objectcontainers/pu/loc/mod/a/mid.socpak".to_string(),
+            vec![
+                "Data/ObjectContainers/PU/system/stanton/stanton2b.socpak".to_string(),
+                "Data/ObjectContainers/PU/system/stanton/stanton3.socpak".to_string(),
+                // a cycle must not hang
+                "Data/ObjectContainers/PU/loc/mod/a/leaf.socpak".to_string(),
+            ],
+        );
+        let locs = vec![
             "Data/ObjectContainers/PU/loc/mod/a/leaf.socpak".to_string(),
-        ]);
-        let locs = vec!["Data/ObjectContainers/PU/loc/mod/a/leaf.socpak".to_string(), "Data/ObjectContainers/PU/loc/mod/b/lone.socpak".to_string()];
+            "Data/ObjectContainers/PU/loc/mod/b/lone.socpak".to_string(),
+        ];
         let pl = placements(&locs, &parents, &known, &systems);
-        assert_eq!(pl[0].0.iter().cloned().collect::<Vec<_>>(), vec!["stanton2b", "stanton3"]);
+        assert_eq!(
+            pl[0].0.iter().cloned().collect::<Vec<_>>(),
+            vec!["stanton2b", "stanton3"]
+        );
         assert!(pl[1].0.is_empty());
     }
 
@@ -404,14 +547,30 @@ mod tests {
     fn tree_groups_system_planet_moon() {
         let bodies = synthetic();
         let place = vec![
-            (["stanton2b".to_string()].into_iter().collect::<BTreeSet<_>>(), None),
-            (["stanton2b".to_string(), "stanton3".to_string()].into_iter().collect(), None), // used on two bodies
-            (BTreeSet::new(), Some("pyro".to_string())),                                     // system only
-            (BTreeSet::new(), None),                                                         // nothing known
-            (["glaciem".to_string()].into_iter().collect(), Some("nyx".to_string())),        // orphan body seen in Nyx
+            (
+                ["stanton2b".to_string()]
+                    .into_iter()
+                    .collect::<BTreeSet<_>>(),
+                None,
+            ),
+            (
+                ["stanton2b".to_string(), "stanton3".to_string()]
+                    .into_iter()
+                    .collect(),
+                None,
+            ), // used on two bodies
+            (BTreeSet::new(), Some("pyro".to_string())), // system only
+            (BTreeSet::new(), None),                     // nothing known
+            (
+                ["glaciem".to_string()].into_iter().collect(),
+                Some("nyx".to_string()),
+            ), // orphan body seen in Nyx
         ];
         let t = build_tree(&bodies, &place);
-        assert_eq!(t["stats"], json!({"locations": 5, "placed": 4, "unplaced": 1}));
+        assert_eq!(
+            t["stats"],
+            json!({"locations": 5, "placed": 4, "unplaced": 1})
+        );
         assert_eq!(t["unplaced"], json!([3]));
         let sys = t["systems"].as_array().unwrap();
         assert_eq!(sys.len(), 3);
@@ -438,14 +597,23 @@ mod tests {
     /// Real archive: hierarchy coverage for the loot locations plus known bodies and pictures.  Skips without the archive.
     #[test]
     fn real_archive_hierarchy() {
-        let Ok(path) = std::env::var("P4K_PATH") else { return };
-        let Ok(p4k) = P4k::open(std::path::Path::new(&path)) else { return };
-        let Ok(items) = ItemMaterials::load(&p4k) else { return };
+        let Ok(path) = std::env::var("P4K_PATH") else {
+            return;
+        };
+        let Ok(p4k) = P4k::open(std::path::Path::new(&path)) else {
+            return;
+        };
+        let Ok(items) = ItemMaterials::load(&p4k) else {
+            return;
+        };
         let stats = ItemStats::new(&items, &p4k);
         let bodies = read_bodies(&items, &stats, &p4k);
         let label = |id: &str| bodies.iter().find(|b| b.id == id).map(|b| b.label.clone());
         assert_eq!(label("Stanton2b").as_deref(), Some("Daymar"));
-        let with_pic = bodies.iter().filter(|b| b.preview.is_some() || b.icon.is_some()).count();
+        let with_pic = bodies
+            .iter()
+            .filter(|b| b.preview.is_some() || b.icon.is_some())
+            .count();
         eprintln!("{} bodies, {} with a picture", bodies.len(), with_pic);
         let dm = bodies.iter().find(|b| b.id == "Stanton2b").unwrap();
         assert_eq!(dm.parent.as_deref(), Some("Stanton2"));

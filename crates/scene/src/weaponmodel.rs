@@ -12,8 +12,8 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use p4k_formats::{cdf, ivo, skeleton, socpak};
 use p4k::P4k;
+use p4k_formats::{cdf, ivo, skeleton, socpak};
 use regex::Regex;
 use serde_json::{json, Map, Value};
 
@@ -36,7 +36,9 @@ pub const DEFAULT_PALETTE: &str = "default";
 /// 3x4 row-major matrix (12 floats) of the unit quaternion q (x, y, z, w) and the translation p.
 pub fn row_major(q: [f64; 4], p: [f64; 3]) -> Mat {
     let m = skeleton::q_to_mat(skeleton::qnorm(q), p); // column-major 4x4: m[4 * column + row]
-    [m[0], m[4], m[8], p[0], m[1], m[5], m[9], p[1], m[2], m[6], m[10], p[2]]
+    [
+        m[0], m[4], m[8], p[0], m[1], m[5], m[9], p[1], m[2], m[6], m[10], p[2],
+    ]
 }
 
 /// 3x4 row-major matrix of a `.cdf` attachment's RelPosition / RelRotation (w, x, y, z).
@@ -76,7 +78,14 @@ pub fn move_part(pt: &MPart, m: &Mat) -> MPart {
         let mut nrm = vec![];
         let mut tan = vec![];
         for (n, t) in pt.nrm.iter().zip(pt.tan.iter()) {
-            let f = ivo::rotate_frame(m, ivo::Frame { n: *n, t: [t[0], t[1], t[2]], h: t[3] });
+            let f = ivo::rotate_frame(
+                m,
+                ivo::Frame {
+                    n: *n,
+                    t: [t[0], t[1], t[2]],
+                    h: t[3],
+                },
+            );
             nrm.push(f.n);
             tan.push([f.t[0], f.t[1], f.t[2], f.h]);
         }
@@ -95,7 +104,12 @@ pub(crate) fn strip_mtl(p: &str) -> String {
 }
 
 /// ItemModel of a .cgf / .cga (render parts only; collision and NoDraw proxies are skipped).
-pub fn cgf_model(p4k: &P4k, items: &ItemMaterials, path: &str, material: Option<&str>) -> Result<ItemModel, String> {
+pub fn cgf_model(
+    p4k: &P4k,
+    items: &ItemMaterials,
+    path: &str,
+    material: Option<&str>,
+) -> Result<ItemModel, String> {
     cgf_model_nodes(p4k, items, path, material).map(|m| m.model)
 }
 
@@ -108,18 +122,36 @@ pub struct NodedModel {
 }
 
 /// `cgf_model`, keeping the node each part hangs on (what a node animation moves) and the node table.
-pub fn cgf_model_nodes(p4k: &P4k, items: &ItemMaterials, path: &str, material: Option<&str>) -> Result<NodedModel, String> {
+pub fn cgf_model_nodes(
+    p4k: &P4k,
+    items: &ItemMaterials,
+    path: &str,
+    material: Option<&str>,
+) -> Result<NodedModel, String> {
     let mut out = ItemModel::default();
     let mut part_nodes = vec![];
     let mut nodes = vec![];
-    let ext = path.rfind('.').map(|i| path[i..].to_lowercase()).unwrap_or_default();
+    let ext = path
+        .rfind('.')
+        .map(|i| path[i..].to_lowercase())
+        .unwrap_or_default();
     let Some(ent) = p4k.find_path(path, &ext) else {
-        out.notes.push(format!("model not in the archive: {}", path));
-        return Ok(NodedModel { model: out, part_nodes, nodes });
+        out.notes
+            .push(format!("model not in the archive: {}", path));
+        return Ok(NodedModel {
+            model: out,
+            part_nodes,
+            nodes,
+        });
     };
     let mut reg = MatRegistry::with_options(p4k, 256, false, false);
     reg.items = Some(items);
-    let opts = builder::Options { with_render: true, with_collision: false, mtl_override: material.map(str::to_string), ..Default::default() };
+    let opts = builder::Options {
+        with_render: true,
+        with_collision: false,
+        mtl_override: material.map(str::to_string),
+        ..Default::default()
+    };
     let (info, parts) = builder::build_scene(p4k, ent, &opts, &mut reg)?;
     let keys = reg.mat_keys();
     for pt in parts {
@@ -140,7 +172,11 @@ pub fn cgf_model_nodes(p4k: &P4k, items: &ItemMaterials, path: &str, material: O
         });
     }
     out.notes.extend(info.notes.iter().cloned());
-    match p4k.read(ent).map_err(|e| e.to_string()).and_then(|b| ivo::parse_cgf(&b, false).map_err(|e| e.to_string())) {
+    match p4k
+        .read(ent)
+        .map_err(|e| e.to_string())
+        .and_then(|b| ivo::parse_cgf(&b, false).map_err(|e| e.to_string()))
+    {
         Ok(cg) => {
             for n in &cg.nodes {
                 out.frames.insert(n.name.to_lowercase(), n.world);
@@ -149,7 +185,11 @@ pub fn cgf_model_nodes(p4k: &P4k, items: &ItemMaterials, path: &str, material: O
         }
         Err(ex) => out.notes.push(format!("node table unreadable: {}", ex)),
     }
-    Ok(NodedModel { model: out, part_nodes, nodes })
+    Ok(NodedModel {
+        model: out,
+        part_nodes,
+        nodes,
+    })
 }
 
 /// Material path (no extension) stored in the .skin's own material chunk, resolved like a cgf's, or "".
@@ -157,26 +197,50 @@ pub fn cgf_model_nodes(p4k: &P4k, items: &ItemMaterials, path: &str, material: O
 /// EMPIRICAL: a .cdf whose CA_SKIN attachment has an empty Material and whose cdf has none either (Volt Parallax
 /// rifle) leaves the skin's own material to apply, exactly as a rigid attachment keeps the material of its .cgf.
 pub fn skin_own_material(p4k: &P4k, items: &ItemMaterials, skin_path: &str) -> String {
-    let Some(ent) = p4k.find_path(skin_path, ".skin") else { return String::new() };
-    let Ok(data) = p4k.read(ent) else { return String::new() };
-    let Ok(Some(name)) = builder::material_path(&data) else { return String::new() };
+    let Some(ent) = p4k.find_path(skin_path, ".skin") else {
+        return String::new();
+    };
+    let Ok(data) = p4k.read(ent) else {
+        return String::new();
+    };
+    let Ok(Some(name)) = builder::material_path(&data) else {
+        return String::new();
+    };
     if name.is_empty() {
         return String::new();
     }
-    builder::resolve_material_path(p4k, &skin_path.replace('\\', "/"), Some(&name), Some(items as &dyn crate::items::ItemMaterialSource)).0.unwrap_or_default()
+    builder::resolve_material_path(
+        p4k,
+        &skin_path.replace('\\', "/"),
+        Some(&name),
+        Some(items as &dyn crate::items::ItemMaterialSource),
+    )
+    .0
+    .unwrap_or_default()
 }
 
 /// Render parts of a .skin / .skinm pair in the bind pose, grouped by sub-material.
 pub fn skin_parts(p4k: &P4k, skin_path: &str, mtl_path: &str) -> Vec<MPart> {
     let stem = &skin_path[..skin_path.rfind('.').unwrap_or(skin_path.len())];
-    let Some(ent) = p4k.find_path(&format!("{}.skinm", stem), ".skinm") else { return vec![] };
-    let Ok(data) = p4k.read(ent) else { return vec![] };
-    let Ok(meshes) = ivo::parse_cgfm(&data) else { return vec![] };
-    let Some(m) = meshes.first() else { return vec![] };
-    let (Ok(pos), Ok(uvs), Ok(idx)) = (m.positions(), m.uvs(), m.indices()) else { return vec![] };
+    let Some(ent) = p4k.find_path(&format!("{}.skinm", stem), ".skinm") else {
+        return vec![];
+    };
+    let Ok(data) = p4k.read(ent) else {
+        return vec![];
+    };
+    let Ok(meshes) = ivo::parse_cgfm(&data) else {
+        return vec![];
+    };
+    let Some(m) = meshes.first() else {
+        return vec![];
+    };
+    let (Ok(pos), Ok(uvs), Ok(idx)) = (m.positions(), m.uvs(), m.indices()) else {
+        return vec![];
+    };
     let cols = m.colors().unwrap_or_default();
     let frames = ivo::FrameReader::new(m);
-    let mut groups: std::collections::BTreeMap<u32, Vec<&ivo::Subset>> = std::collections::BTreeMap::new();
+    let mut groups: std::collections::BTreeMap<u32, Vec<&ivo::Subset>> =
+        std::collections::BTreeMap::new();
     for s in &m.subsets {
         groups.entry(s.mat_id & 0xFFFF).or_default().push(s);
     }
@@ -184,7 +248,11 @@ pub fn skin_parts(p4k: &P4k, skin_path: &str, mtl_path: &str) -> Vec<MPart> {
     let mut parts = vec![];
     for (sub, subs) in groups {
         let mut vmap: HashMap<i64, u32> = HashMap::new();
-        let mut p = MPart { name: name.clone(), key: Some((mtl_path.to_string(), sub as i64)), ..Default::default() };
+        let mut p = MPart {
+            name: name.clone(),
+            key: Some((mtl_path.to_string(), sub as i64)),
+            ..Default::default()
+        };
         for s in subs {
             let fi = s.first_index as usize;
             let seg = &idx[fi.min(idx.len())..(fi + s.num_indices as usize).min(idx.len())];
@@ -192,7 +260,9 @@ pub fn skin_parts(p4k: &P4k, skin_path: &str, mtl_path: &str) -> Vec<MPart> {
             for t in 0..(s.num_indices as usize / 3) {
                 let mut tri = [0u32; 3];
                 for (k, corner) in tri.iter_mut().enumerate() {
-                    let Some(&ix) = idx.get(fi + 3 * t + k) else { continue };
+                    let Some(&ix) = idx.get(fi + 3 * t + k) else {
+                        continue;
+                    };
                     let vi = base + ix as i64;
                     let id = *vmap.entry(vi).or_insert_with(|| {
                         let n = p.verts.len() as u32;
@@ -201,7 +271,11 @@ pub fn skin_parts(p4k: &P4k, skin_path: &str, mtl_path: &str) -> Vec<MPart> {
                         p.src.push(u as u32);
                         p.uv.push(uvs.get(u).copied().unwrap_or([0.0, 0.0]));
                         if !cols.is_empty() {
-                            p.vc.push(cols.get(u).map(|c| ivo::bgra_to_rgba(*c)).unwrap_or([0xFF; 4]));
+                            p.vc.push(
+                                cols.get(u)
+                                    .map(|c| ivo::bgra_to_rgba(*c))
+                                    .unwrap_or([0xFF; 4]),
+                            );
                         }
                         if let Some(fr) = &frames {
                             if let Ok(f) = fr.get(u) {
@@ -222,52 +296,92 @@ pub fn skin_parts(p4k: &P4k, skin_path: &str, mtl_path: &str) -> Vec<MPart> {
 }
 
 /// ItemModel of a .cdf: the skinned parts in the bind pose, the rigid pieces on their bones, the bones as frames.
-pub fn cdf_model(p4k: &P4k, items: &ItemMaterials, path: &str, material: Option<&str>) -> Result<ItemModel, String> {
+pub fn cdf_model(
+    p4k: &P4k,
+    items: &ItemMaterials,
+    path: &str,
+    material: Option<&str>,
+) -> Result<ItemModel, String> {
     let mut out = ItemModel::default();
     let Some(ent) = p4k.find_path(path, ".cdf") else {
-        out.notes.push(format!("model not in the archive: {}", path));
+        out.notes
+            .push(format!("model not in the archive: {}", path));
         return Ok(out);
     };
-    let c = cdf::parse_cdf(&p4k.read(ent).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let default_mtl = strip_mtl(&material.filter(|m| !m.is_empty()).unwrap_or(&c.material).replace('\\', "/"));
+    let c =
+        cdf::parse_cdf(&p4k.read(ent).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let default_mtl = strip_mtl(
+        &material
+            .filter(|m| !m.is_empty())
+            .unwrap_or(&c.material)
+            .replace('\\', "/"),
+    );
     let low = c.model.to_lowercase();
     let rigid = low.ends_with(".cga") || low.ends_with(".cgf");
     if rigid {
         // EMPIRICAL: <Model File> of 6 listed weapons is a rigid .cga / .cgf, not a skeleton; the model is the body
         // and its nodes are the frames, exactly as for a ship gun.  Their cdf Material is empty: the model's own material applies.
-        let mat = material.filter(|m| !m.is_empty()).or(Some(c.material.as_str()).filter(|m| !m.is_empty()));
+        let mat = material
+            .filter(|m| !m.is_empty())
+            .or(Some(c.material.as_str()).filter(|m| !m.is_empty()));
         let base = cgf_model(p4k, items, &c.model, mat)?;
         out.parts.extend(base.parts);
         out.frames.extend(base.frames);
         out.notes.extend(base.notes);
     }
-    let chr_ent = if !c.model.is_empty() && !rigid { p4k.find_path(&c.model, ".chr") } else { None };
+    let chr_ent = if !c.model.is_empty() && !rigid {
+        p4k.find_path(&c.model, ".chr")
+    } else {
+        None
+    };
     let mut bones = vec![];
     if let Some(e) = chr_ent {
-        match p4k.read(e).map_err(|e| e.to_string()).and_then(|b| skeleton::parse_bones(&b).map_err(|e| e.to_string())) {
+        match p4k
+            .read(e)
+            .map_err(|e| e.to_string())
+            .and_then(|b| skeleton::parse_bones(&b).map_err(|e| e.to_string()))
+        {
             Ok(b) => bones = b,
             Err(ex) => out.notes.push(format!("skeleton unreadable: {}", ex)),
         }
     }
     for b in &bones {
-        out.frames.insert(b.name.to_lowercase(), row_major(b.aq, b.ap));
+        out.frames
+            .insert(b.name.to_lowercase(), row_major(b.aq, b.ap));
     }
     for a in &c.attachments {
         if a.atype == "CA_SKIN" && !a.binding.is_empty() {
-            let pick = material.filter(|m| !m.is_empty()).or(Some(a.material.as_str()).filter(|m| !m.is_empty())).unwrap_or(&default_mtl);
+            let pick = material
+                .filter(|m| !m.is_empty())
+                .or(Some(a.material.as_str()).filter(|m| !m.is_empty()))
+                .unwrap_or(&default_mtl);
             let mut mtl_path = strip_mtl(&pick.replace('\\', "/"));
             if mtl_path.is_empty() {
                 mtl_path = skin_own_material(p4k, items, &a.binding);
             }
             out.parts.extend(skin_parts(p4k, &a.binding, &mtl_path));
-        } else if a.atype == "CA_BONE" && !a.binding.is_empty() && !SKIP_BONES.iter().any(|s| a.bone.to_lowercase().starts_with(s)) {
+        } else if a.atype == "CA_BONE"
+            && !a.binding.is_empty()
+            && !SKIP_BONES
+                .iter()
+                .any(|s| a.bone.to_lowercase().starts_with(s))
+        {
             let Some(frame) = out.frames.get(&a.bone.to_lowercase()).copied() else {
-                out.notes.push(format!("bone {} of attachment {} not in the skeleton", a.bone, a.name));
+                out.notes.push(format!(
+                    "bone {} of attachment {} not in the skeleton",
+                    a.bone, a.name
+                ));
                 continue;
             };
-            let sub = cgf_model(p4k, items, &a.binding, Some(a.material.as_str()).filter(|m| !m.is_empty()))?;
+            let sub = cgf_model(
+                p4k,
+                items,
+                &a.binding,
+                Some(a.material.as_str()).filter(|m| !m.is_empty()),
+            )?;
             let m = socpak::compose(&frame, &cdf_matrix(a.pos, a.rot));
-            out.parts.extend(sub.parts.iter().map(|pt| move_part(pt, &m)));
+            out.parts
+                .extend(sub.parts.iter().map(|pt| move_part(pt, &m)));
         }
     }
     if out.parts.is_empty() {
@@ -277,7 +391,12 @@ pub fn cdf_model(p4k: &P4k, items: &ItemMaterials, path: &str, material: Option<
 }
 
 /// ItemModel of the model file `path` (`.cdf` / `.cgf` / `.cga`).
-pub fn load_model(p4k: &P4k, items: &ItemMaterials, path: &str, material: Option<&str>) -> Result<ItemModel, String> {
+pub fn load_model(
+    p4k: &P4k,
+    items: &ItemMaterials,
+    path: &str,
+    material: Option<&str>,
+) -> Result<ItemModel, String> {
     if path.to_lowercase().ends_with(".cdf") {
         cdf_model(p4k, items, path, material)
     } else {
@@ -316,25 +435,49 @@ pub struct Ctx<'a> {
 /// port is the root's default-loadout entry for it; the item on a port brings its own default loadout (down to MAX_DEPTH levels).  With
 /// `models` None no model is read (frames are unknown, `m` stays None).
 #[allow(clippy::too_many_arguments)]
-pub fn port_state(ctx: &Ctx, cls: &str, load: &HashMap<String, String>, depth: usize, parent_path: &str, parent_m: Mat,
-                  models: &mut Option<&mut HashMap<String, Option<ItemModel>>>, out: &mut Vec<PortRow>) {
+pub fn port_state(
+    ctx: &Ctx,
+    cls: &str,
+    load: &HashMap<String, String>,
+    depth: usize,
+    parent_path: &str,
+    parent_m: Mat,
+    models: &mut Option<&mut HashMap<String, Option<ItemModel>>>,
+    out: &mut Vec<PortRow>,
+) {
     let table = swaps::item_ports(ctx.stats, cls);
     let helpers = ctx.ships.port_helpers(cls);
     let mut defaults: HashMap<String, String> = HashMap::new();
     for e in ctx.weapons.default_entries(cls) {
-        let n = e.get("itemPortName").and_then(Value::as_str).unwrap_or("").to_lowercase();
+        let n = e
+            .get("itemPortName")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_lowercase();
         defaults.insert(n, ctx.weapons.entry_class(&e));
     }
-    let parent_frames: Option<HashMap<String, Mat>> = models.as_ref().and_then(|m| m.get(cls)).and_then(|m| m.as_ref()).map(|m| m.frames.clone());
+    let parent_frames: Option<HashMap<String, Mat>> = models
+        .as_ref()
+        .and_then(|m| m.get(cls))
+        .and_then(|m| m.as_ref())
+        .map(|m| m.frames.clone());
     for (name, port) in table {
         if port.types.is_empty() && !defaults.contains_key(&name) {
             continue;
         }
-        let path = if parent_path.is_empty() { name.clone() } else { format!("{}/{}", parent_path, name) };
+        let path = if parent_path.is_empty() {
+            name.clone()
+        } else {
+            format!("{}/{}", parent_path, name)
+        };
         let dflt = defaults.get(&name).cloned().unwrap_or_default();
         let cur = load.get(&path).cloned().unwrap_or_else(|| dflt.clone());
         let (helper, off) = helpers.get(&name).cloned().unwrap_or((name.clone(), None));
-        let frame = parent_frames.as_ref().and_then(|f| f.get(&helper.to_lowercase()).or_else(|| f.get(&name)).copied());
+        let frame = parent_frames.as_ref().and_then(|f| {
+            f.get(&helper.to_lowercase())
+                .or_else(|| f.get(&name))
+                .copied()
+        });
         let mut m = None;
         if !cur.is_empty() {
             if let Some(f) = frame {
@@ -345,7 +488,18 @@ pub fn port_state(ctx: &Ctx, cls: &str, load: &HashMap<String, String>, depth: u
                 });
             }
         }
-        out.push(PortRow { path: path.clone(), port: name.clone(), cls: cur.clone(), default: dflt, m, depth, parent: parent_path.to_string(), helper, frame: frame.is_some(), port_def: port });
+        out.push(PortRow {
+            path: path.clone(),
+            port: name.clone(),
+            cls: cur.clone(),
+            default: dflt,
+            m,
+            depth,
+            parent: parent_path.to_string(),
+            helper,
+            frame: frame.is_some(),
+            port_def: port,
+        });
         if !cur.is_empty() && depth + 1 < MAX_DEPTH {
             if let Some(ms) = models.as_deref_mut() {
                 if !ms.contains_key(&cur) {
@@ -359,7 +513,16 @@ pub fn port_state(ctx: &Ctx, cls: &str, load: &HashMap<String, String>, depth: u
                 None => true,
             };
             if go {
-                port_state(ctx, &cur, load, depth + 1, &path, m.unwrap_or(parent_m), models, out);
+                port_state(
+                    ctx,
+                    &cur,
+                    load,
+                    depth + 1,
+                    &path,
+                    m.unwrap_or(parent_m),
+                    models,
+                    out,
+                );
             }
         }
     }
@@ -431,14 +594,28 @@ pub fn build_scene(ctx: &Ctx, cls: &str, load: &HashMap<String, String>) -> Resu
         for pt in &model.parts {
             let sk = (src.to_string(), pt.key.clone());
             let slot = *slot_idx.entry(sk).or_insert_with(|| {
-                sc.slots.push(Slot { src: src.to_string(), cls: src_cls.get(src).cloned(), mtl: pt.key.as_ref().map(|k| k.0.clone()), sub: pt.key.as_ref().map_or(-1, |k| k.1) });
+                sc.slots.push(Slot {
+                    src: src.to_string(),
+                    cls: src_cls.get(src).cloned(),
+                    mtl: pt.key.as_ref().map(|k| k.0.clone()),
+                    sub: pt.key.as_ref().map_or(-1, |k| k.1),
+                });
                 sc.slots.len() - 1
             });
             let mv = match matrix {
                 None => pt.clone(),
                 Some(m) => move_part(pt, m),
             };
-            sc.parts.push(ScenePart { name: pt.name.clone(), verts: mv.verts, tris: pt.tris.clone(), uv: pt.uv.clone(), slot, nrm: mv.nrm, tan: mv.tan, vc: pt.vc.clone() });
+            sc.parts.push(ScenePart {
+                name: pt.name.clone(),
+                verts: mv.verts,
+                tris: pt.tris.clone(),
+                uv: pt.uv.clone(),
+                slot,
+                nrm: mv.nrm,
+                tan: mv.tan,
+                vc: pt.vc.clone(),
+            });
         }
     };
     add(&mut sc, &root, None, "body");
@@ -448,12 +625,19 @@ pub fn build_scene(ctx: &Ctx, cls: &str, load: &HashMap<String, String>) -> Resu
             add(&mut sc, model, r.m.as_ref(), &r.path);
             notes.extend(model.notes.iter().cloned());
         } else if !r.cls.is_empty() && r.m.is_none() {
-            notes.push(format!("port {}: no frame '{}' on the parent's model, {} not drawn", r.path, r.helper, r.cls));
+            notes.push(format!(
+                "port {}: no frame '{}' on the parent's model, {} not drawn",
+                r.path, r.helper, r.cls
+            ));
         }
     }
     let set: BTreeSet<String> = notes.into_iter().collect();
     sc.notes = set.into_iter().collect();
-    sc.reason = if sc.parts.is_empty() { no_model_reason(root_path.as_deref().unwrap_or(""), &root.notes) } else { String::new() };
+    sc.reason = if sc.parts.is_empty() {
+        no_model_reason(root_path.as_deref().unwrap_or(""), &root.notes)
+    } else {
+        String::new()
+    };
     sc.rows = rows;
     Ok(sc)
 }
@@ -466,13 +650,22 @@ pub fn no_model_reason(path: &str, notes: &[String]) -> String {
     if path.is_empty() {
         return "The game data gives this item no 3D model (its record has no geometry; usually an unreleased item).".into();
     }
-    if notes.iter().any(|n| n.starts_with("model not in the archive")) {
-        return format!("The game data points this item at a model file that is not in the archive ({}).", path);
+    if notes
+        .iter()
+        .any(|n| n.starts_with("model not in the archive"))
+    {
+        return format!(
+            "The game data points this item at a model file that is not in the archive ({}).",
+            path
+        );
     }
     if notes.iter().any(|n| n.contains("no mesh companion")) {
         return format!("The model file ({}) holds only helper nodes and collision, no mesh: the ship it is mounted on draws the visible part.", path);
     }
-    format!("The model file ({}) has no visible faces, only collision or NoDraw geometry.", path)
+    format!(
+        "The model file ({}) has no visible faces, only collision or NoDraw geometry.",
+        path
+    )
 }
 
 /// JSON-able parts (typed arrays as base64) and the bounding box; each encoded part also carries its `slot`.
@@ -520,7 +713,10 @@ fn palette_color(pal: &Option<Value>, idx: i64) -> Option<Vec<f64>> {
     if idx < 1 || idx as usize > entries.len() {
         return None;
     }
-    entries[idx as usize - 1].get("t")?.as_array().map(|a| a.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect())
+    entries[idx as usize - 1]
+        .get("t")?
+        .as_array()
+        .map(|a| a.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect())
 }
 
 /// The absorption colour of a pane that takes the palette's glass colour (GlassPBR_PS, %USE_TINT_PALETTE): the material's own diffuse mixed towards the
@@ -528,7 +724,12 @@ fn palette_color(pal: &Option<Value>, idx: i64) -> Option<Vec<f64>> {
 fn palette_glass(own: &[f64], pal: &Option<Value>, strength: f64) -> Option<Vec<f64>> {
     let glass = pal.as_ref()?.get("glass")?.as_array()?;
     let t = strength.clamp(0.0, 1.0);
-    Some(own.iter().zip(glass).map(|(c, g)| rnd(c * (1.0 - t) + g.as_f64().unwrap_or(0.0).powi(2) * t, 4)).collect())
+    Some(
+        own.iter()
+            .zip(glass)
+            .map(|(c, g)| rnd(c * (1.0 - t) + g.as_f64().unwrap_or(0.0).powi(2) * t, 4))
+            .collect(),
+    )
 }
 
 fn truthy(v: Option<&Value>) -> bool {
@@ -544,7 +745,11 @@ fn truthy(v: Option<&Value>) -> bool {
 
 /// The tint palette a material file names for objects that name none: the `DefaultPalette` of its root material, None when absent.
 pub fn fallback_palette(subs: Option<&[p4k_formats::mtl::SubMaterial]>) -> Option<String> {
-    subs?.first().map(|s| s.default_palette.trim()).filter(|p| !p.is_empty()).map(str::to_string)
+    subs?
+        .first()
+        .map(|s| s.default_palette.trim())
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
 }
 
 /// The `look` of a slot source: {palette, material}.
@@ -571,9 +776,29 @@ fn is_empty_hud(base: &Value) -> bool {
 /// attachments (a src without an entry is tinted with nothing).  `lazy` (the item pages): textures are not embedded; layered materials carry
 /// `layered` and `pal`, plain ones their diffuse map as `tex`.
 #[allow(clippy::too_many_arguments)]
-pub fn slot_materials(p4k: &P4k, items: &ItemMaterials, slots: &[Slot], palette: Option<&str>, material: Option<&str>, with_textures: bool,
-                      max_tex: usize, looks: &HashMap<String, Look>, lazy: bool) -> Value {
-    slot_materials_worn(p4k, items, slots, palette, material, with_textures, max_tex, looks, lazy, 0.0)
+pub fn slot_materials(
+    p4k: &P4k,
+    items: &ItemMaterials,
+    slots: &[Slot],
+    palette: Option<&str>,
+    material: Option<&str>,
+    with_textures: bool,
+    max_tex: usize,
+    looks: &HashMap<String, Look>,
+    lazy: bool,
+) -> Value {
+    slot_materials_worn(
+        p4k,
+        items,
+        slots,
+        palette,
+        material,
+        with_textures,
+        max_tex,
+        looks,
+        lazy,
+        0.0,
+    )
 }
 
 /// The smoothness a skin map gives is scaled by the material's `Shininess` out of this and by this factor (CONFIRMED, the
@@ -590,11 +815,18 @@ const EYE_SHADER: &str = "Eye";
 /// (red: how far, green: how much detail).  A tinted skin's `color` is its tone, for a viewer that draws no picture.
 /// Eye: `eye: {iris, zoom}`; the iris (the diffuse's alpha) is tinted and scaled, and the eye has no normal map of its own.
 /// Slots are EMPIRICAL (file-name suffixes of the body, head and eye materials).
-fn body_shading(reg: &mut MatRegistry, sm: &p4k_formats::mtl::SubMaterial, m: &mut Map<String, Value>) {
+fn body_shading(
+    reg: &mut MatRegistry,
+    sm: &p4k_formats::mtl::SubMaterial,
+    m: &mut Map<String, Value>,
+) {
     if sm.shader == EYE_SHADER {
         let iris = materials::vec3(&sm.params, "IrisColor").unwrap_or([1.0; 3]);
         m.remove("nrm");
-        m.insert("eye".into(), json!({"iris": iris, "zoom": materials::num_param(&sm.params, "EyeTextureScale", 1.0)}));
+        m.insert(
+            "eye".into(),
+            json!({"iris": iris, "zoom": materials::num_param(&sm.params, "EyeTextureScale", 1.0)}),
+        );
         return;
     }
     if sm.shader != SKIN_SHADER {
@@ -602,7 +834,10 @@ fn body_shading(reg: &mut MatRegistry, sm: &p4k_formats::mtl::SubMaterial, m: &m
     }
     let mut slot = |name: &str| sm.texture(name).map_or(-1, |t| reg.texture(t, ""));
     let mut skin = json!({"sc": sm.specular, "gloss": rnd(sm.shininess / SHININESS_MAX * SKIN_GLOSS_FACTOR, 4), "spec": slot("TexSlot4")});
-    let (src, fin) = (materials::vec3(&sm.params, "SourceAverageColor"), materials::vec3(&sm.params, "FinalSkinTone"));
+    let (src, fin) = (
+        materials::vec3(&sm.params, "SourceAverageColor"),
+        materials::vec3(&sm.params, "FinalSkinTone"),
+    );
     if let (true, Some(src), Some(fin)) = (materials::gen_has(&sm.gen_mask, TONE_FLAG), src, fin) {
         skin["tone"] = json!({"src": src, "fin": fin, "detail": materials::num_param(&sm.params, "SourceDetail", 1.0), "mask": slot("TexSlot7")});
         m.insert("color".into(), json!(fin));
@@ -613,8 +848,18 @@ fn body_shading(reg: &mut MatRegistry, sm: &p4k_formats::mtl::SubMaterial, m: &m
 /// `slot_materials` of an item that the game authors with `wear` (0 to 1, see `itemwear`): above 0, the layered materials of a lazy
 /// answer keep their wear layers and every one carries the amount as `wear`.  At 0 the answer has no wear.
 #[allow(clippy::too_many_arguments)]
-pub fn slot_materials_worn(p4k: &P4k, items: &ItemMaterials, slots: &[Slot], palette: Option<&str>, material: Option<&str>, with_textures: bool,
-                           max_tex: usize, looks: &HashMap<String, Look>, lazy: bool, wear: f64) -> Value {
+pub fn slot_materials_worn(
+    p4k: &P4k,
+    items: &ItemMaterials,
+    slots: &[Slot],
+    palette: Option<&str>,
+    material: Option<&str>,
+    with_textures: bool,
+    max_tex: usize,
+    looks: &HashMap<String, Look>,
+    lazy: bool,
+    wear: f64,
+) -> Value {
     let mut reg = MatRegistry::with_options(p4k, max_tex, with_textures, lazy);
     reg.items = Some(items);
     let mut palettes: Vec<Value> = vec![];
@@ -623,19 +868,27 @@ pub fn slot_materials_worn(p4k: &P4k, items: &ItemMaterials, slots: &[Slot], pal
     lay.items = Some(items);
     let mut pals: HashMap<Option<String>, Option<Value>> = HashMap::new();
     let mut palette_of = |key: &Option<String>| -> Option<Value> {
-        pals.entry(key.clone()).or_insert_with(|| key.as_ref().and_then(|k| items.palette(k))).clone()
+        pals.entry(key.clone())
+            .or_insert_with(|| key.as_ref().and_then(|k| items.palette(k)))
+            .clone()
     };
     let mut mats: Vec<Value> = vec![];
     for s in slots {
         let mut mtl = s.mtl.clone();
         let body = s.src == "body";
         let look = if body {
-            Look { palette: palette.map(str::to_string), material: material.map(str::to_string) }
+            Look {
+                palette: palette.map(str::to_string),
+                material: material.map(str::to_string),
+            }
         } else {
             looks.get(&s.src).cloned().unwrap_or_default()
         };
         let pal = palette_of(&look.palette);
-        if let (Some(lm), Some(_)) = (look.material.as_ref().filter(|m| !m.is_empty()), mtl.as_ref()) {
+        if let (Some(lm), Some(_)) = (
+            look.material.as_ref().filter(|m| !m.is_empty()),
+            mtl.as_ref(),
+        ) {
             mtl = Some(strip_mtl(lm));
         }
         let gi = match &mtl {
@@ -678,10 +931,18 @@ pub fn slot_materials_worn(p4k: &P4k, items: &ItemMaterials, slots: &[Slot], pal
                 let (dp, k) = match &pal {
                     Some(p) => (Some(p.clone()), look.palette.clone()),
                     None => {
-                        let named = fallback_palette(mtl.as_deref().and_then(|m| lay.load_mtl(m)).as_deref().map(Vec::as_slice));
+                        let named = fallback_palette(
+                            mtl.as_deref()
+                                .and_then(|m| lay.load_mtl(m))
+                                .as_deref()
+                                .map(Vec::as_slice),
+                        );
                         match palette_of(&named).map(|p| (p, named)) {
                             Some((p, k)) => (Some(p), k),
-                            None => (palette_of(&Some(DEFAULT_PALETTE.to_string())), Some(DEFAULT_PALETTE.to_string())),
+                            None => (
+                                palette_of(&Some(DEFAULT_PALETTE.to_string())),
+                                Some(DEFAULT_PALETTE.to_string()),
+                            ),
                         }
                     }
                 };
@@ -701,7 +962,10 @@ pub fn slot_materials_worn(p4k: &P4k, items: &ItemMaterials, slots: &[Slot], pal
             if let Some(gl) = base.get("gl") {
                 m.insert("gl".into(), gl.clone());
                 if truthy(gl.get("up")) {
-                    let own: Vec<f64> = base["color"].as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
+                    let own: Vec<f64> = base["color"]
+                        .as_array()
+                        .map(|a| a.iter().filter_map(Value::as_f64).collect())
+                        .unwrap_or_default();
                     if let Some(c) = palette_glass(&own, &pal, gl["gts"].as_f64().unwrap_or(1.0)) {
                         m.insert("color".into(), json!(c));
                     }
@@ -713,11 +977,22 @@ pub fn slot_materials_worn(p4k: &P4k, items: &ItemMaterials, slots: &[Slot], pal
             _ => None,
         };
         if lazy && !m.contains_key("layered") {
-            if let Some(sm) = subs.as_ref().filter(|_| s.sub >= 0).and_then(|v| v.get(s.sub as usize)) {
+            if let Some(sm) = subs
+                .as_ref()
+                .filter(|_| s.sub >= 0)
+                .and_then(|v| v.get(s.sub as usize))
+            {
                 // a plain (Illum) material's TexSlot2 'ddna' normal + gloss map, drawn by the viewer's plain program (EMPIRICAL: 8,154 of 8,800)
                 if let Some(nrm) = sm.texture("TexSlot2") {
                     let tail = nrm.to_lowercase();
-                    let tail = tail.rsplit('_').next().unwrap_or("").split('.').next().unwrap_or("").to_string();
+                    let tail = tail
+                        .rsplit('_')
+                        .next()
+                        .unwrap_or("")
+                        .split('.')
+                        .next()
+                        .unwrap_or("")
+                        .to_string();
                     if tail == "ddna" || tail == "ddn" {
                         let t = reg.texture(nrm, "ng");
                         m.insert("nrm".into(), json!(t));
@@ -725,7 +1000,11 @@ pub fn slot_materials_worn(p4k: &P4k, items: &ItemMaterials, slots: &[Slot], pal
                 }
             }
         }
-        if let Some(sm) = subs.as_ref().filter(|_| s.sub >= 0).and_then(|v| v.get(s.sub as usize)) {
+        if let Some(sm) = subs
+            .as_ref()
+            .filter(|_| s.sub >= 0)
+            .and_then(|v| v.get(s.sub as usize))
+        {
             if sm.shader == "ScopePBR" {
                 // EMPIRICAL (optc_s02_hdgw_01_mat, the Myers 4x scope): ShaderScopePBR with TexSlot1 '$RenderToTexture'; the %MASK variant is the
                 // stencil that cuts the scope picture out.  Drawn as dark, mostly clear glass; the mask is not drawn.
@@ -739,7 +1018,9 @@ pub fn slot_materials_worn(p4k: &P4k, items: &ItemMaterials, slots: &[Slot], pal
             // EMPIRICAL (carried-item preview, Sabir mining gadget `display_mat`, 4 vertices): a DisplayScreen / UIPlane quad has no picture
             // here (its image is a render-to-texture the item pages do not run), and its flat Diffuse is white; drawn as a switched-off screen instead.
             if let Some(k) = crate::mfd::rtt_kind(&sm.shader, &sm.textures) {
-                if matches!(k, "screen" | "hud") || (k == "static" && base["tex"].as_i64().unwrap_or(-1) < 0) {
+                if matches!(k, "screen" | "hud")
+                    || (k == "static" && base["tex"].as_i64().unwrap_or(-1) < 0)
+                {
                     m.insert("color".into(), json!([0.02, 0.03, 0.04]));
                     m.insert("emissive".into(), json!([0.0, 0.0, 0.0]));
                 }
@@ -753,7 +1034,10 @@ pub fn slot_materials_worn(p4k: &P4k, items: &ItemMaterials, slots: &[Slot], pal
                 let at = m["alpha_test"].as_f64().unwrap_or(0.0).max(0.35);
                 m.insert("alpha_test".into(), json!(at));
             }
-            if let Some(md) = base.get("md").filter(|md| truthy(Some(md)) && truthy(md.get("blend"))) {
+            if let Some(md) = base
+                .get("md")
+                .filter(|md| truthy(Some(md)) && truthy(md.get("blend")))
+            {
                 // MeshDecal / Illum %DECAL: the viewer shapes the alpha and the glow itself, so the material's own alpha test replaces the cut-out
                 m.insert("md".into(), md.clone());
                 m.insert("alpha_test".into(), base["alpha_test"].clone());
@@ -771,15 +1055,29 @@ pub fn slot_materials_worn(p4k: &P4k, items: &ItemMaterials, slots: &[Slot], pal
             }
             let lv = lay.layered(sm);
             if let Some(lv) = lv {
-                if let Some(l0) = lv["layers"].as_array().and_then(|a| a.first()).filter(|l| truthy(Some(l))) {
-                    let mut col: Vec<f64> = l0["tint"].as_array().map(|a| a.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect()).unwrap_or_default();
-                    let tint = if truthy(l0.get("pal")) && truthy(l0.get("pd")) { palette_color(&pal, l0["pal"].as_i64().unwrap_or(0)) } else { None };
+                if let Some(l0) = lv["layers"]
+                    .as_array()
+                    .and_then(|a| a.first())
+                    .filter(|l| truthy(Some(l)))
+                {
+                    let mut col: Vec<f64> = l0["tint"]
+                        .as_array()
+                        .map(|a| a.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect())
+                        .unwrap_or_default();
+                    let tint = if truthy(l0.get("pal")) && truthy(l0.get("pd")) {
+                        palette_color(&pal, l0["pal"].as_i64().unwrap_or(0))
+                    } else {
+                        None
+                    };
                     if let Some(t) = tint {
                         for k in 0..col.len().min(3) {
                             col[k] *= t.get(k).copied().unwrap_or(1.0);
                         }
                     }
-                    m.insert("color".into(), json!(col.iter().map(|c| rnd(*c, 4)).collect::<Vec<_>>()));
+                    m.insert(
+                        "color".into(),
+                        json!(col.iter().map(|c| rnd(*c, 4)).collect::<Vec<_>>()),
+                    );
                     if !lazy {
                         m.insert("tex".into(), json!(-1));
                     }
@@ -793,7 +1091,15 @@ pub fn slot_materials_worn(p4k: &P4k, items: &ItemMaterials, slots: &[Slot], pal
     out.insert("textures".into(), Value::Array(reg.textures.clone()));
     if lazy {
         out.insert("lazy".into(), json!(true));
-        out.insert("palettes".into(), Value::Array(palettes.iter().map(|p| json!({"entries": p["entries"]})).collect()));
+        out.insert(
+            "palettes".into(),
+            Value::Array(
+                palettes
+                    .iter()
+                    .map(|p| json!({"entries": p["entries"]}))
+                    .collect(),
+            ),
+        );
     }
     Value::Object(out)
 }
@@ -806,9 +1112,18 @@ mod tests {
     #[test]
     fn a_pane_takes_the_palettes_glass_colour() {
         let pal = Some(json!({"glass": [1.0, 0.5, 0.0]}));
-        assert_eq!(palette_glass(&[0.5, 0.5, 0.5], &pal, 1.0), Some(vec![1.0, 0.25, 0.0]));
-        assert_eq!(palette_glass(&[0.5, 0.5, 0.5], &pal, 0.0), Some(vec![0.5, 0.5, 0.5]));
-        assert_eq!(palette_glass(&[0.5, 0.5, 0.5], &Some(json!({"glass": null})), 1.0), None);
+        assert_eq!(
+            palette_glass(&[0.5, 0.5, 0.5], &pal, 1.0),
+            Some(vec![1.0, 0.25, 0.0])
+        );
+        assert_eq!(
+            palette_glass(&[0.5, 0.5, 0.5], &pal, 0.0),
+            Some(vec![0.5, 0.5, 0.5])
+        );
+        assert_eq!(
+            palette_glass(&[0.5, 0.5, 0.5], &Some(json!({"glass": null})), 1.0),
+            None
+        );
         assert_eq!(palette_glass(&[0.5, 0.5, 0.5], &None, 1.0), None);
     }
 
@@ -822,8 +1137,14 @@ mod tests {
 
     #[test]
     fn a_material_file_names_the_palette_of_an_object_with_none() {
-        let named = SubMaterial { default_palette: " Libs/Foundry/Records/TintPalettes/made_up ".into(), ..Default::default() };
-        assert_eq!(fallback_palette(Some(&[named, SubMaterial::default()])), Some("Libs/Foundry/Records/TintPalettes/made_up".to_string()));
+        let named = SubMaterial {
+            default_palette: " Libs/Foundry/Records/TintPalettes/made_up ".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            fallback_palette(Some(&[named, SubMaterial::default()])),
+            Some("Libs/Foundry/Records/TintPalettes/made_up".to_string())
+        );
         assert_eq!(fallback_palette(Some(&[SubMaterial::default()])), None);
         assert_eq!(fallback_palette(Some(&[])), None);
         assert_eq!(fallback_palette(None), None);

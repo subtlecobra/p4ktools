@@ -4,8 +4,8 @@
 //! mips (payload size equals the sum of the sizes of mips k..n-1); each larger mip i < k lives in its own file
 //! `<name>.dds.(k - i)` holding exactly that mip's data.
 
-use p4k_formats::dds::{self, Format};
 use p4k::{Entry, P4k};
+use p4k_formats::dds::{self, Format};
 
 /// A texture path as written in a .mtl, without its extension.  EMPIRICAL: materials name '.tif' (almost always) but also '.dds'
 /// (1,524 decals of asd_layout_facility_001, whose lookup used to become '....dds.dds'), and use either slash.
@@ -53,7 +53,12 @@ impl<'a> DdsTexture<'a> {
         }
         let h = dds::parse_header(&d).ok_or("not a DDS file")?;
         let dxgi = h.dxgi.unwrap_or(0);
-        let format = h.dxgi.and_then(dds::format_info).ok_or_else(|| format!("unsupported pixel format (DXGI {})", h.dxgi.map_or("None".into(), |v| v.to_string())))?;
+        let format = h.dxgi.and_then(dds::format_info).ok_or_else(|| {
+            format!(
+                "unsupported pixel format (DXGI {})",
+                h.dxgi.map_or("None".into(), |v| v.to_string())
+            )
+        })?;
         let depth = dds::parse_depth(&d);
         let faces = dds::parse_faces(&d);
         let (dims, mut sizes) = dds::mip_sizes(h.width, h.height, h.mips, &format, depth);
@@ -62,17 +67,39 @@ impl<'a> DdsTexture<'a> {
         let payload = d.get(h.header_size..).unwrap_or(&[]).to_vec();
         let first_stored = (0..=h.mips)
             .find(|&i| sizes[i..].iter().sum::<usize>() == payload.len())
-            .ok_or_else(|| format!("payload size {} does not match the mip chain", payload.len()))?;
-        Ok(DdsTexture { p4k, ent_name: ent.name.to_string(), alpha, width: h.width, height: h.height, mips: h.mips, dxgi, format, depth, faces, dims, sizes, payload, first_stored })
+            .ok_or_else(|| {
+                format!(
+                    "payload size {} does not match the mip chain",
+                    payload.len()
+                )
+            })?;
+        Ok(DdsTexture {
+            p4k,
+            ent_name: ent.name.to_string(),
+            alpha,
+            width: h.width,
+            height: h.height,
+            mips: h.mips,
+            dxgi,
+            format,
+            depth,
+            faces,
+            dims,
+            sizes,
+            payload,
+            first_stored,
+        })
     }
 
     fn side(&self, level: usize) -> Option<&'a Entry> {
         let n = self.first_stored - level;
         if self.alpha {
             let base = &self.ent_name[..self.ent_name.len() - 2];
-            self.p4k.find_path(&format!("{}.{}a", base, n), &format!(".{}a", n))
+            self.p4k
+                .find_path(&format!("{}.{}a", base, n), &format!(".{}a", n))
         } else {
-            self.p4k.find_path(&format!("{}.{}", self.ent_name, n), &format!(".{}", n))
+            self.p4k
+                .find_path(&format!("{}.{}", self.ent_name, n), &format!(".{}", n))
         }
     }
 
@@ -119,7 +146,9 @@ impl<'a> DdsTexture<'a> {
             v
         } else if level >= self.first_stored {
             let off: usize = self.sizes[self.first_stored..level].iter().sum();
-            self.payload.get(off..(off + self.sizes[level]).min(self.payload.len()))?.to_vec()
+            self.payload
+                .get(off..(off + self.sizes[level]).min(self.payload.len()))?
+                .to_vec()
         } else {
             let side = self.side(level)?;
             self.p4k.read(side).ok()?
@@ -139,7 +168,14 @@ pub fn cube_cross(w: usize, h: usize, faces: &[Vec<u8>]) -> (usize, usize, Vec<u
     let (cw, ch) = (w * 4, h * 3);
     let mut out = [0u8, 0, 0, 255].repeat(cw * ch);
     // (face index, column, row)
-    for &(f, col, row) in &[(2usize, 1usize, 0usize), (1, 0, 1), (4, 1, 1), (0, 2, 1), (5, 3, 1), (3, 1, 2)] {
+    for &(f, col, row) in &[
+        (2usize, 1usize, 0usize),
+        (1, 0, 1),
+        (4, 1, 1),
+        (0, 2, 1),
+        (5, 3, 1),
+        (3, 1, 2),
+    ] {
         let Some(src) = faces.get(f) else { continue };
         for y in 0..h {
             let d = ((row * h + y) * cw + col * w) * 4;
@@ -156,7 +192,8 @@ pub fn decode_rgba(tex: &DdsTexture, cap: usize) -> Option<(usize, usize, Vec<u8
     if !dds::DECODABLE.contains(&tex.format.name) {
         return None;
     }
-    let lvl = (0..tex.mips).find(|&i| tex.dims[i].0.max(tex.dims[i].1) <= cap && tex.available(i))?;
+    let lvl =
+        (0..tex.mips).find(|&i| tex.dims[i].0.max(tex.dims[i].1) <= cap && tex.available(i))?;
     let data = tex.level(lvl)?;
     let (w, h) = tex.dims[lvl];
     Some((w, h, dds::decode(tex.format.name, &data, w, h).ok()?))
@@ -194,13 +231,27 @@ pub fn load_texture(p4k: &P4k, tex_path: &str, max_dim: usize) -> Option<LoadedT
     if !matches!(name, "bc1" | "bc2" | "bc3" | "bc7") {
         return None;
     }
-    let target = (0..tex.mips).find(|&i| tex.dims[i].0.max(tex.dims[i].1) <= max_dim).unwrap_or(tex.mips - 1);
+    let target = (0..tex.mips)
+        .find(|&i| tex.dims[i].0.max(tex.dims[i].1) <= max_dim)
+        .unwrap_or(tex.mips - 1);
     let data = tex.level(target)?;
     let (tw, th) = tex.dims[target];
     if name == "bc7" {
-        return Some(LoadedTexture { fmt: "bc7", w: tw, h: th, data, srgb: tex.format.srgb });
+        return Some(LoadedTexture {
+            fmt: "bc7",
+            w: tw,
+            h: th,
+            data,
+            srgb: tex.format.srgb,
+        });
     }
-    Some(LoadedTexture { fmt: "png", w: tw, h: th, data: png_rgba(tw as u32, th as u32, &dds::decode_bc(name, &data, tw, th)), srgb: false })
+    Some(LoadedTexture {
+        fmt: "png",
+        w: tw,
+        h: th,
+        data: png_rgba(tw as u32, th as u32, &dds::decode_bc(name, &data, tw, th)),
+        srgb: false,
+    })
 }
 
 /// The colour table of `%LUT_TINTING` surfaces (the shader's `TintColorMap`): row `GradientIndex` is a gradient read by the grey
@@ -223,10 +274,17 @@ pub fn tint_by_row(px: &mut [u8], row: &[u8]) {
 }
 
 /// The diffuse map at `path` coloured by row `row` of the tint table, largest mip with both sides <= `cap`, as PNG.
-pub fn tinted_png(p4k: &P4k, path: &str, row: usize, cap: usize) -> Option<(usize, usize, Vec<u8>)> {
+pub fn tinted_png(
+    p4k: &P4k,
+    path: &str,
+    row: usize,
+    cap: usize,
+) -> Option<(usize, usize, Vec<u8>)> {
     let lut = DdsTexture::new(p4k, p4k.find_path(TINT_LUT, ".dds")?, false).ok()?;
     let (_, lw, lh, table) = level_rgba(&lut, usize::MAX)?;
-    let line = table.get(row.min(lh.checked_sub(1)?) * lw * 4..)?.get(..lw * 4)?;
+    let line = table
+        .get(row.min(lh.checked_sub(1)?) * lw * 4..)?
+        .get(..lw * 4)?;
     let tex = open_dds(p4k, &texture_base(path))?;
     let (_, w, h, mut px) = level_rgba(&tex, cap)?;
     tint_by_row(&mut px, line);
@@ -238,7 +296,8 @@ pub fn level_rgba(tex: &DdsTexture, cap: usize) -> Option<(usize, usize, usize, 
     if !dds::DECODABLE.contains(&tex.format.name) {
         return None;
     }
-    let lvl = (0..tex.mips).find(|&i| tex.dims[i].0.max(tex.dims[i].1) <= cap && tex.available(i))?;
+    let lvl =
+        (0..tex.mips).find(|&i| tex.dims[i].0.max(tex.dims[i].1) <= cap && tex.available(i))?;
     let data = tex.level(lvl)?;
     let (w, h) = tex.dims[lvl];
     Some((lvl, w, h, dds::decode(tex.format.name, &data, w, h).ok()?))
@@ -279,12 +338,19 @@ pub fn mean_colour(p4k: &P4k, path: &str) -> Option<[f64; 3]> {
 /// sides <= cap.  None when the map is missing or in a format that is not decoded.
 pub fn ng_rgba(p4k: &P4k, base: &str, cap: usize) -> Option<(usize, usize, Vec<u8>)> {
     let nt = open_dds(p4k, base)?;
-    let gt = p4k.find_path(&format!("{}.dds.a", base), ".a").and_then(|g| DdsTexture::new(p4k, g, true).ok());
+    let gt = p4k
+        .find_path(&format!("{}.dds.a", base), ".a")
+        .and_then(|g| DdsTexture::new(p4k, g, true).ok());
     let (lvl, w, h, mut out) = level_rgba(&nt, cap)?;
-    let gloss = gt.as_ref().filter(|g| dds::DECODABLE.contains(&g.format.name) && lvl < g.mips && g.dims[lvl] == (w, h)).and_then(|g| {
-        let gd = g.level(lvl)?;
-        dds::decode(g.format.name, &gd, w, h).ok()
-    });
+    let gloss = gt
+        .as_ref()
+        .filter(|g| {
+            dds::DECODABLE.contains(&g.format.name) && lvl < g.mips && g.dims[lvl] == (w, h)
+        })
+        .and_then(|g| {
+            let gd = g.level(lvl)?;
+            dds::decode(g.format.name, &gd, w, h).ok()
+        });
     for i in 0..w * h {
         out[i * 4 + 2] = gloss.as_ref().map_or(128, |g| g[i * 4]);
         out[i * 4 + 3] = 255;
@@ -363,7 +429,12 @@ mod tests {
     fn real_archive_bc7_decal_decodes() {
         let path = p4k::default_p4k_path();
         let Ok(p4k) = P4k::open(&path) else { return };
-        let Some(tex) = open_dds(&p4k, "Data/Objects/buildingsets/human/lowtech/prop/textures/decal/lowtech_decal_1_a_diff") else { return };
+        let Some(tex) = open_dds(
+            &p4k,
+            "Data/Objects/buildingsets/human/lowtech/prop/textures/decal/lowtech_decal_1_a_diff",
+        ) else {
+            return;
+        };
         assert_eq!(tex.format.name, "bc7");
         let (lvl, w, h, px) = level_rgba(&tex, 512).expect("bc7 level decodes");
         assert_eq!(px.len(), w * h * 4);
@@ -371,12 +442,24 @@ mod tests {
         let t0 = std::time::Instant::now();
         let again = dds::decode("bc7", &raw, w, h).unwrap();
         let dt = t0.elapsed().as_secs_f64();
-        eprintln!("decal mip {} {}x{}: {:.1} MB/s of RGBA", lvl, w, h, (w * h * 4) as f64 / 1e6 / dt.max(1e-9));
+        eprintln!(
+            "decal mip {} {}x{}: {:.1} MB/s of RGBA",
+            lvl,
+            w,
+            h,
+            (w * h * 4) as f64 / 1e6 / dt.max(1e-9)
+        );
         assert!(again == px);
-        let open = px.as_chunks::<4>().0.iter().filter(|p| p[3] >= 128).count() as f64 / (w * h) as f64;
+        let open =
+            px.as_chunks::<4>().0.iter().filter(|p| p[3] >= 128).count() as f64 / (w * h) as f64;
         let want = dds::bc7_alpha_coverage(&raw, w, h, 0.5).unwrap();
         eprintln!("alpha coverage: decoded {:.4}, helper {:.4}", open, want);
-        assert!((open - want).abs() < 0.03, "decoded {} vs helper {}", open, want);
+        assert!(
+            (open - want).abs() < 0.03,
+            "decoded {} vs helper {}",
+            open,
+            want
+        );
         let png = png_rgba(w as u32, h as u32, &px);
         assert_eq!(p4k_formats::png::decode_png_rgba(&png).unwrap().2, px);
     }
@@ -403,8 +486,16 @@ mod tests {
     fn real_archive_bc6h_cubemap() {
         let path = p4k::default_p4k_path();
         let Ok(p4k) = P4k::open(&path) else { return };
-        let Some(tex) = open_dds(&p4k, "Data/Materials/VFX/TerraPrime/Blocks_Monorail/Monorail_Cubemap_cm") else { return };
-        assert_eq!((tex.format.name, tex.faces, tex.mips, tex.width), ("bc6h", 6, 7, 256));
+        let Some(tex) = open_dds(
+            &p4k,
+            "Data/Materials/VFX/TerraPrime/Blocks_Monorail/Monorail_Cubemap_cm",
+        ) else {
+            return;
+        };
+        assert_eq!(
+            (tex.format.name, tex.faces, tex.mips, tex.width),
+            ("bc6h", 6, 7, 256)
+        );
         for l in 0..tex.mips {
             assert!(tex.available(l), "mip {}", l);
             assert_eq!(tex.level(l).unwrap().len(), tex.sizes[l]);
@@ -415,7 +506,14 @@ mod tests {
             let raw = tex.level_slice(0, k).unwrap();
             assert_eq!(raw.len(), 256 * 256);
             let px = dds::decode("bc6h", &raw, 256, 256).unwrap();
-            assert!(px.as_chunks::<4>().0.iter().any(|p| p[0] > 8 || p[1] > 8 || p[2] > 8), "face {} is black", k);
+            assert!(
+                px.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|p| p[0] > 8 || p[1] > 8 || p[2] > 8),
+                "face {} is black",
+                k
+            );
             faces.push(px);
         }
         // the base-file mips (4..6, face-major payload) must agree with the side-file mip 3 above them, face by face (mean colour)
@@ -423,7 +521,14 @@ mod tests {
             let (w, h) = tex.dims[l];
             let px = dds::decode("bc6h", &tex.level_slice(l, k).unwrap(), w, h).unwrap();
             let n = (w * h) as f64;
-            [0, 1, 2].map(|c| px.as_chunks::<4>().0.iter().map(|p| p[c] as f64).sum::<f64>() / n)
+            [0, 1, 2].map(|c| {
+                px.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|p| p[c] as f64)
+                    .sum::<f64>()
+                    / n
+            })
         };
         // (the mips are separately filtered levels, not box-downsampled, so only the brightness order of the faces and a loose bound are checked)
         let (m3, m4): (Vec<f64>, Vec<f64>) = (0..6).map(|k| (mean(3, k)[0], mean(4, k)[0])).unzip();

@@ -32,10 +32,20 @@ pub struct SpirvShader {
 pub fn decode(data: &[u8]) -> Result<SpirvShader, String> {
     let m = Module::parse(data)?;
     let stage = m.stage();
-    let model = format!("SPIR-V {}.{}", (m.version >> 16) & 0xff, (m.version >> 8) & 0xff);
+    let model = format!(
+        "SPIR-V {}.{}",
+        (m.version >> 16) & 0xff,
+        (m.version >> 8) & 0xff
+    );
     let disassembly = dis::disassemble(&m);
     let (hlsl, warnings) = hlsl::decompile(&m);
-    Ok(SpirvShader { stage, model, disassembly, hlsl, warnings })
+    Ok(SpirvShader {
+        stage,
+        model,
+        disassembly,
+        hlsl,
+        warnings,
+    })
 }
 
 /// One instruction: `o` is everything after the opcode word.
@@ -60,7 +70,12 @@ impl Module {
         if data.len() < 20 {
             return Err("too short for a SPIR-V header".into());
         }
-        let words: Vec<u32> = data.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+        let words: Vec<u32> = data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
         if words[0] != MAGIC {
             return Err(format!("not SPIR-V: magic {:08x}", words[0]));
         }
@@ -74,7 +89,13 @@ impl Module {
             index.push(((words[i] & 0xffff) as u16, i as u32, n as u32));
             i += n;
         }
-        Ok(Module { version: words[1], generator: words[2], bound: words[3], words, index })
+        Ok(Module {
+            version: words[1],
+            generator: words[2],
+            bound: words[3],
+            words,
+            index,
+        })
     }
 
     pub fn len(&self) -> usize {
@@ -84,7 +105,12 @@ impl Module {
     pub fn ins(&self, k: usize) -> Ins<'_> {
         let (op, at, n) = self.index[k];
         let info = inst_info(op);
-        Ins { op, name: info.map_or("OpUnknown", |i| i.name), info, o: &self.words[at as usize + 1..(at + n) as usize] }
+        Ins {
+            op,
+            name: info.map_or("OpUnknown", |i| i.name),
+            info,
+            o: &self.words[at as usize + 1..(at + n) as usize],
+        }
     }
 
     pub fn iter(&self) -> impl Iterator<Item = Ins<'_>> {
@@ -92,7 +118,10 @@ impl Module {
     }
 
     fn stage(&self) -> String {
-        let model = self.iter().find(|i| i.name == "OpEntryPoint").and_then(|i| i.o.first().copied());
+        let model = self
+            .iter()
+            .find(|i| i.name == "OpEntryPoint")
+            .and_then(|i| i.o.first().copied());
         match model {
             Some(0) => "vs",
             Some(1) => "hs",
@@ -107,7 +136,10 @@ impl Module {
 }
 
 pub(crate) fn inst_info(op: u16) -> Option<&'static Inst> {
-    INSTS.binary_search_by_key(&op, |i| i.op).ok().map(|k| &INSTS[k])
+    INSTS
+        .binary_search_by_key(&op, |i| i.op)
+        .ok()
+        .map(|k| &INSTS[k])
 }
 
 pub(crate) fn enum_kind(kind: &str) -> Option<&'static EnumKind> {
@@ -116,7 +148,10 @@ pub(crate) fn enum_kind(kind: &str) -> Option<&'static EnumKind> {
 
 pub(crate) fn enumerant(kind: &str, value: u32) -> Option<&'static Enumerant> {
     let e = enum_kind(kind)?;
-    e.values.binary_search_by_key(&value, |v| v.value).ok().map(|k| &e.values[k])
+    e.values
+        .binary_search_by_key(&value, |v| v.value)
+        .ok()
+        .map(|k| &e.values[k])
 }
 
 pub(crate) fn enum_name(kind: &str, value: u32) -> String {
@@ -139,7 +174,11 @@ pub(crate) fn string_at(w: &[u32]) -> (String, usize) {
 
 /// The `OpName`s of a module (id -> text as written).
 pub(crate) fn debug_names(m: &Module) -> HashMap<u32, String> {
-    m.iter().filter(|i| i.name == "OpName" && !i.o.is_empty()).map(|i| (i.o[0], string_at(&i.o[1..]).0)).filter(|(_, s)| !s.is_empty()).collect()
+    m.iter()
+        .filter(|i| i.name == "OpName" && !i.o.is_empty())
+        .map(|i| (i.o[0], string_at(&i.o[1..]).0))
+        .filter(|(_, s)| !s.is_empty())
+        .collect()
 }
 
 /// Names that the text uses outside the braces where they are declared.  The structuring of a decompiler can go wrong silently, in a
@@ -157,13 +196,18 @@ pub fn scope_errors(text: &str) -> Vec<String> {
         let mut rest = code;
         while let Some(k) = rest.find(|c: char| c.is_alphanumeric() || c == '_') {
             let tail = &rest[k..];
-            let n = tail.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(tail.len());
+            let n = tail
+                .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .unwrap_or(tail.len());
             let word = &tail[..n];
             let spaced = k > 0 && rest[..k].chars().all(|c| c == ' ');
             let member = k > 0 && rest[..k].ends_with('.');
-            let compiler = word.len() > 1 && word.starts_with('_') && word[1..].chars().all(|c| c.is_ascii_digit());
+            let compiler = word.len() > 1
+                && word.starts_with('_')
+                && word[1..].chars().all(|c| c.is_ascii_digit());
             if compiler && !member {
-                let declares = spaced && !prev.is_empty() && !matches!(prev, "return" | "case" | "goto");
+                let declares =
+                    spaced && !prev.is_empty() && !matches!(prev, "return" | "case" | "goto");
                 if declares {
                     scopes.last_mut().unwrap().insert(word);
                 } else if !scopes.iter().any(|s| s.contains(word)) {

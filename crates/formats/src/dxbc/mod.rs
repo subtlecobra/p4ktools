@@ -59,7 +59,8 @@ pub(crate) fn stage_name(s: u32) -> &'static str {
 }
 
 fn u32_at(d: &[u8], o: usize) -> Option<u32> {
-    d.get(o..o.checked_add(4)?).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    d.get(o..o.checked_add(4)?)
+        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
 
 /// Chunk table: (fourcc, payload).
@@ -85,7 +86,11 @@ fn chunks<'a>(data: &'a [u8], warnings: &mut Vec<String>) -> Result<Chunks<'a>, 
         let start = off + 8;
         let mut end = start.saturating_add(size as usize);
         if end > data.len() {
-            warnings.push(format!("chunk {} ({}) is truncated", i, String::from_utf8_lossy(tag)));
+            warnings.push(format!(
+                "chunk {} ({}) is truncated",
+                i,
+                String::from_utf8_lossy(tag)
+            ));
             end = data.len();
         }
         if start > end {
@@ -97,7 +102,10 @@ fn chunks<'a>(data: &'a [u8], warnings: &mut Vec<String>) -> Result<Chunks<'a>, 
 }
 
 fn sig_comment(title: &str, sig: &[SigElem]) -> String {
-    let mut s = format!("//\n// {}\n//\n// Name                 Index   Mask Register SysValue  Format   Used\n", title);
+    let mut s = format!(
+        "//\n// {}\n//\n// Name                 Index   Mask Register SysValue  Format   Used\n",
+        title
+    );
     for e in sig {
         let fmt = match e.ctype {
             1 => "uint",
@@ -105,16 +113,30 @@ fn sig_comment(title: &str, sig: &[SigElem]) -> String {
             3 => "float",
             _ => "?",
         };
-        let m: String = (0..4).filter(|c| e.mask & (1 << c) != 0).map(|c| ['x', 'y', 'z', 'w'][c]).collect();
-        let used: String = (0..4).filter(|c| e.rw & (1 << c) != 0).map(|c| ['x', 'y', 'z', 'w'][c]).collect();
-        let reg = if e.reg == u32::MAX { "oDepth".to_string() } else { format!("{}", e.reg) };
+        let m: String = (0..4)
+            .filter(|c| e.mask & (1 << c) != 0)
+            .map(|c| ['x', 'y', 'z', 'w'][c])
+            .collect();
+        let used: String = (0..4)
+            .filter(|c| e.rw & (1 << c) != 0)
+            .map(|c| ['x', 'y', 'z', 'w'][c])
+            .collect();
+        let reg = if e.reg == u32::MAX {
+            "oDepth".to_string()
+        } else {
+            format!("{}", e.reg)
+        };
         s.push_str(&format!(
             "// {:<20} {:>5}   {:<4} {:>8} {:<9} {:<7} {}\n",
             e.name,
             e.index,
             m,
             reg,
-            if e.sysval == 0 { "NONE".to_string() } else { disasm::sysval_name(e.sysval).to_string() },
+            if e.sysval == 0 {
+                "NONE".to_string()
+            } else {
+                disasm::sysval_name(e.sysval).to_string()
+            },
             fmt,
             used
         ));
@@ -128,9 +150,18 @@ fn rdef_comment(r: &Rdef) -> String {
         s.push_str(&format!("//\n// Generator: {}\n", r.creator));
     }
     for cb in &r.cbuffers {
-        s.push_str(&format!("//\n// cbuffer {} // {} bytes\n// {{\n", cb.name, cb.size));
+        s.push_str(&format!(
+            "//\n// cbuffer {} // {} bytes\n// {{\n",
+            cb.name, cb.size
+        ));
         for v in &cb.vars {
-            s.push_str(&format!("//   {} {}; // Offset: {} Size: {}\n", hlsl::type_decl(&v.ty), v.name, v.offset, v.size));
+            s.push_str(&format!(
+                "//   {} {}; // Offset: {} Size: {}\n",
+                hlsl::type_decl(&v.ty),
+                v.name,
+                v.offset,
+                v.size
+            ));
         }
         s.push_str("// }\n");
     }
@@ -140,11 +171,29 @@ fn rdef_comment(r: &Rdef) -> String {
             s.push_str(&format!(
                 "// {:<22} {:<6} {:<7} {:<5} {:>4} {:>8}\n",
                 b.name,
-                ["cbuffer", "tbuffer", "texture", "sampler", "UAV", "structured", "UAV_struct", "byteaddr", "UAV_byteaddr", "append", "consume", "counter"]
-                    .get(b.kind as usize)
-                    .unwrap_or(&"?"),
+                [
+                    "cbuffer",
+                    "tbuffer",
+                    "texture",
+                    "sampler",
+                    "UAV",
+                    "structured",
+                    "UAV_struct",
+                    "byteaddr",
+                    "UAV_byteaddr",
+                    "append",
+                    "consume",
+                    "counter"
+                ]
+                .get(b.kind as usize)
+                .unwrap_or(&"?"),
                 disasm::ret_name(b.ret),
-                ["NA", "buf", "1d", "1darr", "2d", "2darr", "2dms", "2dmsarr", "3d", "cube", "cubearr", "bufex"].get(b.dim as usize).unwrap_or(&"?"),
+                [
+                    "NA", "buf", "1d", "1darr", "2d", "2darr", "2dms", "2dmsarr", "3d", "cube",
+                    "cubearr", "bufex"
+                ]
+                .get(b.dim as usize)
+                .unwrap_or(&"?"),
                 b.bind_point,
                 b.bind_count
             ));
@@ -196,11 +245,30 @@ fn decode_inner(data: &[u8]) -> Result<DxbcShader, String> {
     if total >= 2 && total <= ndw {
         ndw = total;
     } else {
-        warnings.push(format!("declared program length {} does not fit the chunk ({} dwords)", total, ndw));
+        warnings.push(format!(
+            "declared program length {} does not fit the chunk ({} dwords)",
+            total, ndw
+        ));
     }
-    let toks: Vec<u32> = sh.as_chunks::<4>().0.iter().take(ndw).skip(2).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+    let toks: Vec<u32> = sh
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .take(ndw)
+        .skip(2)
+        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .collect();
     let instrs = ops::decode_program(&toks, &mut warnings);
-    let prog = Program { stage, major, minor, instrs, rdef, isg, osg, psg };
+    let prog = Program {
+        stage,
+        major,
+        minor,
+        instrs,
+        rdef,
+        isg,
+        osg,
+        psg,
+    };
 
     let model = format!("{}_{}", major, minor);
     let mut header = String::new();
@@ -220,7 +288,13 @@ fn decode_inner(data: &[u8]) -> Result<DxbcShader, String> {
     header.push_str(&format!("//\n{}_{}_{}", stage_name(stage), major, minor));
     let disassembly = disasm::disasm_program(&prog.instrs, &header);
     let hl = hlsl::decompile(&prog, &mut warnings);
-    Ok(DxbcShader { stage: stage_name(stage).to_string(), model, disassembly, hlsl: hl, warnings })
+    Ok(DxbcShader {
+        stage: stage_name(stage).to_string(),
+        model,
+        disassembly,
+        hlsl: hl,
+        warnings,
+    })
 }
 
 /// Decode a DXBC blob (`data` starts at the "DXBC" magic). Never panics: internal failures come back as `Err`.

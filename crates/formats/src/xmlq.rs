@@ -17,7 +17,10 @@ pub fn parse_any(data: &[u8]) -> Result<Element> {
 pub fn findall<'a>(e: &'a Element, path: &str) -> Vec<&'a Element> {
     let mut cur = vec![e];
     for step in path.split('/') {
-        cur = cur.iter().flat_map(|x| x.children.iter().filter(move |c| c.tag == step)).collect();
+        cur = cur
+            .iter()
+            .flat_map(|x| x.children.iter().filter(move |c| c.tag == step))
+            .collect();
     }
     cur
 }

@@ -31,7 +31,9 @@ const NULL: u32 = 0xFFFF_FFFF;
 
 fn guid_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").unwrap())
+    R.get_or_init(|| {
+        Regex::new(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").unwrap()
+    })
 }
 
 pub fn is_guid(s_: &str) -> bool {
@@ -39,7 +41,12 @@ pub fn is_guid(s_: &str) -> bool {
 }
 
 pub fn norm_path(p: &str) -> String {
-    p.replace('\\', "/").to_lowercase().split('/').filter(|s| !s.is_empty()).collect::<Vec<_>>().join("/")
+    p.replace('\\', "/")
+        .to_lowercase()
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// Sorted, searchable view of the record table.  Build with `DcbNav::new(dcb)`; all methods are read-only afterwards.
@@ -68,7 +75,10 @@ pub struct DcbNav<'a> {
 impl<'a> DcbNav<'a> {
     pub fn new(d: &'a Dcb) -> Self {
         let n = d.n_rec;
-        let recs: Vec<_> = (0..n).into_par_iter().map(|i| d.record(i).expect("record")).collect();
+        let recs: Vec<_> = (0..n)
+            .into_par_iter()
+            .map(|i| d.record(i).expect("record"))
+            .collect();
         let names: Vec<String> = recs.iter().map(|r| r.name.clone()).collect();
         let files: Vec<String> = recs.iter().map(|r| r.file.clone()).collect();
         let sidx: Vec<usize> = recs.iter().map(|r| r.struct_idx as usize).collect();
@@ -137,7 +147,11 @@ impl<'a> DcbNav<'a> {
         if let Some(&i) = self.by_guid.get(&key.to_lowercase()) {
             return Some(i);
         }
-        if let Some(ids) = self.by_name.get(key).or_else(|| self.by_lname.get(&key.to_lowercase())) {
+        if let Some(ids) = self
+            .by_name
+            .get(key)
+            .or_else(|| self.by_lname.get(&key.to_lowercase()))
+        {
             return ids.first().copied();
         }
         match self.by_file.get(&norm_path(key)) {
@@ -170,7 +184,9 @@ impl<'a> DcbNav<'a> {
                             .record_root(i)
                             .ok()
                             .and_then(|(_, inst)| self.d.read_instance(si, inst, 0, 0).ok())
-                            .and_then(|v| v.get("tagName").and_then(|x| x.as_str().map(str::to_owned)));
+                            .and_then(|v| {
+                                v.get("tagName").and_then(|x| x.as_str().map(str::to_owned))
+                            });
                         if let Some(nm) = nm.filter(|n| !n.is_empty()) {
                             let k = format!("Tag.{}", nm);
                             let p = *pos.entry(k.clone()).or_insert_with(|| {
@@ -196,11 +212,17 @@ impl<'a> DcbNav<'a> {
 
     /// How a reference to record `i` is written in the XML: its alias if it has one, else its name.
     pub fn ref_text(&self, i: usize) -> String {
-        self.aliases().0.get(&i).cloned().unwrap_or_else(|| self.names[i].clone())
+        self.aliases()
+            .0
+            .get(&i)
+            .cloned()
+            .unwrap_or_else(|| self.names[i].clone())
     }
 
     pub fn same_file(&self, i: usize) -> Vec<usize> {
-        self.by_file.get(&self.lfiles[i]).map_or(vec![], |v| v.iter().copied().filter(|&j| j != i).collect())
+        self.by_file
+            .get(&self.lfiles[i])
+            .map_or(vec![], |v| v.iter().copied().filter(|&j| j != i).collect())
     }
 
     // ---- folder tree
@@ -212,7 +234,11 @@ impl<'a> DcbNav<'a> {
         if let Some(v) = self.ls_cache.lock().unwrap().get(&path) {
             return v.clone();
         }
-        let prefix = if path.is_empty() { String::new() } else { format!("{}/", path) };
+        let prefix = if path.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", path)
+        };
         let keys = &self.keys;
         let lo = keys.partition_point(|k| k.as_str() < prefix.as_str());
         let top = format!("{}\u{10ffff}", prefix);
@@ -233,7 +259,14 @@ impl<'a> DcbNav<'a> {
                 let stop = format!("{}{}/\u{10ffff}", prefix, seg);
                 let end = pos + keys[pos..hi].partition_point(|k| k.as_str() <= stop.as_str());
                 let f = &self.files[self.order[pos]];
-                let disp: String = f.chars().skip(plen).collect::<String>().split('/').next().unwrap_or("").to_string();
+                let disp: String = f
+                    .chars()
+                    .skip(plen)
+                    .collect::<String>()
+                    .split('/')
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
                 folders.push((disp, end - pos));
                 pos = end;
             } else {
@@ -257,7 +290,12 @@ impl<'a> DcbNav<'a> {
         folders.sort_by_key(|f| f.0.to_lowercase());
         let recs = &ch.1;
         let total = folders.len() + recs.len();
-        let fl: Vec<Value> = folders.iter().skip(offset).take(limit).map(|(n, c)| json!({"name": n, "count": c})).collect();
+        let fl: Vec<Value> = folders
+            .iter()
+            .skip(offset)
+            .take(limit)
+            .map(|(n, c)| json!({"name": n, "count": c}))
+            .collect();
         let take = limit.saturating_sub(fl.len());
         let start = offset.saturating_sub(folders.len());
         let rl: Vec<Value> = recs
@@ -287,7 +325,10 @@ impl<'a> DcbNav<'a> {
                 continue;
             }
             let ch = self.children(&out.join("/"));
-            let hit = ch.0.iter().find(|f| f.0.to_lowercase() == seg).map(|f| f.0.clone());
+            let hit =
+                ch.0.iter()
+                    .find(|f| f.0.to_lowercase() == seg)
+                    .map(|f| f.0.clone());
             out.push(hit.unwrap_or_else(|| seg.to_string()));
         }
         out.join("/")
@@ -321,12 +362,21 @@ impl<'a> DcbNav<'a> {
             return Some(i);
         }
         let low = name.to_lowercase();
-        self.d.struct_names().iter().filter(|(k, _)| k.to_lowercase() == low).map(|(_, v)| *v).min()
+        self.d
+            .struct_names()
+            .iter()
+            .filter(|(k, _)| k.to_lowercase() == low)
+            .map(|(_, v)| *v)
+            .min()
     }
 
     pub fn types(&self, q: &str, limit: usize) -> Value {
         let q = q.trim().to_lowercase();
-        let out: Vec<&Value> = self.type_counts().iter().filter(|t| q.is_empty() || s(&t["name"]).to_lowercase().contains(&q)).collect();
+        let out: Vec<&Value> = self
+            .type_counts()
+            .iter()
+            .filter(|t| q.is_empty() || s(&t["name"]).to_lowercase().contains(&q))
+            .collect();
         json!({"total": out.len(), "types": out.into_iter().take(limit).collect::<Vec<_>>()})
     }
 
@@ -342,10 +392,19 @@ impl<'a> DcbNav<'a> {
         }
         let mut groups = vec![];
         for &st in chain.iter().rev() {
-            let props: Vec<Value> = d.own_props(st).ok()?.iter().map(|p| self.describe_prop(&p.name, p.s, p.t, p.c)).collect();
-            groups.push(json!({"struct": d.struct_name(st).ok()?, "own": st == si, "props": props}));
+            let props: Vec<Value> = d
+                .own_props(st)
+                .ok()?
+                .iter()
+                .map(|p| self.describe_prop(&p.name, p.s, p.t, p.c))
+                .collect();
+            groups
+                .push(json!({"struct": d.struct_name(st).ok()?, "own": st == si, "props": props}));
         }
-        let mut kids: Vec<String> = (0..d.n_struct).filter(|&k| d.struct_def(k).is_ok_and(|x| x.parent == si as i32)).map(|k| d.struct_name(k).unwrap().to_string()).collect();
+        let mut kids: Vec<String> = (0..d.n_struct)
+            .filter(|&k| d.struct_def(k).is_ok_and(|x| x.parent == si as i32))
+            .map(|k| d.struct_name(k).unwrap().to_string())
+            .collect();
         kids.sort_by_key(|k| k.to_lowercase());
         // stable sort by lower-case text
         let rec_count = self.sidx.iter().filter(|&&x| x == si).count();
@@ -363,7 +422,9 @@ impl<'a> DcbNav<'a> {
         let array = c != CONV_SINGLE;
         let mut out = json!({"name": name, "base": base, "array": array, "conv": c, "target": null, "targetKind": null, "values": null});
         let mut text = base.clone();
-        if matches!(t, dcb::T_CLASS | dcb::T_STRONG | dcb::T_WEAK | dcb::T_REF) && (s_ as usize) < d.n_struct {
+        if matches!(t, dcb::T_CLASS | dcb::T_STRONG | dcb::T_WEAK | dcb::T_REF)
+            && (s_ as usize) < d.n_struct
+        {
             let tn = d.struct_name(s_ as usize).unwrap().to_string();
             out["target"] = json!(tn);
             out["targetKind"] = json!("struct");
@@ -390,27 +451,67 @@ impl<'a> DcbNav<'a> {
     /// 'all' = name + path + GUID), optionally restricted to a struct type (exact name, else a substring of it).  Best matches first: exact
     /// short name, prefix of the short name, prefix of the name, name contains, then the rest by path.
     pub fn search(&self, q: &str, field: &str, type_: &str, offset: usize, limit: usize) -> Value {
-        let terms: Vec<String> = q.to_lowercase().split_whitespace().map(str::to_owned).collect();
+        let terms: Vec<String> = q
+            .to_lowercase()
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
         let mut ids: Vec<usize> = (0..self.n).collect();
         let tq = type_.trim().to_lowercase();
         if !tq.is_empty() {
             let mut seen: Vec<usize> = self.sidx.clone();
             seen.sort_unstable();
             seen.dedup();
-            let exact: Vec<usize> = seen.iter().copied().filter(|&si| self.d.struct_name(si).is_ok_and(|n| n.to_lowercase() == tq)).collect();
-            let want: Vec<usize> = if exact.is_empty() { seen.iter().copied().filter(|&si| self.d.struct_name(si).is_ok_and(|n| n.to_lowercase().contains(&tq))).collect() } else { exact };
+            let exact: Vec<usize> = seen
+                .iter()
+                .copied()
+                .filter(|&si| self.d.struct_name(si).is_ok_and(|n| n.to_lowercase() == tq))
+                .collect();
+            let want: Vec<usize> = if exact.is_empty() {
+                seen.iter()
+                    .copied()
+                    .filter(|&si| {
+                        self.d
+                            .struct_name(si)
+                            .is_ok_and(|n| n.to_lowercase().contains(&tq))
+                    })
+                    .collect()
+            } else {
+                exact
+            };
             ids.retain(|i| want.contains(&self.sidx[*i]));
         }
-        if terms.len() == 1 && guid_re().is_match(&terms[0]) && (field == "all" || field == "guid") {
-            let hit = self.by_guid.get(&terms[0]).copied().filter(|i| tq.is_empty() || ids.contains(i));
+        if terms.len() == 1 && guid_re().is_match(&terms[0]) && (field == "all" || field == "guid")
+        {
+            let hit = self
+                .by_guid
+                .get(&terms[0])
+                .copied()
+                .filter(|i| tq.is_empty() || ids.contains(i));
             return self.page(&hit.into_iter().collect::<Vec<_>>(), offset, limit);
         }
         for t in &terms {
             ids = match field {
-                "name" => ids.into_iter().filter(|&i| self.lnames[i].contains(t.as_str())).collect(),
-                "file" => ids.into_iter().filter(|&i| self.lfiles[i].contains(t.as_str())).collect(),
-                "guid" => ids.into_iter().filter(|&i| self.guids[i].contains(t.as_str())).collect(),
-                _ => ids.into_iter().filter(|&i| self.lnames[i].contains(t.as_str()) || self.lfiles[i].contains(t.as_str()) || self.guids[i].contains(t.as_str())).collect(),
+                "name" => ids
+                    .into_iter()
+                    .filter(|&i| self.lnames[i].contains(t.as_str()))
+                    .collect(),
+                "file" => ids
+                    .into_iter()
+                    .filter(|&i| self.lfiles[i].contains(t.as_str()))
+                    .collect(),
+                "guid" => ids
+                    .into_iter()
+                    .filter(|&i| self.guids[i].contains(t.as_str()))
+                    .collect(),
+                _ => ids
+                    .into_iter()
+                    .filter(|&i| {
+                        self.lnames[i].contains(t.as_str())
+                            || self.lfiles[i].contains(t.as_str())
+                            || self.guids[i].contains(t.as_str())
+                    })
+                    .collect(),
             };
         }
         let mut hits = ids;
@@ -432,11 +533,19 @@ impl<'a> DcbNav<'a> {
                 }
             };
             let mut sc: Vec<(u8, usize)> = hits.iter().map(|&i| (score(i), i)).collect();
-            sc.sort_by(|a, b| (a.0, &self.lfiles[a.1], &self.lnames[a.1]).cmp(&(b.0, &self.lfiles[b.1], &self.lnames[b.1])));
+            sc.sort_by(|a, b| {
+                (a.0, &self.lfiles[a.1], &self.lnames[a.1]).cmp(&(
+                    b.0,
+                    &self.lfiles[b.1],
+                    &self.lnames[b.1],
+                ))
+            });
             hits = sc.into_iter().map(|x| x.1).collect();
             return self.page(&hits, offset, limit);
         }
-        hits.sort_by(|&a, &b| (&self.lfiles[a], &self.lnames[a]).cmp(&(&self.lfiles[b], &self.lnames[b])));
+        hits.sort_by(|&a, &b| {
+            (&self.lfiles[a], &self.lnames[a]).cmp(&(&self.lfiles[b], &self.lnames[b]))
+        });
         self.page(&hits, offset, limit)
     }
 
@@ -470,8 +579,21 @@ pub fn scan_references(nav: &DcbNav) -> HashMap<usize, Vec<u32>> {
     }
     // per struct: (first instance offset, size) and the walk plan, resolved once
     let ns = d.n_struct;
-    let base: Vec<Option<(usize, usize)>> = (0..ns).map(|si| d.instance_base(si).and_then(|(b, _)| d.struct_size(si).ok().map(|sz| (b, sz)))).collect();
-    let plans: Vec<Vec<(WalkKind, usize, usize)>> = (0..ns).map(|si| if base[si].is_some() { d.walk_plan(si).unwrap_or_default() } else { vec![] }).collect();
+    let base: Vec<Option<(usize, usize)>> = (0..ns)
+        .map(|si| {
+            d.instance_base(si)
+                .and_then(|(b, _)| d.struct_size(si).ok().map(|sz| (b, sz)))
+        })
+        .collect();
+    let plans: Vec<Vec<(WalkKind, usize, usize)>> = (0..ns)
+        .map(|si| {
+            if base[si].is_some() {
+                d.walk_plan(si).unwrap_or_default()
+            } else {
+                vec![]
+            }
+        })
+        .collect();
     let ref_off = d.array_base(dcb::T_REF).unwrap();
     let strong_off = d.array_base(dcb::T_STRONG).unwrap();
     let weak_off = d.array_base(dcb::T_WEAK).unwrap();
@@ -479,8 +601,12 @@ pub fn scan_references(nav: &DcbNav) -> HashMap<usize, Vec<u32>> {
     let found: Vec<Vec<u32>> = (0..d.n_rec)
         .into_par_iter()
         .map(|i| {
-            let Ok((si, inst)) = d.record_root(i) else { return vec![] };
-            let Some(Some((b0, sz0))) = base.get(si) else { return vec![] };
+            let Ok((si, inst)) = d.record_root(i) else {
+                return vec![];
+            };
+            let Some(Some((b0, sz0))) = base.get(si) else {
+                return vec![];
+            };
             let mut found: Vec<u32> = vec![];
             let mut stack: Vec<(usize, usize)> = vec![(si, b0 + inst * sz0)];
             let push_strong = |stack: &mut Vec<(usize, usize)>, a: u32, b: u32| {
@@ -498,13 +624,16 @@ pub fn scan_references(nav: &DcbNav) -> HashMap<usize, Vec<u32>> {
                     let o = off + po;
                     match kind {
                         WalkKind::Ref => {
-                            if let Some(&t) = gmap.get(&<[u8; 16]>::try_from(&m[o + 4..o + 20]).unwrap()) {
+                            if let Some(&t) =
+                                gmap.get(&<[u8; 16]>::try_from(&m[o + 4..o + 20]).unwrap())
+                            {
                                 found.push(t as u32);
                             }
                         }
                         WalkKind::Strong => push_strong(&mut stack, u32at(o), u32at(o + 4)),
                         WalkKind::Weak => {
-                            if let Some(&t) = roots.get(&(u32at(o) as usize, u32at(o + 4) as usize)) {
+                            if let Some(&t) = roots.get(&(u32at(o) as usize, u32at(o + 4) as usize))
+                            {
                                 found.push(t as u32);
                             }
                         }
@@ -524,7 +653,9 @@ pub fn scan_references(nav: &DcbNav) -> HashMap<usize, Vec<u32>> {
                                 WalkKind::Refs => {
                                     for k in 0..cnt {
                                         let q = ref_off + (first + k) * 20;
-                                        if let Some(&t) = gmap.get(&<[u8; 16]>::try_from(&m[q + 4..q + 20]).unwrap()) {
+                                        if let Some(&t) = gmap
+                                            .get(&<[u8; 16]>::try_from(&m[q + 4..q + 20]).unwrap())
+                                        {
                                             found.push(t as u32);
                                         }
                                     }
@@ -532,7 +663,9 @@ pub fn scan_references(nav: &DcbNav) -> HashMap<usize, Vec<u32>> {
                                 WalkKind::Weaks => {
                                     for k in 0..cnt {
                                         let q = weak_off + (first + k) * 8;
-                                        if let Some(&t) = roots.get(&(u32at(q) as usize, u32at(q + 4) as usize)) {
+                                        if let Some(&t) =
+                                            roots.get(&(u32at(q) as usize, u32at(q + 4) as usize))
+                                        {
                                             found.push(t as u32);
                                         }
                                     }
@@ -573,7 +706,10 @@ impl BackRefs {
     pub fn compute(nav: &DcbNav) -> BackRefs {
         let t0 = std::time::Instant::now();
         let data = scan_references(nav);
-        BackRefs { data, seconds: t0.elapsed().as_secs_f64() }
+        BackRefs {
+            data,
+            seconds: t0.elapsed().as_secs_f64(),
+        }
     }
 
     /// The index in the disk cache's binary form (`codec`), keys sorted so equal data gives equal bytes.
@@ -612,7 +748,13 @@ impl BackRefs {
 }
 
 /// `/dcb/api/refs`: `{phase, progress, error, seconds, total, offset, records}` for record `rec`.
-pub fn refs_page(nav: &DcbNav, refs: &BackRefs, rec: &str, offset: usize, limit: usize) -> Option<Value> {
+pub fn refs_page(
+    nav: &DcbNav,
+    refs: &BackRefs,
+    rec: &str,
+    offset: usize,
+    limit: usize,
+) -> Option<Value> {
     let i = nav.find(rec)?;
     let ids = refs.get(i);
     let mut out = refs.status();

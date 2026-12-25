@@ -36,8 +36,14 @@ pub fn port_row(p: &Port) -> Value {
 pub fn worn_facts(stats: &ItemStats, cls: &str) -> Value {
     let ports: Vec<Value> = swaps::item_ports(stats, cls)
         .iter()
-        .filter(|(_, p)| p.flags.contains("body_attach") || p.name.to_lowercase().starts_with("weapon_attach_hand") || p.flags.contains("inventoryinternalonly"))
-        .filter(|(_, p)| !p.types.is_empty() && !p.types.iter().all(|(t, _)| t.starts_with("Char_")))
+        .filter(|(_, p)| {
+            p.flags.contains("body_attach")
+                || p.name.to_lowercase().starts_with("weapon_attach_hand")
+                || p.flags.contains("inventoryinternalonly")
+        })
+        .filter(|(_, p)| {
+            !p.types.is_empty() && !p.types.iter().all(|(t, _)| t.starts_with("Char_"))
+        })
         .map(|(_, p)| port_row(p))
         .collect();
     let (cap, dim) = match stats.record(cls, 8) {
@@ -51,7 +57,16 @@ pub fn worn_facts(stats: &ItemStats, cls: &str) -> Value {
 /// too but not pens): left out of the catalogue.  EMPIRICAL names.
 pub fn is_junk(cls: &str) -> bool {
     let l = cls.to_lowercase();
-    ["template", "_test", "test_", "miningbase", "keycard", "hackingchip"].iter().any(|k| l.contains(k))
+    [
+        "template",
+        "_test",
+        "test_",
+        "miningbase",
+        "keycard",
+        "hackingchip",
+    ]
+    .iter()
+    .any(|k| l.contains(k))
 }
 
 /// The kind of carried thing a record is, from its AttachDef: `grenade`, `consumable` or `mining` (a mining gadget), else None.
@@ -67,12 +82,19 @@ pub fn kind_of(ty: &str, sub: &str) -> Option<&'static str> {
 /// Catalogue rows `{cls, name, manufacturer, kind, type, subtype, size, vol (uSCU), dim [x, y, z]}` of every grenade, consumable and mining gadget.
 /// Only the folders that hold them are opened (throwables, consumables, devices).
 pub fn catalog(items: &ItemMaterials, stats: &ItemStats) -> Vec<Value> {
-    let Some(d) = items.datacore() else { return vec![] };
+    let Some(d) = items.datacore() else {
+        return vec![];
+    };
     let names: Vec<(String, usize)> = ordered_names(items, RECORD)
         .into_iter()
         .filter(|(_, i)| {
-            let f = d.record_file(*i).map(|f| f.to_lowercase()).unwrap_or_default();
-            f.contains("/scitem/weapons/throwable") || f.contains("/scitem/consumables") || f.contains("/scitem/weapons/devices")
+            let f = d
+                .record_file(*i)
+                .map(|f| f.to_lowercase())
+                .unwrap_or_default();
+            f.contains("/scitem/weapons/throwable")
+                || f.contains("/scitem/consumables")
+                || f.contains("/scitem/weapons/devices")
         })
         .collect();
     let mut rows: Vec<Value> = names
@@ -105,7 +127,12 @@ pub fn catalog(items: &ItemMaterials, stats: &ItemStats) -> Vec<Value> {
             Some(row)
         })
         .collect();
-    rows.sort_by(|a, b| s(&a["kind"]).cmp(s(&b["kind"])).then(s(&a["name"]).cmp(s(&b["name"]))).then(s(&a["cls"]).cmp(s(&b["cls"]))));
+    rows.sort_by(|a, b| {
+        s(&a["kind"])
+            .cmp(s(&b["kind"]))
+            .then(s(&a["name"]).cmp(s(&b["name"])))
+            .then(s(&a["cls"]).cmp(s(&b["cls"])))
+    });
     rows
 }
 
@@ -127,7 +154,10 @@ pub struct Grip {
 /// INFERRED: that this null test means "two-handed" in play terms (the engine only names the mechanism).
 pub fn grips_of(data: &Value) -> Option<Vec<Grip>> {
     let c = comp(data, "SEntityComponentCarryableParams");
-    let list: Vec<&Value> = arr(g(g(c, "gripData"), "grips")).iter().filter(|x| truthy(x)).collect();
+    let list: Vec<&Value> = arr(g(g(c, "gripData"), "grips"))
+        .iter()
+        .filter(|x| truthy(x))
+        .collect();
     if list.is_empty() {
         return None;
     }
@@ -157,7 +187,9 @@ pub fn hands_json(data: &Value) -> Option<Value> {
     let grips = grips_of(data)?;
     let hands = hands_of(&grips)?;
     let mixed = grips.iter().any(|x| x.off != grips[0].off);
-    Some(json!({"hands": hands, "grips": grips.iter().map(|x| json!({"hand": x.hand, "off": x.off})).collect::<Vec<_>>(), "mixed": mixed}))
+    Some(
+        json!({"hands": hands, "grips": grips.iter().map(|x| json!({"hand": x.hand, "off": x.off})).collect::<Vec<_>>(), "mixed": mixed}),
+    )
 }
 
 #[cfg(test)]
@@ -185,13 +217,25 @@ mod tests {
 
     #[test]
     fn port_row_shape() {
-        let p = Port::new("wep_sidearm", "body_attach nophys", 1, 1, &[("WeaponPersonal".into(), vec!["Small".into()])], "", "");
+        let p = Port::new(
+            "wep_sidearm",
+            "body_attach nophys",
+            1,
+            1,
+            &[("WeaponPersonal".into(), vec!["Small".into()])],
+            "",
+            "",
+        );
         let r = port_row(&p);
         assert_eq!(r["name"], "wep_sidearm");
         assert_eq!(r["types"][0][0], "WeaponPersonal");
         assert_eq!(r["types"][0][1][0], "small");
         assert_eq!(r["min"], 1);
-        assert!(r["flags"].as_array().unwrap().iter().any(|x| x == "body_attach"));
+        assert!(r["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x == "body_attach"));
     }
 
     fn synth(grips: Value) -> Value {
@@ -233,18 +277,34 @@ mod tests {
     #[test]
     fn real_archive_grip_survey() {
         use std::collections::BTreeMap;
-        let Ok(path) = std::env::var("P4K_PATH") else { return };
-        let Ok(p4k) = p4k::P4k::open(std::path::Path::new(&path)) else { return };
-        let Ok(items) = ItemMaterials::load(&p4k) else { return };
+        let Ok(path) = std::env::var("P4K_PATH") else {
+            return;
+        };
+        let Ok(p4k) = p4k::P4k::open(std::path::Path::new(&path)) else {
+            return;
+        };
+        let Ok(items) = ItemMaterials::load(&p4k) else {
+            return;
+        };
         let Some(d) = items.datacore() else { return };
         let mut tally: BTreeMap<String, [usize; 4]> = BTreeMap::new(); // one, two, uncarryable, mixed
         for (k, i) in ordered_names(&items, RECORD) {
-            let f = d.record_file(i).map(|f| f.to_lowercase()).unwrap_or_default();
-            if !(f.contains("/scitem/weapons/fps_weapons") || f.contains("/scitem/weapons/throwable") || f.contains("/scitem/consumables") || f.contains("/scitem/weapons/devices")) || is_junk(&k) {
+            let f = d
+                .record_file(i)
+                .map(|f| f.to_lowercase())
+                .unwrap_or_default();
+            if !(f.contains("/scitem/weapons/fps_weapons")
+                || f.contains("/scitem/weapons/throwable")
+                || f.contains("/scitem/consumables")
+                || f.contains("/scitem/weapons/devices"))
+                || is_junk(&k)
+            {
                 continue;
             }
             let Ok(rec) = d.record(i) else { continue };
-            let Ok(data) = d.record_data(&rec, 4) else { continue };
+            let Ok(data) = d.record_data(&rec, 4) else {
+                continue;
+            };
             let data = data.to_json();
             let att = g(comp(&data, "SAttachableComponentParams"), "AttachDef");
             if !truthy(att) {
@@ -261,7 +321,10 @@ mod tests {
             }
         }
         for (k, v) in &tally {
-            eprintln!("{:40} one {:4} two {:4} none {:4} (mixed {})", k, v[0], v[1], v[2], v[3]);
+            eprintln!(
+                "{:40} one {:4} two {:4} none {:4} (mixed {})",
+                k, v[0], v[1], v[2], v[3]
+            );
         }
     }
 }

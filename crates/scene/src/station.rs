@@ -79,7 +79,15 @@ fn sub_re() -> &'static SubRe {
 }
 
 /// Seat classification (one of SUBKINDS).
-pub fn subkind(cls: &str, kind: &str, default_mode: &str, modes: &[String], has_turret: bool, bed: bool, source: &str) -> &'static str {
+pub fn subkind(
+    cls: &str,
+    kind: &str,
+    default_mode: &str,
+    modes: &[String],
+    has_turret: bool,
+    bed: bool,
+    source: &str,
+) -> &'static str {
     let r = sub_re();
     if bed {
         return "bed";
@@ -152,7 +160,16 @@ impl Joint {
     /// A joint for tests in other modules (`tagged` is private).
     #[cfg(test)]
     pub fn for_test(n: &str, tab: Option<Vec<[f64; 3]>>) -> Joint {
-        Joint { n: n.into(), ax: "yaw", speed: 1.0, lo: None, hi: None, rel: None, tab, tagged: false }
+        Joint {
+            n: n.into(),
+            ax: "yaw",
+            speed: 1.0,
+            lo: None,
+            hi: None,
+            rel: None,
+            tab,
+            tagged: false,
+        }
     }
     pub fn to_json(&self) -> Value {
         json!({"n": self.n, "ax": self.ax, "speed": self.speed, "lo": self.lo, "hi": self.hi, "rel": self.rel,
@@ -176,19 +193,41 @@ pub fn turret_spec(tp: &Value) -> Option<TurretSpec> {
         return None;
     }
     let mut ents: Vec<Joint> = vec![];
-    for m in tp.get("movementList").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]) {
+    for m in tp
+        .get("movementList")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+    {
         if !m.is_object() || jstr(m, "jointName").is_empty() {
             continue;
         }
         let tagged = ref_set(m.get("movementTag"));
-        for (ax, key) in [("yaw", "yawAxis"), ("pitch", "pitchAxis"), ("roll", "rollAxis")] {
+        for (ax, key) in [
+            ("yaw", "yawAxis"),
+            ("pitch", "pitchAxis"),
+            ("roll", "rollAxis"),
+        ] {
             let a = match m.get(key) {
                 Some(a) if a.is_object() => a,
                 _ => continue,
             };
-            let lim = a.get("angleLimits").filter(|x| truthy(Some(x))).cloned().unwrap_or(json!({}));
+            let lim = a
+                .get("angleLimits")
+                .filter(|x| truthy(Some(x)))
+                .cloned()
+                .unwrap_or(json!({}));
             let sp = jnum(a, "speed");
-            let mut e = Joint { n: jstr(m, "jointName").to_string(), ax, speed: if sp != 0.0 { sp } else { DEFAULT_SPEED }, lo: None, hi: None, rel: None, tab: None, tagged };
+            let mut e = Joint {
+                n: jstr(m, "jointName").to_string(),
+                ax,
+                speed: if sp != 0.0 { sp } else { DEFAULT_SPEED },
+                lo: None,
+                hi: None,
+                rel: None,
+                tab: None,
+                tagged,
+            };
             if jstr(&lim, "__struct__") == "SCItemTurretCustomAngleLimitParams" {
                 let mut tab: Vec<[f64; 3]> = lim
                     .get("AngleLimits")
@@ -197,12 +236,22 @@ pub fn turret_spec(tp: &Value) -> Option<TurretSpec> {
                     .unwrap_or(&[])
                     .iter()
                     .filter(|x| x.is_object())
-                    .map(|x| [floor_mod(jnum(x, "TurretRotation"), 360.0), jnum(x, "LowestAngle"), jnum(x, "HighestAngle")])
+                    .map(|x| {
+                        [
+                            floor_mod(jnum(x, "TurretRotation"), 360.0),
+                            jnum(x, "LowestAngle"),
+                            jnum(x, "HighestAngle"),
+                        ]
+                    })
                     .collect();
                 tab.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
                 if !tab.is_empty() {
                     let rel = jstr(&lim, "RelativeJointName");
-                    e.rel = if rel.is_empty() { None } else { Some(rel.to_string()) };
+                    e.rel = if rel.is_empty() {
+                        None
+                    } else {
+                        Some(rel.to_string())
+                    };
                     e.lo = Some(tab.iter().map(|t| t[1]).fold(f64::INFINITY, f64::min));
                     e.hi = Some(tab.iter().map(|t| t[2]).fold(f64::NEG_INFINITY, f64::max));
                     e.tab = Some(tab);
@@ -224,14 +273,19 @@ pub fn turret_spec(tp: &Value) -> Option<TurretSpec> {
         let use_ = if untagged.is_empty() { mine } else { untagged };
         joints.extend(use_.into_iter().cloned());
     }
-    let gyro = tp.get("gyroStabilize").and_then(|g| g.get("defaultGyroStabilize"));
+    let gyro = tp
+        .get("gyroStabilize")
+        .and_then(|g| g.get("defaultGyroStabilize"));
     let safety = tp.get("gunFireSafety").cloned().unwrap_or(json!({}));
     Some(TurretSpec {
         style: jstr(tp, "rotationStyle").to_string(),
         joints,
         gyro: truthy(gyro),
         remote: truthy(tp.get("remoteTurret")),
-        fire_angle: safety.get("fireConsentAngleDeg").cloned().filter(|v| !v.is_null()),
+        fire_angle: safety
+            .get("fireConsentAngleDeg")
+            .cloned()
+            .filter(|v| !v.is_null()),
         recenter: truthy(tp.get("recenterIfUnused")),
     })
 }
@@ -258,13 +312,19 @@ impl ResolvedJoint {
     /// The feed form (`n, ax, speed, lo, hi, rel, tab, lead`), without the node index.
     pub fn to_json(&self) -> Value {
         let mut v = self.j.to_json();
-        v.as_object_mut().unwrap().insert("lead".into(), json!(self.lead));
+        v.as_object_mut()
+            .unwrap()
+            .insert("lead".into(), json!(self.lead));
         v
     }
 }
 
 /// Which joints of `spec` exist in a model; `node_names` = {lower case node name: index}, `parents` = {node index: parent index}.
-pub fn resolve_joints(spec: &TurretSpec, node_names: &HashMap<String, usize>, parents: &HashMap<usize, usize>) -> Vec<ResolvedJoint> {
+pub fn resolve_joints(
+    spec: &TurretSpec,
+    node_names: &HashMap<String, usize>,
+    parents: &HashMap<usize, usize>,
+) -> Vec<ResolvedJoint> {
     let chain = |mut i: usize| -> Vec<usize> {
         let mut out = vec![i];
         while let Some(&p) = parents.get(&i) {
@@ -280,7 +340,11 @@ pub fn resolve_joints(spec: &TurretSpec, node_names: &HashMap<String, usize>, pa
             Some(&ni) => ni,
             None => continue,
         };
-        let mut e = ResolvedJoint { j: j.clone(), ni, lead: None };
+        let mut e = ResolvedJoint {
+            j: j.clone(),
+            ni,
+            lead: None,
+        };
         if let Some((lni, ln)) = lead.get(j.ax) {
             if chain(ni).contains(lni) || chain(*lni).contains(&ni) {
                 continue;
@@ -309,8 +373,15 @@ pub fn limit_at(j: &Joint, angles: &HashMap<String, f64>) -> (Option<f64>, Optio
     for w in rows.windows(2) {
         let (a, b) = (w[0], w[1]);
         if a[0] <= r && r <= b[0] {
-            let u = if b[0] == a[0] { 0.0 } else { (r - a[0]) / (b[0] - a[0]) };
-            return (Some(a[1] + (b[1] - a[1]) * u), Some(a[2] + (b[2] - a[2]) * u));
+            let u = if b[0] == a[0] {
+                0.0
+            } else {
+                (r - a[0]) / (b[0] - a[0])
+            };
+            return (
+                Some(a[1] + (b[1] - a[1]) * u),
+                Some(a[2] + (b[2] - a[2]) * u),
+            );
         }
     }
     let l = rows.last().unwrap();
@@ -408,7 +479,11 @@ fn pretty(name: &str) -> String {
     if let Some((_, rest)) = name.split_once('_') {
         name = rest;
     }
-    let s = r.camel1.replace_all(&name.replace('_', " "), "$1 $2").trim().to_string();
+    let s = r
+        .camel1
+        .replace_all(&name.replace('_', " "), "$1 $2")
+        .trim()
+        .to_string();
     let s = r.camel2.replace_all(&s, "$1 $2").to_string();
     let mut ch = s.chars();
     match ch.next() {
@@ -418,7 +493,11 @@ fn pretty(name: &str) -> String {
 }
 
 fn group_of(name: &str) -> &'static str {
-    cmd_re().group.iter().find(|(rx, _)| rx.is_match(name)).map_or("other", |(_, g)| g)
+    cmd_re()
+        .group
+        .iter()
+        .find(|(rx, _)| rx.is_match(name))
+        .map_or("other", |(_, g)| g)
 }
 
 fn norm(n: &str) -> (String, i32) {
@@ -457,7 +536,13 @@ pub fn vehicle_commands(shared: &[Value]) -> Vec<Value> {
             order.push(base.clone());
         }
         let c = ctl.entry(base).or_default();
-        let slot = if sign > 0 { 0 } else if sign < 0 { 1 } else { 2 };
+        let slot = if sign > 0 {
+            0
+        } else if sign < 0 {
+            1
+        } else {
+            2
+        };
         c[slot] = Some(n.clone());
     }
     let mut out = vec![];
@@ -594,7 +679,16 @@ mod tests {
 
     #[test]
     fn commands_pair_and_single() {
-        let names: Vec<Value> = ["Weapons_On", "Weapons_Off", "OpenAllDoors", "Dummy_x", "Missiles_FireMissiles"].iter().map(|s| json!({"Name": s})).collect();
+        let names: Vec<Value> = [
+            "Weapons_On",
+            "Weapons_Off",
+            "OpenAllDoors",
+            "Dummy_x",
+            "Missiles_FireMissiles",
+        ]
+        .iter()
+        .map(|s| json!({"Name": s}))
+        .collect();
         let c = vehicle_commands(&names);
         assert_eq!(c[0]["id"], "Weapons");
         assert_eq!(c[0]["on"], "Weapons_On");
@@ -606,8 +700,25 @@ mod tests {
 
     #[test]
     fn subkinds() {
-        assert_eq!(subkind("AEGS_Idris_Seat_Pilot", "seat", "", &[], false, false, "seat"), "pilot");
-        assert_eq!(subkind("X_Seat_CoPilot", "seat", "", &[], false, false, "seat"), "copilot");
-        assert_eq!(subkind("Chair", "seat", "", &[], false, false, "usable"), "chair");
+        assert_eq!(
+            subkind(
+                "AEGS_Idris_Seat_Pilot",
+                "seat",
+                "",
+                &[],
+                false,
+                false,
+                "seat"
+            ),
+            "pilot"
+        );
+        assert_eq!(
+            subkind("X_Seat_CoPilot", "seat", "", &[], false, false, "seat"),
+            "copilot"
+        );
+        assert_eq!(
+            subkind("Chair", "seat", "", &[], false, false, "usable"),
+            "chair"
+        );
     }
 }

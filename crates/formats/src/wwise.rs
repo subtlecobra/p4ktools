@@ -84,7 +84,8 @@ fn quantvals(entries: u64, dims: u32) -> Result<u64> {
     if entries == 0 {
         return Err(werr("negative shift count"));
     }
-    let shift = ((ilog(entries as i64) as u64 - 1) * (dims as u64).saturating_sub(1)) / (dims as u64).max(1);
+    let shift = ((ilog(entries as i64) as u64 - 1) * (dims as u64).saturating_sub(1))
+        / (dims as u64).max(1);
     let mut vals = entries >> shift;
     loop {
         let (mut acc, mut acc1) = (1u128, 1u128);
@@ -158,7 +159,11 @@ fn unpack_codebook(packed: &[u8], out: &mut Out) -> Result<()> {
 }
 
 /// Standard Vorbis setup header body (after the 'vorbis' tag) from the stripped Wwise setup: (bytes, mode flags).
-pub fn rebuild_setup(setup: &[u8], channels: u32, codebooks: &[&[u8]]) -> Result<(Vec<u8>, Vec<u8>)> {
+pub fn rebuild_setup(
+    setup: &[u8],
+    channels: u32,
+    codebooks: &[&[u8]],
+) -> Result<(Vec<u8>, Vec<u8>)> {
     let mut r = Bits { d: setup, pos: 0 };
     let mut out = Out::default();
     let count = r.read(8)? + 1;
@@ -328,7 +333,9 @@ pub fn parse_wem(data: &[u8]) -> Result<Wem<'_>> {
         }
         pos += 8 + size + (size & 1);
     }
-    let (Some(fmt), Some(body)) = (fmt, body) else { return Err(werr("no Wwise Vorbis fmt/data chunks")) };
+    let (Some(fmt), Some(body)) = (fmt, body) else {
+        return Err(werr("no Wwise Vorbis fmt/data chunks"));
+    };
     if fmt.len() < 0x42 {
         return Err(werr("no Wwise Vorbis fmt/data chunks"));
     }
@@ -359,7 +366,16 @@ pub fn parse_wem(data: &[u8]) -> Result<Wem<'_>> {
         packets.push(&body[p + 2..p + 2 + n]);
         p += 2 + n;
     }
-    Ok(Wem { channels, rate, avg, samples, b0, b1, setup, packets })
+    Ok(Wem {
+        channels,
+        rate,
+        avg,
+        samples,
+        b0,
+        b1,
+        setup,
+        packets,
+    })
 }
 
 fn crc_table() -> &'static [u32; 256] {
@@ -369,7 +385,11 @@ fn crc_table() -> &'static [u32; 256] {
         for (i, slot) in t.iter_mut().enumerate() {
             let mut r = (i as u32) << 24;
             for _ in 0..8 {
-                r = if r & 0x8000_0000 != 0 { (r << 1) ^ 0x04C1_1DB7 } else { r << 1 };
+                r = if r & 0x8000_0000 != 0 {
+                    (r << 1) ^ 0x04C1_1DB7
+                } else {
+                    r << 1
+                };
             }
             *slot = r;
         }
@@ -489,7 +509,11 @@ pub fn wem_to_ogg(data: &[u8], codebooks: &[&[u8]], serial: u32) -> Result<Vec<u
             return Err(werr("packet too large"));
         }
         let last = j == out.len();
-        let g = if last { gran[j - 1].min(w.samples as i64) } else { gran[j - 1] };
+        let g = if last {
+            gran[j - 1].min(w.samples as i64)
+        } else {
+            gran[j - 1]
+        };
         pages.extend(page(serial, seq, g, if last { 4 } else { 0 }, &out[i..j]));
         seq += 1;
         i = j;

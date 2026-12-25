@@ -16,7 +16,23 @@ pub enum Kind {
 pub fn ndst(op: u16) -> usize {
     match op {
         // control flow, emit, sync, nop, stores, plain atomics (the first operand is the resource), declarations
-        2..=10 | 13 | 18..=23 | 31 | 44 | 48 | 58 | 62 | 63 | 76 | 164 | 166 | 168 | 169..=177 | 190 | 117..=119 | 120 => 0,
+        2..=10
+        | 13
+        | 18..=23
+        | 31
+        | 44
+        | 48
+        | 58
+        | 62
+        | 63
+        | 76
+        | 164
+        | 166
+        | 168
+        | 169..=177
+        | 190
+        | 117..=119
+        | 120 => 0,
         _ if is_decl(op) => 0,
         38 | 77 | 78 | 81 | 132 | 133 | 142 => 2,
         _ => 1,
@@ -27,7 +43,27 @@ pub fn ndst(op: u16) -> usize {
 pub fn src_kind(op: u16, i: usize) -> Kind {
     use Kind::*;
     match op {
-        0 | 11 | 12 | 14..=17 | 24 | 25 | 26 | 27 | 28 | 29 | 47 | 49..=52 | 56 | 57 | 64..=68 | 75 | 77 | 122..=125 | 129 | 130 | 199 => F,
+        0
+        | 11
+        | 12
+        | 14..=17
+        | 24
+        | 25
+        | 26
+        | 27
+        | 28
+        | 29
+        | 47
+        | 49..=52
+        | 56
+        | 57
+        | 64..=68
+        | 75
+        | 77
+        | 122..=125
+        | 129
+        | 130
+        | 199 => F,
         // mad / compare
         30 | 33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 | 43 | 32 => I,
         41 | 42 => {
@@ -37,7 +73,8 @@ pub fn src_kind(op: u16, i: usize) -> Kind {
                 U
             }
         }
-        78 | 79 | 80 | 81 | 82 | 83 | 84 | 85 | 86 | 1 | 60 | 87 | 59 | 132 | 133 | 134 | 135 | 136 | 138 | 139 | 140 | 141 => U,
+        78 | 79 | 80 | 81 | 82 | 83 | 84 | 85 | 86 | 1 | 60 | 87 | 59 | 132 | 133 | 134 | 135
+        | 136 | 138 | 139 | 140 | 141 => U,
         137 => I,
         55 => {
             if i == 0 {
@@ -129,7 +166,11 @@ pub fn fmt_float(f: f32) -> String {
     if f.is_nan() {
         "1.#QNAN".into()
     } else if f.is_infinite() {
-        if f > 0.0 { "1.#INF".into() } else { "-1.#INF".into() }
+        if f > 0.0 {
+            "1.#INF".into()
+        } else {
+            "-1.#INF".into()
+        }
     } else {
         format!("{:.6}", f)
     }
@@ -140,7 +181,11 @@ pub fn fmt_imm(v: u32, k: Kind) -> String {
         Kind::F => fmt_float(f32::from_bits(v)),
         Kind::I => format!("{}", v as i32),
         Kind::U => {
-            if v < 0x10000 { format!("{}", v) } else { format!("0x{:x}", v) }
+            if v < 0x10000 {
+                format!("{}", v)
+            } else {
+                format!("0x{:x}", v)
+            }
         }
         Kind::X => {
             let e = (v >> 23) & 0xff;
@@ -172,7 +217,13 @@ fn sel_str(s: &Sel) -> String {
             }
             o
         }
-        Sel::Swz(w) => format!(".{}{}{}{}", XYZW[w[0] as usize & 3], XYZW[w[1] as usize & 3], XYZW[w[2] as usize & 3], XYZW[w[3] as usize & 3]),
+        Sel::Swz(w) => format!(
+            ".{}{}{}{}",
+            XYZW[w[0] as usize & 3],
+            XYZW[w[1] as usize & 3],
+            XYZW[w[2] as usize & 3],
+            XYZW[w[3] as usize & 3]
+        ),
         Sel::One(c) => format!(".{}", XYZW[*c as usize & 3]),
     }
 }
@@ -185,8 +236,17 @@ fn idx_str(i: &Idx, kind: Kind) -> String {
 }
 
 pub fn operand_str(o: &Operand, k: Kind) -> String {
-    let i0 = o.idx.first().map(|i| idx_str(i, Kind::U)).unwrap_or_default();
-    let rest: String = o.idx.iter().skip(1).map(|i| format!("[{}]", idx_str(i, Kind::U))).collect();
+    let i0 = o
+        .idx
+        .first()
+        .map(|i| idx_str(i, Kind::U))
+        .unwrap_or_default();
+    let rest: String = o
+        .idx
+        .iter()
+        .skip(1)
+        .map(|i| format!("[{}]", idx_str(i, Kind::U)))
+        .collect();
     let body = match o.ty {
         0 => format!("r{}", i0),
         1 => {
@@ -205,7 +265,13 @@ pub fn operand_str(o: &Operand, k: Kind) -> String {
             } else {
                 o.imm
                     .chunks(2)
-                    .map(|c| if c.len() == 2 { format!("{}", f64::from_bits(c[0] as u64 | (c[1] as u64) << 32)) } else { String::new() })
+                    .map(|c| {
+                        if c.len() == 2 {
+                            format!("{}", f64::from_bits(c[0] as u64 | (c[1] as u64) << 32))
+                        } else {
+                            String::new()
+                        }
+                    })
                     .collect()
             };
             format!("{}({})", pre, parts.join(", "))
@@ -214,7 +280,12 @@ pub fn operand_str(o: &Operand, k: Kind) -> String {
         7 => format!("t{}{}", i0, rest),
         8 => {
             if o.idx.len() == 3 {
-                format!("CB{}[{}][{}]", i0, idx_str(&o.idx[1], Kind::U), idx_str(&o.idx[2], Kind::U))
+                format!(
+                    "CB{}[{}][{}]",
+                    i0,
+                    idx_str(&o.idx[1], Kind::U),
+                    idx_str(&o.idx[2], Kind::U)
+                )
             } else {
                 format!("cb{}{}", i0, rest)
             }
@@ -253,7 +324,11 @@ pub fn operand_str(o: &Operand, k: Kind) -> String {
         40 => "cycleCounter".into(),
         t => format!("operand_type_{}[{}]", t, i0),
     };
-    let sel = if o.ty == 4 || o.ty == 5 { String::new() } else { sel_str(&o.sel) };
+    let sel = if o.ty == 4 || o.ty == 5 {
+        String::new()
+    } else {
+        sel_str(&o.sel)
+    };
     let mut s = format!("{}{}", body, sel);
     if o.abs {
         s = format!("|{}|", s);
@@ -278,7 +353,13 @@ fn interp_name(v: u32) -> &'static str {
 }
 
 fn ret_tuple(w: u32) -> String {
-    format!("({},{},{},{})", ret_name(w & 15), ret_name((w >> 4) & 15), ret_name((w >> 8) & 15), ret_name((w >> 12) & 15))
+    format!(
+        "({},{},{},{})",
+        ret_name(w & 15),
+        ret_name((w >> 4) & 15),
+        ret_name((w >> 8) & 15),
+        ret_name((w >> 12) & 15)
+    )
 }
 
 /// Resource declarations seen so far (t# -> dimension code and return type word), used to annotate sample/ld mnemonics.
@@ -294,7 +375,8 @@ pub fn collect_res(prog: &[Instr]) -> ResInfo {
             88 => {
                 if let (Some(o), Some(rt)) = (i.ops.first(), i.extra.first()) {
                     if let Some(n) = o.index(0) {
-                        r.dims.insert(n, ((i.control & 31), *rt, (i.control >> 5) & 0x7f));
+                        r.dims
+                            .insert(n, ((i.control & 31), *rt, (i.control >> 5) & 0x7f));
                     }
                 }
             }
@@ -315,18 +397,32 @@ pub fn collect_res(prog: &[Instr]) -> ResInfo {
 }
 
 fn flag_names(c: u32, names: &[&str]) -> String {
-    let v: Vec<&str> = names.iter().enumerate().filter(|(k, _)| c & (1 << k) != 0).map(|(_, n)| *n).collect();
-    if v.is_empty() { "none".into() } else { v.join(", ") }
+    let v: Vec<&str> = names
+        .iter()
+        .enumerate()
+        .filter(|(k, _)| c & (1 << k) != 0)
+        .map(|(_, n)| *n)
+        .collect();
+    if v.is_empty() {
+        "none".into()
+    } else {
+        v.join(", ")
+    }
 }
 
 fn name_suffix(i: &Instr, res: &ResInfo) -> String {
     // sample/ld style annotations: aoffimmi(u,v,w) then _indexable(dim)(types)
     let mut s = String::new();
     if i.has_offset {
-        s.push_str(&format!("_aoffimmi({},{},{})", i.offset[0], i.offset[1], i.offset[2]));
+        s.push_str(&format!(
+            "_aoffimmi({},{},{})",
+            i.offset[0], i.offset[1], i.offset[2]
+        ));
     }
     let res_op = match i.op {
-        45 | 46 | 69..=74 | 108 | 109 | 126..=128 | 61 | 111 | 121 | 165 | 167 => i.ops.iter().find(|o| o.ty == 7),
+        45 | 46 | 69..=74 | 108 | 109 | 126..=128 | 61 | 111 | 121 | 165 | 167 => {
+            i.ops.iter().find(|o| o.ty == 7)
+        }
         163 => i.ops.iter().find(|o| o.ty == 30),
         _ => None,
     };
@@ -334,9 +430,16 @@ fn name_suffix(i: &Instr, res: &ResInfo) -> String {
         if o.ty == 7 {
             if let Some((d, rt, ms)) = o.index(0).and_then(|n| res.dims.get(&n)) {
                 let dn = dim_name(*d);
-                let dn = if *d == 4 || *d == 9 { format!("{}({})", dn, ms) } else { dn.to_string() };
+                let dn = if *d == 4 || *d == 9 {
+                    format!("{}({})", dn, ms)
+                } else {
+                    dn.to_string()
+                };
                 match d {
-                    12 => s.push_str(&format!("_indexable(structured_buffer, stride={})", i.ext_dim.map(|x| x.1).unwrap_or(0))),
+                    12 => s.push_str(&format!(
+                        "_indexable(structured_buffer, stride={})",
+                        i.ext_dim.map(|x| x.1).unwrap_or(0)
+                    )),
                     11 => s.push_str("_indexable(raw_buffer)"),
                     _ => s.push_str(&format!("_indexable({}){}", dn, ret_tuple(*rt))),
                 }
@@ -359,7 +462,11 @@ pub fn instr_text(i: &Instr, res: &ResInfo) -> String {
                 let n = data.len() / 4;
                 for (k, c) in data.chunks(4).enumerate() {
                     let v: Vec<String> = c.iter().map(|v| fmt_imm(*v, Kind::X)).collect();
-                    s.push_str(&format!("  {{ {}}}{}\n", v.join(", "), if k + 1 < n { "," } else { "" }));
+                    s.push_str(&format!(
+                        "  {{ {}}}{}\n",
+                        v.join(", "),
+                        if k + 1 < n { "," } else { "" }
+                    ));
                 }
                 s.push('}');
                 s
@@ -376,49 +483,173 @@ pub fn instr_text(i: &Instr, res: &ResInfo) -> String {
     let c = i.control;
     let ops_str = |k: &dyn Fn(usize) -> Kind| -> Vec<String> {
         let nd = ndst(i.op);
-        i.ops.iter().enumerate().map(|(n, o)| operand_str(o, if n < nd { Kind::X } else { k(n - nd) })).collect()
+        i.ops
+            .iter()
+            .enumerate()
+            .map(|(n, o)| operand_str(o, if n < nd { Kind::X } else { k(n - nd) }))
+            .collect()
     };
     let ex = |n: usize| i.extra.get(n).copied().unwrap_or(0);
     let join = |v: Vec<String>| v.join(", ");
     let kf = |n: usize| src_kind(i.op, n);
     match i.op {
-        106 => format!("{} {}", name, flag_names(c, &["refactoringAllowed", "enableDoublePrecisionFloatOps", "forceEarlyDepthStencil", "enableRawAndStructuredBuffers", "skipOptimization", "enableMinimumPrecision", "enable11_1DoubleExtensions", "enable11_1ShaderExtensions"])),
-        89 => format!("dcl_constantbuffer {}, {}", {
-            let mut o = i.ops.clone();
-            for x in o.iter_mut() {
-                x.sel = Sel::None;
+        106 => format!(
+            "{} {}",
+            name,
+            flag_names(
+                c,
+                &[
+                    "refactoringAllowed",
+                    "enableDoublePrecisionFloatOps",
+                    "forceEarlyDepthStencil",
+                    "enableRawAndStructuredBuffers",
+                    "skipOptimization",
+                    "enableMinimumPrecision",
+                    "enable11_1DoubleExtensions",
+                    "enable11_1ShaderExtensions"
+                ]
+            )
+        ),
+        89 => format!(
+            "dcl_constantbuffer {}, {}",
+            {
+                let mut o = i.ops.clone();
+                for x in o.iter_mut() {
+                    x.sel = Sel::None;
+                }
+                o.iter()
+                    .map(|x| operand_str(x, Kind::U))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            },
+            if c & 1 != 0 {
+                "dynamicIndexed"
+            } else {
+                "immediateIndexed"
             }
-            o.iter().map(|x| operand_str(x, Kind::U)).collect::<Vec<_>>().join(", ")
-        }, if c & 1 != 0 { "dynamicIndexed" } else { "immediateIndexed" }),
-        90 => format!("dcl_sampler {}, mode_{}", join(ops_str(&kf)), ["default", "comparison", "mono"].get((c & 15) as usize).unwrap_or(&"?")),
+        ),
+        90 => format!(
+            "dcl_sampler {}, mode_{}",
+            join(ops_str(&kf)),
+            ["default", "comparison", "mono"]
+                .get((c & 15) as usize)
+                .unwrap_or(&"?")
+        ),
         88 => {
             let d = c & 31;
-            let dn = if d == 4 || d == 9 { format!("{}({})", dim_name(d), (c >> 5) & 0x7f) } else { dim_name(d).to_string() };
-            format!("dcl_resource_{} {} {}", dn, ret_tuple(ex(0)), join(ops_str(&kf)))
+            let dn = if d == 4 || d == 9 {
+                format!("{}({})", dim_name(d), (c >> 5) & 0x7f)
+            } else {
+                dim_name(d).to_string()
+            };
+            format!(
+                "dcl_resource_{} {} {}",
+                dn,
+                ret_tuple(ex(0)),
+                join(ops_str(&kf))
+            )
         }
         104 => format!("dcl_temps {}", ex(0)),
         105 => format!("dcl_indexableTemp x{}[{}], {}", ex(0), ex(1), ex(2)),
         95 | 101 => format!("{} {}", name, join(ops_str(&kf))),
-        98 => format!("dcl_input_ps {} {}", interp_name(c & 15), join(ops_str(&kf))),
+        98 => format!(
+            "dcl_input_ps {} {}",
+            interp_name(c & 15),
+            join(ops_str(&kf))
+        ),
         96 | 102 | 103 | 97 => format!("{} {}, {}", name, join(ops_str(&kf)), sysval_name(ex(0))),
-        99 | 100 => format!("{} {} {}, {}", name, interp_name(c & 15), join(ops_str(&kf)), sysval_name(ex(0))),
+        99 | 100 => format!(
+            "{} {} {}, {}",
+            name,
+            interp_name(c & 15),
+            join(ops_str(&kf)),
+            sysval_name(ex(0))
+        ),
         91 => format!("dcl_index_range {}, {}", join(ops_str(&kf)), ex(0)),
-        92 => format!("dcl_outputtopology {}", match c & 0x7f { 1 => "pointlist", 3 => "linestrip", 5 => "trianglestrip", _ => "undefined" }),
-        93 => format!("dcl_inputprimitive {}", match c & 0x7f { 1 => "point".to_string(), 2 => "line".into(), 3 => "triangle".into(), 6 => "lineadj".into(), 7 => "triangleadj".into(), n @ 8..=40 => format!("patch{}", n - 7), _ => "undefined".into() }),
+        92 => format!(
+            "dcl_outputtopology {}",
+            match c & 0x7f {
+                1 => "pointlist",
+                3 => "linestrip",
+                5 => "trianglestrip",
+                _ => "undefined",
+            }
+        ),
+        93 => format!(
+            "dcl_inputprimitive {}",
+            match c & 0x7f {
+                1 => "point".to_string(),
+                2 => "line".into(),
+                3 => "triangle".into(),
+                6 => "lineadj".into(),
+                7 => "triangleadj".into(),
+                n @ 8..=40 => format!("patch{}", n - 7),
+                _ => "undefined".into(),
+            }
+        ),
         94 => format!("dcl_maxout {}", ex(0)),
         155 => format!("dcl_thread_group {}, {}, {}", ex(0), ex(1), ex(2)),
         147 => format!("dcl_input_control_point_count {}", c & 0x3f),
         148 => format!("dcl_output_control_point_count {}", c & 0x3f),
-        149 => format!("dcl_tessellator_domain domain_{}", match c & 7 { 1 => "isoline", 2 => "tri", 3 => "quad", _ => "undefined" }),
-        150 => format!("dcl_tessellator_partitioning partitioning_{}", match c & 7 { 1 => "integer", 2 => "pow2", 3 => "fractional_odd", 4 => "fractional_even", _ => "undefined" }),
-        151 => format!("dcl_tessellator_output_primitive output_{}", match c & 7 { 1 => "point", 2 => "line", 3 => "triangle_cw", 4 => "triangle_ccw", _ => "undefined" }),
-        152 => format!("dcl_hs_max_tessfactor l({})", fmt_float(f32::from_bits(ex(0)))),
+        149 => format!(
+            "dcl_tessellator_domain domain_{}",
+            match c & 7 {
+                1 => "isoline",
+                2 => "tri",
+                3 => "quad",
+                _ => "undefined",
+            }
+        ),
+        150 => format!(
+            "dcl_tessellator_partitioning partitioning_{}",
+            match c & 7 {
+                1 => "integer",
+                2 => "pow2",
+                3 => "fractional_odd",
+                4 => "fractional_even",
+                _ => "undefined",
+            }
+        ),
+        151 => format!(
+            "dcl_tessellator_output_primitive output_{}",
+            match c & 7 {
+                1 => "point",
+                2 => "line",
+                3 => "triangle_cw",
+                4 => "triangle_ccw",
+                _ => "undefined",
+            }
+        ),
+        152 => format!(
+            "dcl_hs_max_tessfactor l({})",
+            fmt_float(f32::from_bits(ex(0)))
+        ),
         153 | 154 | 206 => format!("{} {}", name, ex(0)),
-        156 => format!("dcl_uav_typed_{}{} {} {}", dim_name(c & 15), if c & 0x8000 != 0 { "_glc" } else { "" }, ret_tuple(ex(0)), join(ops_str(&kf))),
-        157 => format!("dcl_uav_raw{} {}", if c & 0x8000 != 0 { "_glc" } else { "" }, join(ops_str(&kf))),
-        158 => format!("dcl_uav_structured{} {}, {}", if c & 0x8000 != 0 { "_glc" } else { "" }, join(ops_str(&kf)), ex(0)),
+        156 => format!(
+            "dcl_uav_typed_{}{} {} {}",
+            dim_name(c & 15),
+            if c & 0x8000 != 0 { "_glc" } else { "" },
+            ret_tuple(ex(0)),
+            join(ops_str(&kf))
+        ),
+        157 => format!(
+            "dcl_uav_raw{} {}",
+            if c & 0x8000 != 0 { "_glc" } else { "" },
+            join(ops_str(&kf))
+        ),
+        158 => format!(
+            "dcl_uav_structured{} {}, {}",
+            if c & 0x8000 != 0 { "_glc" } else { "" },
+            join(ops_str(&kf)),
+            ex(0)
+        ),
         159 => format!("dcl_tgsm_raw {}, {}", join(ops_str(&kf)), ex(0)),
-        160 => format!("dcl_tgsm_structured {}, {}, {}", join(ops_str(&kf)), ex(0), ex(1)),
+        160 => format!(
+            "dcl_tgsm_structured {}, {}, {}",
+            join(ops_str(&kf)),
+            ex(0),
+            ex(1)
+        ),
         161 => format!("dcl_resource_raw {}", join(ops_str(&kf))),
         162 => format!("dcl_resource_structured {}, {}", join(ops_str(&kf)), ex(0)),
         113..=116 | 18 | 21..=23 | 62 | 48 | 2 | 7 | 9 | 10 | 19 | 20 | 58 | 204 | 205 => name,
@@ -445,7 +676,11 @@ pub fn instr_text(i: &Instr, res: &ResInfo) -> String {
                 n.push_str(if i.test_nz { "_nz" } else { "_z" });
             }
             if i.op == 61 {
-                n.push_str(["", "_rcpFloat", "_uint"].get((c & 3) as usize).unwrap_or(&""));
+                n.push_str(
+                    ["", "_rcpFloat", "_uint"]
+                        .get((c & 3) as usize)
+                        .unwrap_or(&""),
+                );
             }
             if i.sat {
                 n.push_str("_sat");
@@ -462,7 +697,11 @@ pub fn instr_text(i: &Instr, res: &ResInfo) -> String {
             }
             // resource/sampler operands of sample-class instructions print without kinds
             let ops = ops_str(&kf);
-            if ops.is_empty() { n } else { format!("{} {}", n, join(ops)) }
+            if ops.is_empty() {
+                n
+            } else {
+                format!("{} {}", n, join(ops))
+            }
         }
     }
 }
@@ -524,11 +763,23 @@ mod tests {
         // mul_sat r0.x, l(0.5), l(1.0)
         let dst = (2) | (0x1 << 4) | (1 << 20);
         let imm = 1 | (4 << 12);
-        let toks = [op_tok(56, 7, 0x2000 >> 11), dst, 0, imm, 0.5f32.to_bits(), imm, 1.0f32.to_bits()];
+        let toks = [
+            op_tok(56, 7, 0x2000 >> 11),
+            dst,
+            0,
+            imm,
+            0.5f32.to_bits(),
+            imm,
+            1.0f32.to_bits(),
+        ];
         let mut w = vec![];
         let p = decode_program(&toks, &mut w);
         assert!(w.is_empty(), "{:?}", w);
         let t = disasm_program(&p, "ps_5_0");
-        assert!(t.contains("mul_sat r0.x, l(0.500000), l(1.000000)"), "{}", t);
+        assert!(
+            t.contains("mul_sat r0.x, l(0.500000), l(1.000000)"),
+            "{}",
+            t
+        );
     }
 }

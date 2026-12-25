@@ -64,7 +64,11 @@ pub fn parse_coll_types(text: &str) -> u64 {
             }
             let n: u64 = text[i..j].parse().unwrap_or(u64::MAX);
             let bit = 1u64 << (n & 63);
-            mask = if i > 0 && (b[i - 1] == b'-' || b[i - 1] == b'~') { mask & !bit } else { mask | bit };
+            mask = if i > 0 && (b[i - 1] == b'-' || b[i - 1] == b'~') {
+                mask & !bit
+            } else {
+                mask | bit
+            };
             i = j;
         } else {
             i += 1;
@@ -73,14 +77,22 @@ pub fn parse_coll_types(text: &str) -> u64 {
     for (name, bit) in COLL_NAMES {
         // strstr: the first occurrence decides, as in the engine
         if let Some(k) = text.find(name) {
-            mask = if k > 0 && (b[k - 1] == b'-' || b[k - 1] == b'~') { mask & !bit } else { mask | bit };
+            mask = if k > 0 && (b[k - 1] == b'-' || b[k - 1] == b'~') {
+                mask & !bit
+            } else {
+                mask | bit
+            };
         }
     }
     mask
 }
 
 fn flag(a: &HashMap<String, String>, k: &str) -> bool {
-    let v = a.get(k).map(|s| s.trim()).filter(|s| !s.is_empty()).unwrap_or("0");
+    let v = a
+        .get(k)
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("0");
     !(v.is_empty() || v == "0")
 }
 
@@ -113,7 +125,10 @@ pub fn parse_surface_types(data: &[u8]) -> Result<HashMap<String, Surface>> {
     root.iter("SurfaceType", &mut found);
     for s in found {
         let name = s.get("name").unwrap_or("");
-        let attrs: HashMap<String, String> = s.find("Physics").map(|p| p.attrs.iter().cloned().collect()).unwrap_or_default();
+        let attrs: HashMap<String, String> = s
+            .find("Physics")
+            .map(|p| p.attrs.iter().cloned().collect())
+            .unwrap_or_default();
         out.insert(name.to_lowercase(), surface_entry(name, &attrs));
     }
     Ok(out)
@@ -145,7 +160,10 @@ mod tests {
         assert_eq!(s.coll & (1 << 32), 0);
         assert!(!player_collides(Some(&s)));
         assert!(player_collides(None));
-        assert!(player_collides(Some(&surface_entry("metal", &HashMap::new()))));
+        assert!(player_collides(Some(&surface_entry(
+            "metal",
+            &HashMap::new()
+        ))));
     }
 
     #[test]

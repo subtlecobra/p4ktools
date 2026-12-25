@@ -29,7 +29,10 @@ impl<'a> Bits<'a> {
     fn u(&mut self, n: u32) -> Result<u64> {
         let mut v = 0u64;
         for _ in 0..n {
-            let byte = *self.b.get(self.pos).ok_or_else(|| Error::msg("gfx: bit data ends early"))?;
+            let byte = *self
+                .b
+                .get(self.pos)
+                .ok_or_else(|| Error::msg("gfx: bit data ends early"))?;
             v = (v << 1) | ((byte >> (7 - self.bit)) & 1) as u64;
             self.bit += 1;
             if self.bit == 8 {
@@ -41,7 +44,11 @@ impl<'a> Bits<'a> {
     }
     fn s(&mut self, n: u32) -> Result<i64> {
         let v = if n > 0 { self.u(n)? as i64 } else { 0 };
-        Ok(if n > 0 && v & (1 << (n - 1)) != 0 { v - (1 << n) } else { v })
+        Ok(if n > 0 && v & (1 << (n - 1)) != 0 {
+            v - (1 << n)
+        } else {
+            v
+        })
     }
     fn align(&mut self) {
         if self.bit != 0 {
@@ -81,8 +88,14 @@ impl<'a> Cur<'a> {
         Ok(())
     }
     fn string(&mut self) -> Result<String> {
-        let rest = self.b.get(self.p..).ok_or_else(|| Error::msg("gfx: string past the tag"))?;
-        let n = rest.iter().position(|&c| c == 0).ok_or_else(|| Error::msg("gfx: unterminated string"))?;
+        let rest = self
+            .b
+            .get(self.p..)
+            .ok_or_else(|| Error::msg("gfx: string past the tag"))?;
+        let n = rest
+            .iter()
+            .position(|&c| c == 0)
+            .ok_or_else(|| Error::msg("gfx: unterminated string"))?;
         let s = String::from_utf8_lossy(&rest[..n]).into_owned();
         self.p += n + 1;
         Ok(s)
@@ -180,13 +193,23 @@ struct Seg {
 
 impl Seg {
     fn rev(self) -> Seg {
-        Seg { x0: self.x1, y0: self.y1, c: self.c, x1: self.x0, y1: self.y0 }
+        Seg {
+            x0: self.x1,
+            y0: self.y1,
+            c: self.c,
+            x1: self.x0,
+            y1: self.y0,
+        }
     }
 }
 
 enum Fill {
     Solid(String),
-    Grad { radial: bool, m: [f64; 6], stops: Vec<(f64, String)> },
+    Grad {
+        radial: bool,
+        m: [f64; 6],
+        stops: Vec<(f64, String)>,
+    },
     Bitmap(u16),
 }
 
@@ -228,7 +251,11 @@ fn fill_styles(c: &mut Cur, ver: u8) -> Result<Vec<Fill>> {
                 if t == 0x13 {
                     c.skip(2)?;
                 }
-                Fill::Grad { radial: t != 0x10, m, stops }
+                Fill::Grad {
+                    radial: t != 0x10,
+                    m,
+                    stops,
+                }
             }
             0x40..=0x43 => {
                 let id = c.u16()?;
@@ -261,7 +288,10 @@ fn line_styles(c: &mut Cur, ver: u8) -> Result<Vec<Line>> {
                 out.push(Line { w, c: c.rgb(true)? });
             }
         } else {
-            out.push(Line { w, c: c.rgb(ver >= 3)? });
+            out.push(Line {
+                w,
+                c: c.rgb(ver >= 3)?,
+            });
         }
     }
     Ok(out)
@@ -314,13 +344,21 @@ fn stitch(segs: &[Seg]) -> String {
         let mut cur = first;
         loop {
             match cur.c {
-                Some((cx, cy)) => out.push_str(&format!("Q{} {} {} {}", num(tw(cx)), num(tw(cy)), num(tw(cur.x1)), num(tw(cur.y1)))),
+                Some((cx, cy)) => out.push_str(&format!(
+                    "Q{} {} {} {}",
+                    num(tw(cx)),
+                    num(tw(cy)),
+                    num(tw(cur.x1)),
+                    num(tw(cur.y1))
+                )),
                 None => out.push_str(&format!("L{} {}", num(tw(cur.x1)), num(tw(cur.y1)))),
             }
             if (cur.x1, cur.y1) == (first.x0, first.y0) {
                 break;
             }
-            let next = by_start.get(&(cur.x1, cur.y1)).and_then(|v| v.iter().copied().find(|&j| !used[j]));
+            let next = by_start
+                .get(&(cur.x1, cur.y1))
+                .and_then(|v| v.iter().copied().find(|&j| !used[j]));
             match next {
                 Some(j) => {
                     used[j] = true;
@@ -342,7 +380,13 @@ fn segs_path(segs: &[Seg]) -> String {
             out.push_str(&format!("M{} {}", num(tw(s.x0)), num(tw(s.y0))));
         }
         match s.c {
-            Some((cx, cy)) => out.push_str(&format!("Q{} {} {} {}", num(tw(cx)), num(tw(cy)), num(tw(s.x1)), num(tw(s.y1)))),
+            Some((cx, cy)) => out.push_str(&format!(
+                "Q{} {} {} {}",
+                num(tw(cx)),
+                num(tw(cy)),
+                num(tw(s.x1)),
+                num(tw(s.y1))
+            )),
             None => out.push_str(&format!("L{} {}", num(tw(s.x1)), num(tw(s.y1)))),
         }
         at = Some((s.x1, s.y1));
@@ -358,7 +402,12 @@ fn shape_with_style(c: &mut Cur, ver: u8) -> Result<(Vec<Value>, Vec<Value>)> {
 }
 
 /// The edge records of a shape whose style tables are already known (a glyph outline uses one implicit fill).
-fn shape_records(c: &mut Cur, ver: u8, mut fills: Vec<Fill>, mut lines: Vec<Line>) -> Result<(Vec<Value>, Vec<Value>)> {
+fn shape_records(
+    c: &mut Cur,
+    ver: u8,
+    mut fills: Vec<Fill>,
+    mut lines: Vec<Line>,
+) -> Result<(Vec<Value>, Vec<Value>)> {
     let mut r = Bits::new(c.b, c.p);
     let mut nf = r.u(4)? as u32;
     let mut nl = r.u(4)? as u32;
@@ -412,7 +461,7 @@ fn shape_records(c: &mut Cur, ver: u8, mut fills: Vec<Fill>, mut lines: Vec<Line
             }
             continue;
         }
-        
+
         let seg = if r.u(1)? != 0 {
             let n = r.u(4)? as u32 + 2;
             let (dx, dy);
@@ -426,12 +475,24 @@ fn shape_records(c: &mut Cur, ver: u8, mut fills: Vec<Fill>, mut lines: Vec<Line
                 dx = r.s(n)?;
                 dy = 0;
             }
-            Seg { x0: x, y0: y, c: None, x1: x + dx, y1: y + dy }
+            Seg {
+                x0: x,
+                y0: y,
+                c: None,
+                x1: x + dx,
+                y1: y + dy,
+            }
         } else {
             let n = r.u(4)? as u32 + 2;
             let (cx, cy) = (x + r.s(n)?, y + r.s(n)?);
             let (ax, ay) = (cx + r.s(n)?, cy + r.s(n)?);
-            Seg { x0: x, y0: y, c: Some((cx, cy)), x1: ax, y1: ay }
+            Seg {
+                x0: x,
+                y0: y,
+                c: Some((cx, cy)),
+                x1: ax,
+                y1: ay,
+            }
         };
         x = seg.x1;
         y = seg.y1;
@@ -488,7 +549,6 @@ fn define_shape(body: &[u8], tag: u32) -> Result<(u16, Value)> {
     Ok((id, json!({"t": "shape", "b": b, "p": p, "l": l})))
 }
 
-
 // ---- morph shapes
 
 /// A morphing fill style `(start, end)`: colours and matrices interpolate with the placement's ratio.
@@ -533,7 +593,12 @@ fn morph_line(c: &mut Cur, v2: bool) -> Result<(f64, f64, String, String)> {
     }
     if flags & 0x0008 != 0 {
         let f = morph_fill(c)?;
-        let col = |k: &str, k2: &str| f[k].as_str().or(f["s"][0][k2.parse::<usize>().unwrap_or(1)].as_str()).unwrap_or("#888").to_string();
+        let col = |k: &str, k2: &str| {
+            f[k].as_str()
+                .or(f["s"][0][k2.parse::<usize>().unwrap_or(1)].as_str())
+                .unwrap_or("#888")
+                .to_string()
+        };
         return Ok((w0, w1, col("c", "1"), col("c1", "3")));
     }
     Ok((w0, w1, c.rgb(true)?, c.rgb(true)?))
@@ -572,7 +637,7 @@ fn edge_list(c: &mut Cur) -> Result<Vec<(Seg, usize, usize, usize)>> {
             }
             continue;
         }
-        
+
         let seg = if r.u(1)? != 0 {
             let n = r.u(4)? as u32 + 2;
             let (dx, dy);
@@ -586,12 +651,24 @@ fn edge_list(c: &mut Cur) -> Result<Vec<(Seg, usize, usize, usize)>> {
                 dx = r.s(n)?;
                 dy = 0;
             }
-            Seg { x0: x, y0: y, c: None, x1: x + dx, y1: y + dy }
+            Seg {
+                x0: x,
+                y0: y,
+                c: None,
+                x1: x + dx,
+                y1: y + dy,
+            }
         } else {
             let n = r.u(4)? as u32 + 2;
             let (cx, cy) = (x + r.s(n)?, y + r.s(n)?);
             let (ax, ay) = (cx + r.s(n)?, cy + r.s(n)?);
-            Seg { x0: x, y0: y, c: Some((cx, cy)), x1: ax, y1: ay }
+            Seg {
+                x0: x,
+                y0: y,
+                c: Some((cx, cy)),
+                x1: ax,
+                y1: ay,
+            }
         };
         x = seg.x1;
         y = seg.y1;
@@ -605,7 +682,13 @@ fn edge_list(c: &mut Cur) -> Result<Vec<(Seg, usize, usize, usize)>> {
 /// One quadratic segment as path text; a straight edge becomes a curve with its control point at the middle, so both ends of a morph have the same commands.
 fn quad(s: &Seg) -> String {
     let (cx, cy) = s.c.unwrap_or(((s.x0 + s.x1) / 2, (s.y0 + s.y1) / 2));
-    format!("Q{} {} {} {}", num(tw(cx)), num(tw(cy)), num(tw(s.x1)), num(tw(s.y1)))
+    format!(
+        "Q{} {} {} {}",
+        num(tw(cx)),
+        num(tw(cy)),
+        num(tw(s.x1)),
+        num(tw(s.y1))
+    )
 }
 
 /// `stitch` / `segs_path` for a morph: the chains are found on the start shape and the end shape follows the same order, so the two path strings
@@ -632,7 +715,10 @@ fn morph_path(pairs: &[(Seg, Seg)], close: bool) -> (String, String) {
             if close && (cur.0.x1, cur.0.y1) == (first.0.x0, first.0.y0) {
                 break;
             }
-            match by_start.get(&(cur.0.x1, cur.0.y1)).and_then(|v| v.iter().copied().find(|&j| !used[j])) {
+            match by_start
+                .get(&(cur.0.x1, cur.0.y1))
+                .and_then(|v| v.iter().copied().find(|&j| !used[j]))
+            {
                 Some(j) => {
                     used[j] = true;
                     cur = pairs[j];
@@ -716,10 +802,17 @@ fn define_morph(body: &[u8], v2: bool) -> Result<(u16, Value)> {
     for ((w0, w1, c0, c1), s) in lines.iter().zip(&lp) {
         if !s.is_empty() {
             let (d0, d1) = morph_path(s, false);
-            l.push(json!({"w": w0.max(0.5), "w1": w1.max(0.5), "c": c0, "c1": c1, "d": d0, "d1": d1}));
+            l.push(
+                json!({"w": w0.max(0.5), "w1": w1.max(0.5), "c": c0, "c1": c1, "d": d0, "d1": d1}),
+            );
         }
     }
-    let b = [b0[0].min(b1[0]), b0[1].min(b1[1]), b0[2].max(b1[2]), b0[3].max(b1[3])];
+    let b = [
+        b0[0].min(b1[0]),
+        b0[1].min(b1[1]),
+        b0[2].max(b1[2]),
+        b0[3].max(b1[3]),
+    ];
     Ok((id, json!({"t": "morph", "b": b, "p": p, "l": l})))
 }
 
@@ -759,9 +852,17 @@ fn place(body: &[u8], v3: bool) -> Result<Value> {
     }
     let ch = if f & 2 != 0 { Some(c.u16()?) } else { None };
     let m = if f & 4 != 0 { Some(c.matrix()?) } else { None };
-    let cx = if f & 8 != 0 { Some(c.cxform(true)?) } else { None };
+    let cx = if f & 8 != 0 {
+        Some(c.cxform(true)?)
+    } else {
+        None
+    };
     let ratio = if f & 0x10 != 0 { Some(c.u16()?) } else { None };
-    let name = if f & 0x20 != 0 { Some(c.string()?) } else { None };
+    let name = if f & 0x20 != 0 {
+        Some(c.string()?)
+    } else {
+        None
+    };
     let clip = if f & 0x40 != 0 { Some(c.u16()?) } else { None };
     let mut ok = true;
     if v3 && f3 & 0x01 != 0 {
@@ -785,9 +886,15 @@ fn place(body: &[u8], v3: bool) -> Result<Value> {
                 }
                 let Ok(size) = c.u32() else { break };
                 let size = size as usize;
-                let Some(rec) = c.b.get(c.p..c.p + size) else { break };
+                let Some(rec) = c.b.get(c.p..c.p + size) else {
+                    break;
+                };
                 c.p += size;
-                let (key, acts) = if fl & 0x20000 != 0 && !rec.is_empty() { (rec[0], &rec[1..]) } else { (0, rec) };
+                let (key, acts) = if fl & 0x20000 != 0 && !rec.is_empty() {
+                    (rec[0], &rec[1..])
+                } else {
+                    (0, rec)
+                };
                 ca.push(json!([fl, key, b64(acts)]));
             }
         }
@@ -803,11 +910,21 @@ pub fn b64(d: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut o = String::with_capacity(d.len() * 4 / 3 + 4);
     for ch in d.chunks(3) {
-        let n = (ch[0] as u32) << 16 | (*ch.get(1).unwrap_or(&0) as u32) << 8 | *ch.get(2).unwrap_or(&0) as u32;
+        let n = (ch[0] as u32) << 16
+            | (*ch.get(1).unwrap_or(&0) as u32) << 8
+            | *ch.get(2).unwrap_or(&0) as u32;
         o.push(T[(n >> 18) as usize & 63] as char);
         o.push(T[(n >> 12) as usize & 63] as char);
-        o.push(if ch.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        o.push(if ch.len() > 2 { T[n as usize & 63] as char } else { '=' });
+        o.push(if ch.len() > 1 {
+            T[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        o.push(if ch.len() > 2 {
+            T[n as usize & 63] as char
+        } else {
+            '='
+        });
     }
     o
 }
@@ -840,7 +957,11 @@ fn actions(body: &[u8]) -> Vec<Value> {
                 _ => out.push(json!(["play"])),
             },
             0x81 if len == 2 => out.push(json!(["goto", u16_at(data, 0).unwrap_or(0), false])),
-            0x8C => out.push(json!(["label", String::from_utf8_lossy(&data[..data.len().saturating_sub(1)]), false])),
+            0x8C => out.push(json!([
+                "label",
+                String::from_utf8_lossy(&data[..data.len().saturating_sub(1)]),
+                false
+            ])),
             _ => {}
         }
     }
@@ -889,7 +1010,11 @@ fn timeline(data: &[u8], start: usize, end: usize, errors: &mut u32) -> Vec<Valu
                 Err(_) => *errors += 1,
             },
             5 | 28 => {
-                let d = if t == 5 { u16_at(body, 2) } else { u16_at(body, 0) };
+                let d = if t == 5 {
+                    u16_at(body, 2)
+                } else {
+                    u16_at(body, 0)
+                };
                 if let Ok(d) = d {
                     ops.push(json!(["r", d]));
                 }
@@ -917,22 +1042,39 @@ fn define_font3(body: &[u8]) -> Result<(u16, Value)> {
     let flags = c.u8()?;
     c.u8()?; // language
     let nlen = c.u8()? as usize;
-    let name = String::from_utf8_lossy(&body[c.p..(c.p + nlen).min(body.len())]).trim_end_matches('\0').to_string();
+    let name = String::from_utf8_lossy(&body[c.p..(c.p + nlen).min(body.len())])
+        .trim_end_matches('\0')
+        .to_string();
     c.skip(nlen)?;
     let n = c.u16()? as usize;
     let table = c.p;
     let wide = flags & 8 != 0;
     let mut offs = Vec::with_capacity(n);
     for _ in 0..n {
-        offs.push(if wide { c.u32()? as usize } else { c.u16()? as usize });
+        offs.push(if wide {
+            c.u32()? as usize
+        } else {
+            c.u16()? as usize
+        });
     }
     let mut glyphs = Vec::with_capacity(n);
     for o in offs {
-        let mut g = Cur { b: body, p: table + o };
+        let mut g = Cur {
+            b: body,
+            p: table + o,
+        };
         let (p, _) = shape_records(&mut g, 1, vec![Fill::Solid("#000".into())], vec![])?;
-        glyphs.push(p.first().and_then(|f| f["d"].as_str()).unwrap_or("").to_string());
+        glyphs.push(
+            p.first()
+                .and_then(|f| f["d"].as_str())
+                .unwrap_or("")
+                .to_string(),
+        );
     }
-    Ok((id, json!({"t": "font", "name": name, "em": 1024, "g": glyphs})))
+    Ok((
+        id,
+        json!({"t": "font", "name": name, "em": 1024, "g": glyphs}),
+    ))
 }
 
 /// DefineText (11) / DefineText2 (33): glyph runs with absolute pen positions in pixels, `{"t": "stext", "b", "m", "r": [{"f": font id, "h": px, "c": colour, "g": [[glyph, x, y]]}]}`.
@@ -1002,7 +1144,11 @@ fn edit_text(body: &[u8]) -> Result<(u16, Value)> {
     if f1 & 1 != 0 {
         height = c.u16()? as f64 / 20.0;
     }
-    let color = if f1 & 4 != 0 { c.rgb(true)? } else { "#000".into() };
+    let color = if f1 & 4 != 0 {
+        c.rgb(true)?
+    } else {
+        "#000".into()
+    };
     if f1 & 2 != 0 {
         c.skip(2)?;
     }
@@ -1012,8 +1158,15 @@ fn edit_text(body: &[u8]) -> Result<(u16, Value)> {
         c.skip(8)?;
     }
     let var = c.string()?;
-    let txt = if f1 & 0x80 != 0 { c.string()? } else { String::new() };
-    Ok((id, json!({"t": "text", "b": b, "txt": txt, "var": var, "h": height, "c": color, "al": align, "ml": f1 & 0x20 != 0, "ro": f1 & 8 != 0, "html": f2 & 2 != 0, "font": font})))
+    let txt = if f1 & 0x80 != 0 {
+        c.string()?
+    } else {
+        String::new()
+    };
+    Ok((
+        id,
+        json!({"t": "text", "b": b, "txt": txt, "var": var, "h": height, "c": color, "al": align, "ml": f1 & 0x20 != 0, "ro": f1 & 8 != 0, "html": f2 & 2 != 0, "font": font}),
+    ))
 }
 
 fn button2(body: &[u8]) -> Result<(u16, Value)> {
@@ -1050,7 +1203,9 @@ fn button2(body: &[u8]) -> Result<(u16, Value)> {
         let mut p = 3 + aoff as usize; // the offset counts from its own field (body offset 3)
         while let (Ok(sz), Ok(cond)) = (u16_at(body, p), u16_at(body, p + 2)) {
             let end = if sz == 0 { body.len() } else { p + sz as usize };
-            let Some(a) = body.get(p + 4..end.min(body.len())) else { break };
+            let Some(a) = body.get(p + 4..end.min(body.len())) else {
+                break;
+            };
             ba.push(json!([cond, b64(a)]));
             if sz == 0 {
                 break;
@@ -1096,7 +1251,9 @@ pub fn decompress(data: &[u8]) -> Result<Vec<u8>> {
     match &data[..3] {
         b"CWS" | b"CFX" => {
             let mut out = Vec::new();
-            flate2::read::ZlibDecoder::new(&data[8..]).read_to_end(&mut out).map_err(|e| Error::msg(format!("gfx: zlib: {}", e)))?;
+            flate2::read::ZlibDecoder::new(&data[8..])
+                .read_to_end(&mut out)
+                .map_err(|e| Error::msg(format!("gfx: zlib: {}", e)))?;
             Ok(out)
         }
         b"FWS" | b"GFX" => Ok(data[8..].to_vec()),
@@ -1174,7 +1331,8 @@ pub fn parse(data: &[u8]) -> Result<Movie> {
                     let mut errs = 0;
                     let frames = timeline(&body, at + 4, at + ln, &mut errs);
                     m.errors += errs;
-                    m.chars.insert(id, json!({"t": "sprite", "n": n, "f": frames}));
+                    m.chars
+                        .insert(id, json!({"t": "sprite", "n": n, "f": frames}));
                 }
                 56 => {
                     let mut c = Cur { b, p: 0 };
@@ -1202,7 +1360,8 @@ pub fn parse(data: &[u8]) -> Result<Movie> {
                     let mut c = Cur { b, p: 0 };
                     m.bg = Some(c.rgb(false)?);
                 }
-                0 | 1 | 4 | 5 | 12 | 26 | 28 | 43 | 59 | 69 | 70 | 77 | 78 | 74 | 88 | 82 | 72 | 76 | 18 => {}
+                0 | 1 | 4 | 5 | 12 | 26 | 28 | 43 | 59 | 69 | 70 | 77 | 78 | 74 | 88 | 82 | 72
+                | 76 | 18 => {}
                 _ => *m.skipped.entry(t).or_default() += 1,
             }
             Ok(())
@@ -1220,8 +1379,16 @@ pub fn parse(data: &[u8]) -> Result<Movie> {
 
 impl Movie {
     pub fn to_json(&self) -> Value {
-        let chars: Map<String, Value> = self.chars.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
-        let exports: Map<String, Value> = self.exports.iter().map(|(n, id)| (n.clone(), json!(id))).collect();
+        let chars: Map<String, Value> = self
+            .chars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect();
+        let exports: Map<String, Value> = self
+            .exports
+            .iter()
+            .map(|(n, id)| (n.clone(), json!(id)))
+            .collect();
         json!({
             "version": self.version, "size": self.size, "fps": self.fps, "bg": self.bg,
             "root": self.root, "chars": chars, "exports": exports, "imports": self.imports, "imap": self.imap.iter().map(|(u, i, n)| json!([u, i, n])).collect::<Vec<_>>(), "init": self.init.iter().map(|(i, b)| json!([i, b64(b)])).collect::<Vec<_>>(),
@@ -1259,7 +1426,7 @@ mod tests {
         }
         let mut body = rect.clone();
         body.extend([0, 12, 1, 0]); // fps 12.0, 1 frame
-        // DefineShape id 1, bounds 0..200 (nbits 9), one solid red fill, 4 straight edges (a 10x10 px square)
+                                    // DefineShape id 1, bounds 0..200 (nbits 9), one solid red fill, 4 straight edges (a 10x10 px square)
         let mut s = vec![1, 0];
         let mut b = String::from("01001");
         for v in [0i32, 200, 0, 200] {
@@ -1274,7 +1441,7 @@ mod tests {
         s.extend([1, 0, 255, 0, 0]); // 1 fill: solid RGB red
         s.push(0); // 0 line styles
         let mut r = String::from("00010001"); // 1 fill bit, 1 line bit
-        // style change: moveTo + fill1: 0 00 flags(5)=0b00101 -> hasMove(1) fill1(4)
+                                              // style change: moveTo + fill1: 0 00 flags(5)=0b00101 -> hasMove(1) fill1(4)
         r += "0";
         r += "00101";
         r += "01000"; // moveTo nbits=8
@@ -1334,8 +1501,17 @@ mod tests {
     #[test]
     fn keeps_the_timeline_actions() {
         // stop; gotoFrame 3 + play; gotoLabel "x" (no play); an ActionPush (0x96) is skipped by its length
-        let mut b = vec![0x07, 0x81, 2, 0, 3, 0, 0x06, 0x8C, 2, 0, b'x', 0, 0x96, 3, 0, 0, b'a', 0, 0];
-        assert_eq!(actions(&b), vec![json!(["stop"]), json!(["goto", 3, true]), json!(["label", "x", false])]);
+        let mut b = vec![
+            0x07, 0x81, 2, 0, 3, 0, 0x06, 0x8C, 2, 0, b'x', 0, 0x96, 3, 0, 0, b'a', 0, 0,
+        ];
+        assert_eq!(
+            actions(&b),
+            vec![
+                json!(["stop"]),
+                json!(["goto", 3, true]),
+                json!(["label", "x", false])
+            ]
+        );
         b.truncate(2); // cut inside a record: no panic
         assert_eq!(actions(&b), vec![json!(["stop"])]);
     }
@@ -1356,9 +1532,28 @@ mod tests {
 
     #[test]
     fn stitching_joins_reversed_segments() {
-        let a = Seg { x0: 0, y0: 0, c: None, x1: 20, y1: 0 };
-        let b = Seg { x0: 20, y0: 20, c: None, x1: 20, y1: 0 }.rev();
-        let c = Seg { x0: 20, y0: 20, c: None, x1: 0, y1: 0 };
+        let a = Seg {
+            x0: 0,
+            y0: 0,
+            c: None,
+            x1: 20,
+            y1: 0,
+        };
+        let b = Seg {
+            x0: 20,
+            y0: 20,
+            c: None,
+            x1: 20,
+            y1: 0,
+        }
+        .rev();
+        let c = Seg {
+            x0: 20,
+            y0: 20,
+            c: None,
+            x1: 0,
+            y1: 0,
+        };
         assert_eq!(stitch(&[a, b, c]), "M0 0L1 0L1 1L0 0Z");
     }
 
@@ -1366,7 +1561,10 @@ mod tests {
         while !bits.len().is_multiple_of(8) {
             bits.push('0');
         }
-        (0..bits.len()).step_by(8).map(|i| u8::from_str_radix(&bits[i..i + 8], 2).unwrap()).collect()
+        (0..bits.len())
+            .step_by(8)
+            .map(|i| u8::from_str_radix(&bits[i..i + 8], 2).unwrap())
+            .collect()
     }
 
     #[test]
@@ -1400,7 +1598,10 @@ mod tests {
         let (id, v) = define_text(&t, false).unwrap();
         assert_eq!(id, 6);
         let rec = &v["r"][0];
-        assert_eq!((rec["f"].as_u64(), rec["h"].as_f64(), rec["c"].as_str()), (Some(5), Some(10.0), Some("#ff0000")));
+        assert_eq!(
+            (rec["f"].as_u64(), rec["h"].as_f64(), rec["c"].as_str()),
+            (Some(5), Some(10.0), Some("#ff0000"))
+        );
         assert_eq!(rec["g"], json!([[0, 1.0, 10.0], [0, 6.0, 10.0]]));
     }
 
@@ -1416,8 +1617,21 @@ mod tests {
             r + "000000"
         }
         // start: 1 fill bit; move to 0,0 + fill1; end: no style bits, move only
-        let start = bytes_of(String::from("00010000") + "000101" + "01000" + &format!("{:08b}{:08b}", 0, 0) + "1" + &square(200));
-        let end = bytes_of(String::from("00000000") + "000001" + "01000" + &format!("{:08b}{:08b}", 0, 0) + &square(400));
+        let start = bytes_of(
+            String::from("00010000")
+                + "000101"
+                + "01000"
+                + &format!("{:08b}{:08b}", 0, 0)
+                + "1"
+                + &square(200),
+        );
+        let end = bytes_of(
+            String::from("00000000")
+                + "000001"
+                + "01000"
+                + &format!("{:08b}{:08b}", 0, 0)
+                + &square(400),
+        );
         let mut body = vec![7, 0, 0, 0]; // id, start bounds, end bounds (empty rects, one byte each)
         let mut styles = vec![1u8, 0, 255, 0, 0, 255, 0, 0, 255, 255]; // 1 solid fill red -> blue
         styles.push(0); // no line styles
@@ -1427,8 +1641,14 @@ mod tests {
         body.extend(end);
         let (id, v) = define_morph(&body, false).unwrap();
         assert_eq!(id, 7);
-        assert_eq!((v["p"][0]["c"].as_str(), v["p"][0]["c1"].as_str()), (Some("#ff0000"), Some("#0000ff")));
-        let (d0, d1) = (v["p"][0]["d"].as_str().unwrap(), v["p"][0]["d1"].as_str().unwrap());
+        assert_eq!(
+            (v["p"][0]["c"].as_str(), v["p"][0]["c1"].as_str()),
+            (Some("#ff0000"), Some("#0000ff"))
+        );
+        let (d0, d1) = (
+            v["p"][0]["d"].as_str().unwrap(),
+            v["p"][0]["d1"].as_str().unwrap(),
+        );
         assert_eq!(d0, "M0 0Q5 0 10 0Q10 5 10 10Q5 10 0 10Q0 5 0 0Z");
         assert_eq!(d1, "M0 0Q10 0 20 0Q20 10 20 20Q10 20 0 20Q0 10 0 0Z");
         // PlaceObject2 depth 1, char 7, ratio 0x8000

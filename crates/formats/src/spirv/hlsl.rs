@@ -122,10 +122,22 @@ struct E {
 
 impl E {
     fn new(t: String, p: u8, mem: bool) -> E {
-        E { t, p, mem, simple: false, root: None }
+        E {
+            t,
+            p,
+            mem,
+            simple: false,
+            root: None,
+        }
     }
     fn atom(t: String) -> E {
-        E { t, p: ATOM, mem: false, simple: true, root: None }
+        E {
+            t,
+            p: ATOM,
+            mem: false,
+            simple: true,
+            root: None,
+        }
     }
     fn wrap(&self, min: u8) -> String {
         if self.p < min {
@@ -232,7 +244,16 @@ pub fn decompile(m: &Module) -> (String, Vec<String>) {
 }
 
 fn sanitize(s: &str) -> String {
-    let mut o: String = s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
+    let mut o: String = s
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
     if o.is_empty() || o.as_bytes()[0].is_ascii_digit() {
         o.insert(0, '_');
     }
@@ -298,10 +319,19 @@ impl<'m> Gen<'m> {
             // every instruction below reads fixed leading operands: a short one is simply ignored
             match i.name {
                 "OpMemberName" if o.len() >= 3 => {
-                    self.member_names.insert((o[0], o[1]), sanitize(&string_at(&o[2..]).0));
+                    self.member_names
+                        .insert((o[0], o[1]), sanitize(&string_at(&o[2..]).0));
                 }
-                "OpDecorate" | "OpDecorateId" if o.len() >= 2 => self.decos.entry(o[0]).or_default().push((o[1], o[2..].to_vec())),
-                "OpMemberDecorate" if o.len() >= 3 => self.member_decos.entry((o[0], o[1])).or_default().push((o[2], o[3..].to_vec())),
+                "OpDecorate" | "OpDecorateId" if o.len() >= 2 => self
+                    .decos
+                    .entry(o[0])
+                    .or_default()
+                    .push((o[1], o[2..].to_vec())),
+                "OpMemberDecorate" if o.len() >= 3 => self
+                    .member_decos
+                    .entry((o[0], o[1]))
+                    .or_default()
+                    .push((o[2], o[3..].to_vec())),
                 "OpDecorateString" if o.len() >= 3 => {
                     self.semantics.insert(o[0], string_at(&o[2..]).0);
                 }
@@ -367,11 +397,18 @@ impl<'m> Gen<'m> {
             "OpTypeRuntimeArray" => Ty::RuntimeArray(at(1)),
             "OpTypeStruct" => Ty::Struct(o.get(1..).unwrap_or(&[]).to_vec()),
             "OpTypePointer" => Ty::Pointer(at(2)),
-            "OpTypeFunction" | "OpTypeForwardPointer" | "OpTypeOpaque" | "OpTypeAccelerationStructureKHR" => Ty::Other,
+            "OpTypeFunction"
+            | "OpTypeForwardPointer"
+            | "OpTypeOpaque"
+            | "OpTypeAccelerationStructureKHR" => Ty::Other,
             "OpConstantTrue" | "OpSpecConstantTrue" => return self.constant(o, Cv::Bool(true)),
             "OpConstantFalse" | "OpSpecConstantFalse" => return self.constant(o, Cv::Bool(false)),
-            "OpConstant" | "OpSpecConstant" => return self.constant(o, Cv::Bits(at(2) as u64 | (at(3) as u64) << 32)),
-            "OpConstantComposite" | "OpSpecConstantComposite" => return self.constant(o, Cv::Composite(o.get(2..).unwrap_or(&[]).to_vec())),
+            "OpConstant" | "OpSpecConstant" => {
+                return self.constant(o, Cv::Bits(at(2) as u64 | (at(3) as u64) << 32))
+            }
+            "OpConstantComposite" | "OpSpecConstantComposite" => {
+                return self.constant(o, Cv::Composite(o.get(2..).unwrap_or(&[]).to_vec()))
+            }
             "OpConstantNull" => return self.constant(o, Cv::Null),
             "OpUndef" => return self.constant(o, Cv::Undef),
             "OpVariable" => {
@@ -385,21 +422,31 @@ impl<'m> Gen<'m> {
         // a type may only refer to earlier types and is defined once, so a damaged module cannot build a cycle for `type_name` to chase
         let known = |t: &u32| self.types.contains_key(t);
         let ok = match &ty {
-            Ty::Vector(e, _) | Ty::Matrix(e, _) | Ty::Array(e, _) | Ty::RuntimeArray(e) | Ty::SampledImage(e) | Ty::Pointer(e) => known(e),
+            Ty::Vector(e, _)
+            | Ty::Matrix(e, _)
+            | Ty::Array(e, _)
+            | Ty::RuntimeArray(e)
+            | Ty::SampledImage(e)
+            | Ty::Pointer(e) => known(e),
             Ty::Image(e, ..) => known(e),
             Ty::Struct(ms) => ms.iter().all(known),
             _ => true,
         };
         if let Some(id) = o.first() {
-            self.types.entry(*id).or_insert(if ok { ty } else { Ty::Other });
+            self.types
+                .entry(*id)
+                .or_insert(if ok { ty } else { Ty::Other });
         }
     }
 
     fn constant(&mut self, o: &[u32], v: Cv) {
         if o.len() >= 2 {
             // parts must exist already, for the same reason as types
-            let ok = !matches!(&v, Cv::Composite(ps) if ps.iter().any(|p| !self.consts.contains_key(p)));
-            self.consts.entry(o[1]).or_insert((o[0], if ok { v } else { Cv::Undef }));
+            let ok =
+                !matches!(&v, Cv::Composite(ps) if ps.iter().any(|p| !self.consts.contains_key(p)));
+            self.consts
+                .entry(o[1])
+                .or_insert((o[0], if ok { v } else { Cv::Undef }));
         }
     }
 
@@ -408,7 +455,11 @@ impl<'m> Gen<'m> {
     }
 
     fn deco(&self, id: u32, d: u32) -> Option<u32> {
-        self.decos.get(&id)?.iter().find(|x| x.0 == d).map(|x| x.1.first().copied().unwrap_or(0))
+        self.decos
+            .get(&id)?
+            .iter()
+            .find(|x| x.0 == d)
+            .map(|x| x.1.first().copied().unwrap_or(0))
     }
 
     fn has_deco(&self, id: u32, d: u32) -> bool {
@@ -416,7 +467,10 @@ impl<'m> Gen<'m> {
     }
 
     fn name(&self, id: u32) -> String {
-        self.names.get(&id).cloned().unwrap_or_else(|| format!("_{}", id))
+        self.names
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| format!("_{}", id))
     }
 
     fn pointee(&self, t: u32) -> u32 {
@@ -454,7 +508,14 @@ impl<'m> Gen<'m> {
                     6 => "SubpassInput",
                     _ => "Texture",
                 };
-                format!("{}{}{}{}<{}4>", if sampled == 2 { "RW" } else { "" }, base, if ms != 0 { "MS" } else { "" }, if arrayed != 0 { "Array" } else { "" }, self.type_name(s))
+                format!(
+                    "{}{}{}{}<{}4>",
+                    if sampled == 2 { "RW" } else { "" },
+                    base,
+                    if ms != 0 { "MS" } else { "" },
+                    if arrayed != 0 { "Array" } else { "" },
+                    self.type_name(s)
+                )
             }
             Ty::Sampler => "SamplerState".into(),
             Ty::SampledImage(i) => self.type_name(i),
@@ -467,7 +528,10 @@ impl<'m> Gen<'m> {
 
     fn struct_name(&self, id: u32) -> String {
         let n = self.name(id);
-        n.strip_prefix("type_").filter(|s| !s.is_empty()).map(str::to_string).unwrap_or(n)
+        n.strip_prefix("type_")
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or(n)
     }
 
     /// `T name[N]`
@@ -495,17 +559,25 @@ impl<'m> Gen<'m> {
     }
 
     fn const_text(&self, id: u32) -> E {
-        let Some((ty, v)) = self.consts.get(&id).cloned() else { return E::atom(self.name(id)) };
+        let Some((ty, v)) = self.consts.get(&id).cloned() else {
+            return E::atom(self.name(id));
+        };
         match v {
             Cv::Bool(b) => E::atom(b.to_string()),
             Cv::Bits(bits) => self.scalar_text(ty, bits),
             Cv::Null => E::new(format!("({})0", self.type_name(ty)), UNARY, false),
-            Cv::Undef => E::new(format!("({})0 /* undef */", self.type_name(ty)), UNARY, false),
+            Cv::Undef => E::new(
+                format!("({})0 /* undef */", self.type_name(ty)),
+                UNARY,
+                false,
+            ),
             Cv::Composite(parts) => {
                 let p: Vec<String> = parts.iter().map(|c| self.const_text(*c).t).collect();
                 match self.ty(ty) {
                     Ty::Array(..) | Ty::Struct(_) => E::atom(format!("{{ {} }}", p.join(", "))),
-                    Ty::Vector(..) if p.len() > 1 && p.iter().all(|x| *x == p[0]) => E::new(format!("({}){}", self.type_name(ty), p[0]), UNARY, false),
+                    Ty::Vector(..) if p.len() > 1 && p.iter().all(|x| *x == p[0]) => {
+                        E::new(format!("({}){}", self.type_name(ty), p[0]), UNARY, false)
+                    }
                     _ => E::atom(format!("{}({})", self.type_name(ty), p.join(", "))),
                 }
             }
@@ -526,22 +598,45 @@ impl<'m> Gen<'m> {
                     }
                     _ => {
                         let f = f32::from_bits(bits as u32);
-                        (f.is_finite().then(|| format!("{:?}", f)), bits & 0xffff_ffff)
+                        (
+                            f.is_finite().then(|| format!("{:?}", f)),
+                            bits & 0xffff_ffff,
+                        )
                     }
                 };
                 match s {
-                    Some(t) if t.starts_with('-') => E { t, p: UNARY, mem: false, simple: true, root: None },
+                    Some(t) if t.starts_with('-') => E {
+                        t,
+                        p: UNARY,
+                        mem: false,
+                        simple: true,
+                        root: None,
+                    },
                     Some(t) => E::atom(t),
                     None => E::atom(format!("asfloat({:#x}u)", raw)),
                 }
             }
             Ty::Int(w, true) => {
-                let v = if w <= 32 { bits as u32 as i32 as i64 } else { bits as i64 };
-                E { t: v.to_string(), p: if v < 0 { UNARY } else { ATOM }, mem: false, simple: true, root: None }
+                let v = if w <= 32 {
+                    bits as u32 as i32 as i64
+                } else {
+                    bits as i64
+                };
+                E {
+                    t: v.to_string(),
+                    p: if v < 0 { UNARY } else { ATOM },
+                    mem: false,
+                    simple: true,
+                    root: None,
+                }
             }
             Ty::Int(w, false) => {
                 let v = if w <= 32 { bits & 0xffff_ffff } else { bits };
-                E::atom(if v >= 0x10000 { format!("{:#x}u", v) } else { format!("{}u", v) })
+                E::atom(if v >= 0x10000 {
+                    format!("{:#x}u", v)
+                } else {
+                    format!("{}u", v)
+                })
             }
             _ => E::atom(bits.to_string()),
         }
@@ -559,7 +654,12 @@ impl<'m> Gen<'m> {
             match i.name {
                 "OpEntryPoint" if o.len() >= 3 => {
                     entry = o[1];
-                    let _ = writeln!(head, "// {} entry point \"{}\"", enum_name("ExecutionModel", o[0]), string_at(&o[2..]).0);
+                    let _ = writeln!(
+                        head,
+                        "// {} entry point \"{}\"",
+                        enum_name("ExecutionModel", o[0]),
+                        string_at(&o[2..]).0
+                    );
                 }
                 "OpExecutionMode" if o.len() >= 2 => {
                     let mode = enum_name("ExecutionMode", o[1]);
@@ -595,7 +695,9 @@ impl<'m> Gen<'m> {
     }
 
     fn is_buffer_struct(&self, id: u32) -> bool {
-        self.has_deco(id, D_BLOCK) || self.has_deco(id, D_BUFFER_BLOCK) || self.wrappers.contains(&id)
+        self.has_deco(id, D_BLOCK)
+            || self.has_deco(id, D_BUFFER_BLOCK)
+            || self.wrappers.contains(&id)
     }
 
     fn declare_structs(&self, out: &mut String) {
@@ -615,14 +717,26 @@ impl<'m> Gen<'m> {
     }
 
     fn member_name(&self, st: u32, k: u32) -> String {
-        self.member_names.get(&(st, k)).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("_m{}", k))
+        self.member_names
+            .get(&(st, k))
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .unwrap_or_else(|| format!("_m{}", k))
     }
 
     fn members(&self, id: u32, out: &mut String) {
         let Ty::Struct(ms) = self.ty(id) else { return };
         for (k, t) in ms.iter().enumerate() {
-            let off = self.member_decos.get(&(id, k as u32)).and_then(|d| d.iter().find(|x| x.0 == D_OFFSET)).and_then(|x| x.1.first().copied());
-            let _ = write!(out, "    {};", self.decl(*t, &self.member_name(id, k as u32)));
+            let off = self
+                .member_decos
+                .get(&(id, k as u32))
+                .and_then(|d| d.iter().find(|x| x.0 == D_OFFSET))
+                .and_then(|x| x.1.first().copied());
+            let _ = write!(
+                out,
+                "    {};",
+                self.decl(*t, &self.member_name(id, k as u32))
+            );
             if let Some(off) = off {
                 let _ = write!(out, " // offset {}", off);
             }
@@ -671,7 +785,10 @@ impl<'m> Gen<'m> {
         }
         // DXC names stage variables in.var.TEXCOORD0 / out.var.SV_Target0 (EMPIRICAL)
         let raw = self.name(id);
-        raw.strip_prefix("in_var_").or_else(|| raw.strip_prefix("out_var_")).unwrap_or("").to_string()
+        raw.strip_prefix("in_var_")
+            .or_else(|| raw.strip_prefix("out_var_"))
+            .unwrap_or("")
+            .to_string()
     }
 
     fn declare_globals(&self, out: &mut String) {
@@ -682,7 +799,11 @@ impl<'m> Gen<'m> {
             let bind = self.binding_attr(id);
             match class {
                 SC_INPUT | SC_OUTPUT => {
-                    let mut l = format!("{} {}", if class == SC_INPUT { "in" } else { "out" }, self.decl(ptr, &name));
+                    let mut l = format!(
+                        "{} {}",
+                        if class == SC_INPUT { "in" } else { "out" },
+                        self.decl(ptr, &name)
+                    );
                     let sem = self.semantic(id);
                     if !sem.is_empty() {
                         let _ = write!(l, " : {}", sem);
@@ -692,7 +813,12 @@ impl<'m> Gen<'m> {
                     if let Some(loc) = self.deco(id, D_LOCATION) {
                         notes.push(format!("location {}", loc));
                     }
-                    for (d, n) in [(D_FLAT, "nointerpolation"), (D_NOPERSPECTIVE, "noperspective"), (D_CENTROID, "centroid"), (D_SAMPLE, "sample")] {
+                    for (d, n) in [
+                        (D_FLAT, "nointerpolation"),
+                        (D_NOPERSPECTIVE, "noperspective"),
+                        (D_CENTROID, "centroid"),
+                        (D_SAMPLE, "sample"),
+                    ] {
                         if self.has_deco(id, d) {
                             notes.push(n.to_string());
                         }
@@ -702,30 +828,52 @@ impl<'m> Gen<'m> {
                     }
                     groups[0].push(l);
                 }
-                SC_UNIFORM | SC_STORAGE_BUFFER | SC_PUSH_CONSTANT if matches!(self.ty(pointee), Ty::Struct(_)) || self.array_of_struct(pointee).is_some() => {
+                SC_UNIFORM | SC_STORAGE_BUFFER | SC_PUSH_CONSTANT
+                    if matches!(self.ty(pointee), Ty::Struct(_))
+                        || self.array_of_struct(pointee).is_some() =>
+                {
                     let st = self.array_of_struct(pointee).unwrap_or(pointee);
                     if self.wrappers.contains(&st) {
-                        let Ty::Struct(ms) = self.ty(st) else { continue };
+                        let Ty::Struct(ms) = self.ty(st) else {
+                            continue;
+                        };
                         let elem = match self.ty(ms[0]) {
                             Ty::RuntimeArray(e) => e,
                             _ => ms[0],
                         };
                         let raw = self.struct_name(st);
-                        let kind = raw.split('_').next().unwrap_or("StructuredBuffer").to_string();
-                        groups[1].push(format!("{}{}<{}> {};", bind, kind, self.type_name(elem), name));
+                        let kind = raw
+                            .split('_')
+                            .next()
+                            .unwrap_or("StructuredBuffer")
+                            .to_string();
+                        groups[1].push(format!(
+                            "{}{}<{}> {};",
+                            bind,
+                            kind,
+                            self.type_name(elem),
+                            name
+                        ));
                     } else {
                         let mut l = String::new();
-                        let push = if class == SC_PUSH_CONSTANT { "[[vk::push_constant]] " } else { "" };
+                        let push = if class == SC_PUSH_CONSTANT {
+                            "[[vk::push_constant]] "
+                        } else {
+                            ""
+                        };
                         let _ = writeln!(l, "{}{}cbuffer {} {{", bind, push, name);
                         self.members(st, &mut l);
                         l.push('}');
                         groups[1].push(l);
                     }
                 }
-                SC_UNIFORM_CONSTANT => groups[2].push(format!("{}{};", bind, self.decl(ptr, &name))),
+                SC_UNIFORM_CONSTANT => {
+                    groups[2].push(format!("{}{};", bind, self.decl(ptr, &name)))
+                }
                 SC_WORKGROUP => groups[3].push(format!("groupshared {};", self.decl(ptr, &name))),
                 _ => {
-                    let init = init.map_or(String::new(), |c| format!(" = {}", self.const_text(c).t));
+                    let init =
+                        init.map_or(String::new(), |c| format!(" = {}", self.const_text(c).t));
                     let storage = if class == SC_PRIVATE { "static " } else { "" };
                     groups[3].push(format!("{}{}{};", storage, self.decl(ptr, &name), init));
                 }
@@ -743,7 +891,9 @@ impl<'m> Gen<'m> {
 
     fn array_of_struct(&self, t: u32) -> Option<u32> {
         match self.ty(t) {
-            Ty::Array(e, _) | Ty::RuntimeArray(e) => matches!(self.ty(e), Ty::Struct(_)).then_some(e),
+            Ty::Array(e, _) | Ty::RuntimeArray(e) => {
+                matches!(self.ty(e), Ty::Struct(_)).then_some(e)
+            }
             _ => None,
         }
     }
@@ -762,7 +912,11 @@ impl<'m> Gen<'m> {
             let o = i.o;
             match i.name {
                 "OpFunction" if o.len() >= 2 => {
-                    cur = Some(Fun { id: o[1], ret: o[0], ..Default::default() });
+                    cur = Some(Fun {
+                        id: o[1],
+                        ret: o[0],
+                        ..Default::default()
+                    });
                 }
                 "OpFunctionEnd" => {
                     if let Some(f) = cur.take() {
@@ -786,11 +940,30 @@ impl<'m> Gen<'m> {
                 "OpSelectionMerge" if !o.is_empty() => merge = Merge::Sel(o[0]),
                 "OpLoopMerge" if o.len() >= 2 => merge = Merge::Loop(o[0], o[1]),
                 "OpVariable" => f.locals.push(k),
-                "OpBranch" | "OpBranchConditional" | "OpSwitch" | "OpReturn" | "OpReturnValue" | "OpKill" | "OpUnreachable" | "OpTerminateInvocation" => {
-                    f.blocks.insert(block, Block { first, term: k, merge });
+                "OpBranch"
+                | "OpBranchConditional"
+                | "OpSwitch"
+                | "OpReturn"
+                | "OpReturnValue"
+                | "OpKill"
+                | "OpUnreachable"
+                | "OpTerminateInvocation" => {
+                    f.blocks.insert(
+                        block,
+                        Block {
+                            first,
+                            term: k,
+                            merge,
+                        },
+                    );
                 }
                 "OpPhi" if o.len() >= 2 => {
-                    let inc: Vec<(u32, u32)> = o[2..].as_chunks::<2>().0.iter().map(|c| (c[0], c[1])).collect();
+                    let inc: Vec<(u32, u32)> = o[2..]
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|c| (c[0], c[1]))
+                        .collect();
                     f.phi_ids.insert(o[1]);
                     f.phis.entry(block).or_default().push((o[1], o[0], inc));
                 }
@@ -862,7 +1035,8 @@ impl<'m> Gen<'m> {
             self.open = vec![0];
             self.next_scope = 1;
             self.region(f, f.first_block);
-            let more = !self.want_hoist.is_subset(&self.hoist) || !self.want_labels.is_subset(&self.labels);
+            let more = !self.want_hoist.is_subset(&self.hoist)
+                || !self.want_labels.is_subset(&self.labels);
             self.hoist.extend(self.want_hoist.drain());
             self.labels.extend(self.want_labels.drain());
             if !more {
@@ -876,23 +1050,44 @@ impl<'m> Gen<'m> {
             .iter()
             .map(|p| {
                 let t = self.ty_of.get(p).copied().unwrap_or(0);
-                let q = if matches!(self.ty(t), Ty::Pointer(..)) { "inout " } else { "" };
+                let q = if matches!(self.ty(t), Ty::Pointer(..)) {
+                    "inout "
+                } else {
+                    ""
+                };
                 format!("{}{}", q, self.decl(t, &self.name(*p)))
             })
             .collect();
-        let fname = if is_entry { "main".to_string() } else { self.name(f.id) };
-        let _ = writeln!(s, "{} {}({}) {{", self.type_name(f.ret), fname, params.join(", "));
+        let fname = if is_entry {
+            "main".to_string()
+        } else {
+            self.name(f.id)
+        };
+        let _ = writeln!(
+            s,
+            "{} {}({}) {{",
+            self.type_name(f.ret),
+            fname,
+            params.join(", ")
+        );
         for &k in &f.locals {
             let i = self.m.ins(k);
             if i.o.len() < 3 || f.uses.get(&i.o[1]).copied().unwrap_or(0) == 0 {
                 continue;
             }
-            let init = i.o.get(3).map_or(String::new(), |c| format!(" = {}", self.const_text(*c).t));
+            let init =
+                i.o.get(3)
+                    .map_or(String::new(), |c| format!(" = {}", self.const_text(*c).t));
             let _ = writeln!(s, "    {}{};", self.decl(i.o[0], &self.name(i.o[1])), init);
         }
         let mut phis: Vec<(u32, u32)> = f.phis.values().flatten().map(|p| (p.0, p.1)).collect();
         phis.sort_unstable();
-        let mut hoisted: Vec<u32> = self.hoist.iter().copied().filter(|h| !f.phi_ids.contains(h)).collect();
+        let mut hoisted: Vec<u32> = self
+            .hoist
+            .iter()
+            .copied()
+            .filter(|h| !f.phi_ids.contains(h))
+            .collect();
         hoisted.sort_unstable();
         for (id, t) in phis {
             let _ = writeln!(s, "    {};", self.decl(t, &self.name(id)));
@@ -930,7 +1125,11 @@ impl<'m> Gen<'m> {
             }
         }
         for id in &f.phi_ids {
-            let e = E { root: None, simple: false, ..E::atom(self.name(*id)) };
+            let e = E {
+                root: None,
+                simple: false,
+                ..E::atom(self.name(*id))
+            };
             self.vals.insert(*id, e);
         }
     }
@@ -971,7 +1170,11 @@ impl<'m> Gen<'m> {
                         return if k == 0 { Dest::Fall } else { Dest::Goto };
                     }
                 }
-                Frame::Loop { header, merge, cont } => {
+                Frame::Loop {
+                    header,
+                    merge,
+                    cont,
+                } => {
                     if *merge == t {
                         return Dest::Break;
                     }
@@ -981,13 +1184,21 @@ impl<'m> Gen<'m> {
                     if *cont == t {
                         return Dest::ContBlock;
                     }
-                    return if self.frames.iter().any(|f| Self::frame_targets(f, t)) { Dest::Goto } else { Dest::Inline };
+                    return if self.frames.iter().any(|f| Self::frame_targets(f, t)) {
+                        Dest::Goto
+                    } else {
+                        Dest::Inline
+                    };
                 }
                 Frame::Switch { merge } => {
                     if *merge == t {
                         return Dest::Break;
                     }
-                    return if self.frames.iter().any(|f| Self::frame_targets(f, t)) { Dest::Goto } else { Dest::Inline };
+                    return if self.frames.iter().any(|f| Self::frame_targets(f, t)) {
+                        Dest::Goto
+                    } else {
+                        Dest::Inline
+                    };
                 }
             }
         }
@@ -997,7 +1208,11 @@ impl<'m> Gen<'m> {
     fn frame_targets(f: &Frame, t: u32) -> bool {
         match f {
             Frame::Sel { merge } | Frame::Switch { merge } => *merge == t,
-            Frame::Loop { header, merge, cont } => *merge == t || *header == t || *cont == t,
+            Frame::Loop {
+                header,
+                merge,
+                cont,
+            } => *merge == t || *header == t || *cont == t,
         }
     }
 
@@ -1067,13 +1282,25 @@ impl<'m> Gen<'m> {
             }
             self.cur = cur;
             if let Merge::Loop(merge, cont) = block.merge {
-                if !self.frames.iter().any(|fr| matches!(fr, Frame::Loop { header, .. } if *header == cur)) {
+                if !self
+                    .frames
+                    .iter()
+                    .any(|fr| matches!(fr, Frame::Loop { header, .. } if *header == cur))
+                {
                     self.open_scope("while (true) {");
-                    self.frames.push(Frame::Loop { header: cur, merge, cont });
+                    self.frames.push(Frame::Loop {
+                        header: cur,
+                        merge,
+                        cont,
+                    });
                     self.body_and_terminator(f, cur);
                     self.frames.pop();
                     if self.out.ends_with("continue;\n") {
-                        let n = self.out.trim_end_matches("continue;\n").trim_end_matches(' ').len();
+                        let n = self
+                            .out
+                            .trim_end_matches("continue;\n")
+                            .trim_end_matches(' ')
+                            .len();
                         self.out.truncate(n);
                     }
                     self.close_scope("}");
@@ -1164,8 +1391,20 @@ impl<'m> Gen<'m> {
         }
     }
 
-    fn conditional(&mut self, f: &Fun, b: u32, cond: E, t: u32, e: u32, merge: Merge) -> Option<u32> {
-        let has_phi = |to: u32| f.phis.get(&to).is_some_and(|l| l.iter().any(|p| p.2.iter().any(|x| x.1 == b)));
+    fn conditional(
+        &mut self,
+        f: &Fun,
+        b: u32,
+        cond: E,
+        t: u32,
+        e: u32,
+        merge: Merge,
+    ) -> Option<u32> {
+        let has_phi = |to: u32| {
+            f.phis
+                .get(&to)
+                .is_some_and(|l| l.iter().any(|p| p.2.iter().any(|x| x.1 == b)))
+        };
         if let Merge::Sel(m) = merge {
             self.frames.push(Frame::Sel { merge: m });
             let empty_then = t == m && !has_phi(t);
@@ -1173,7 +1412,11 @@ impl<'m> Gen<'m> {
             if empty_then && empty_else {
                 self.frames.pop();
             } else {
-                let (first, second, c) = if empty_then { (e, None, negate(&cond)) } else { (t, (!empty_else).then_some(e), cond.t.clone()) };
+                let (first, second, c) = if empty_then {
+                    (e, None, negate(&cond))
+                } else {
+                    (t, (!empty_else).then_some(e), cond.t.clone())
+                };
                 self.open_scope(&format!("if ({}) {{", c));
                 self.arm(f, b, first);
                 if let Some(s) = second {
@@ -1276,7 +1519,10 @@ impl<'m> Gen<'m> {
         }
         if let Some(k) = self.pending.iter().position(|x| *x == id) {
             self.pending.remove(k);
-            return self.vals.remove(&id).unwrap_or_else(|| E::atom(self.name(id)));
+            return self
+                .vals
+                .remove(&id)
+                .unwrap_or_else(|| E::atom(self.name(id)));
         }
         if let Some(e) = self.vals.get(&id).cloned() {
             if let Some(r) = e.root {
@@ -1305,7 +1551,12 @@ impl<'m> Gen<'m> {
         match class {
             SC_INPUT | SC_UNIFORM_CONSTANT | SC_PUSH_CONSTANT => true,
             SC_UNIFORM => {
-                let st = self.pointee(self.ty_of.get(&var).copied().unwrap_or_else(|| self.global_ty(var)));
+                let st = self.pointee(
+                    self.ty_of
+                        .get(&var)
+                        .copied()
+                        .unwrap_or_else(|| self.global_ty(var)),
+                );
                 !self.has_deco(st, D_BUFFER_BLOCK) || self.has_deco(var, D_NONWRITABLE)
             }
             SC_STORAGE_BUFFER => self.has_deco(var, D_NONWRITABLE),
@@ -1351,7 +1602,12 @@ impl<'m> Gen<'m> {
 
     /// Before a statement with side effects: pending reads of writable memory are written out, in their original order.
     fn flush_mem(&mut self) {
-        let ids: Vec<u32> = self.pending.iter().copied().filter(|p| self.vals.get(p).is_some_and(|e| e.mem)).collect();
+        let ids: Vec<u32> = self
+            .pending
+            .iter()
+            .copied()
+            .filter(|p| self.vals.get(p).is_some_and(|e| e.mem))
+            .collect();
         for id in ids {
             self.pending.retain(|x| *x != id);
             if let Some(e) = self.vals.remove(&id) {
@@ -1362,12 +1618,20 @@ impl<'m> Gen<'m> {
     }
 
     fn bin(&self, op: &str, p: u8, a: &E, b: &E) -> E {
-        E::new(format!("{} {} {}", a.wrap(p), op, b.wrap(p + 1)), p, a.mem || b.mem)
+        E::new(
+            format!("{} {} {}", a.wrap(p), op, b.wrap(p + 1)),
+            p,
+            a.mem || b.mem,
+        )
     }
 
     fn call(&self, name: &str, args: &[E]) -> E {
         let t: Vec<&str> = args.iter().map(|a| a.t.as_str()).collect();
-        E::new(format!("{}({})", name, t.join(", ")), ATOM, args.iter().any(|a| a.mem))
+        E::new(
+            format!("{}({})", name, t.join(", ")),
+            ATOM,
+            args.iter().any(|a| a.mem),
+        )
     }
 
     /// Scalar or vector element type of `ty`.
@@ -1380,11 +1644,20 @@ impl<'m> Gen<'m> {
 
     /// `(uint)x` when an operand's declared signedness is not the one the instruction works in.
     fn signed_as(&self, id: u32, e: E, want_signed: bool) -> E {
-        let t = self.ty_of.get(&id).copied().or_else(|| self.consts.get(&id).map(|c| c.0)).unwrap_or(0);
+        let t = self
+            .ty_of
+            .get(&id)
+            .copied()
+            .or_else(|| self.consts.get(&id).map(|c| c.0))
+            .unwrap_or(0);
         match self.elem(t) {
             Ty::Int(_, s) if s != want_signed => {
                 let n = self.type_name(t);
-                let to = if want_signed { n.replace("uint", "int") } else { n.replacen("int", "uint", 1) };
+                let to = if want_signed {
+                    n.replace("uint", "int")
+                } else {
+                    n.replacen("int", "uint", 1)
+                };
                 E::new(format!("{}({})", to, e.t), ATOM, e.mem)
             }
             _ => e,
@@ -1438,13 +1711,23 @@ impl<'m> Gen<'m> {
     fn shuffle(&mut self, f: &Fun, ty: u32, r: u32, o: &[u32]) {
         let (v1, v2) = (o[2], o[3]);
         let comps = &o[4..];
-        let n1 = match self.ty(self.ty_of.get(&v1).copied().or_else(|| self.consts.get(&v1).map(|c| c.0)).unwrap_or(0)) {
+        let n1 = match self.ty(self
+            .ty_of
+            .get(&v1)
+            .copied()
+            .or_else(|| self.consts.get(&v1).map(|c| c.0))
+            .unwrap_or(0))
+        {
             Ty::Vector(_, n) => n,
             _ => 1,
         };
         let a = self.take(v1);
         let b = if v1 == v2 { a.clone() } else { self.take(v2) };
-        let swz = |c: &[u32], base: u32| -> String { c.iter().map(|x| ['x', 'y', 'z', 'w'][((x.wrapping_sub(base)) & 3) as usize]).collect() };
+        let swz = |c: &[u32], base: u32| -> String {
+            c.iter()
+                .map(|x| ['x', 'y', 'z', 'w'][((x.wrapping_sub(base)) & 3) as usize])
+                .collect()
+        };
         let e = if comps.iter().all(|c| *c < n1) {
             if comps.len() as u32 == n1 && comps.iter().enumerate().all(|(k, c)| k as u32 == *c) {
                 a
@@ -1469,18 +1752,33 @@ impl<'m> Gen<'m> {
                     j += 1;
                 }
                 let (src, base) = if from_a { (&a, 0) } else { (&b, n1) };
-                let whole = from_a && j - k == n1 as usize && comps[k..j].iter().enumerate().all(|(q, c)| q as u32 == *c);
-                parts.push(if whole { src.t.clone() } else { format!("{}.{}", src.wrap(ATOM), swz(&comps[k..j], base)) });
+                let whole = from_a
+                    && j - k == n1 as usize
+                    && comps[k..j].iter().enumerate().all(|(q, c)| q as u32 == *c);
+                parts.push(if whole {
+                    src.t.clone()
+                } else {
+                    format!("{}.{}", src.wrap(ATOM), swz(&comps[k..j], base))
+                });
                 k = j;
             }
-            E::new(format!("{}({})", self.type_name(ty), parts.join(", ")), ATOM, a.mem || b.mem)
+            E::new(
+                format!("{}({})", self.type_name(ty), parts.join(", ")),
+                ATOM,
+                a.mem || b.mem,
+            )
         };
         self.define(f, r, ty, e);
     }
 
     fn extract(&mut self, f: &Fun, ty: u32, r: u32, o: &[u32]) {
         let base = self.take(o[2]);
-        let mut t = self.ty_of.get(&o[2]).copied().or_else(|| self.consts.get(&o[2]).map(|c| c.0)).unwrap_or(0);
+        let mut t = self
+            .ty_of
+            .get(&o[2])
+            .copied()
+            .or_else(|| self.consts.get(&o[2]).map(|c| c.0))
+            .unwrap_or(0);
         let mut text = base.wrap(ATOM);
         for &k in &o[3..] {
             t = self.index_step(t, &k.to_string(), Some(k), &mut text);
@@ -1493,7 +1791,12 @@ impl<'m> Gen<'m> {
 
     fn access_chain(&mut self, f: &Fun, ty: u32, r: u32, o: &[u32]) {
         let base = self.take(o[2]);
-        let mut t = self.pointee(self.ty_of.get(&o[2]).copied().unwrap_or_else(|| self.global_ty(o[2])));
+        let mut t = self.pointee(
+            self.ty_of
+                .get(&o[2])
+                .copied()
+                .unwrap_or_else(|| self.global_ty(o[2])),
+        );
         let mut text = base.t.clone();
         let mut mem = base.mem;
         let mut simple = true;
@@ -1506,7 +1809,13 @@ impl<'m> Gen<'m> {
             }
             t = self.index_step(t, &idx.t, c, &mut text);
         }
-        let e = E { t: text, p: ATOM, mem, simple, root: base.root };
+        let e = E {
+            t: text,
+            p: ATOM,
+            mem,
+            simple,
+            root: base.root,
+        };
         self.define(f, r, ty, e);
     }
 
@@ -1568,9 +1877,16 @@ impl<'m> Gen<'m> {
         }
         mem |= ops.mem;
         if name.contains("Proj") {
-            self.warn(format!("{}: projective sampling written as plain sampling", name));
+            self.warn(format!(
+                "{}: projective sampling written as plain sampling",
+                name
+            ));
         }
-        let e = E::new(format!("{}.{}({})", img, method, args.join(", ")), ATOM, mem);
+        let e = E::new(
+            format!("{}.{}({})", img, method, args.join(", ")),
+            ATOM,
+            mem,
+        );
         self.define(f, r, ty, e);
     }
 
@@ -1607,7 +1923,9 @@ impl<'m> Gen<'m> {
         if mask & 0x80 != 0 {
             r.min_lod = next(self);
         }
-        r.mem = [&r.bias, &r.lod, &r.offset, &r.sample, &r.min_lod].iter().any(|x| x.as_ref().is_some_and(|e| e.mem));
+        r.mem = [&r.bias, &r.lod, &r.offset, &r.sample, &r.min_lod]
+            .iter()
+            .any(|x| x.as_ref().is_some_and(|e| e.mem));
         r
     }
 
@@ -1615,13 +1933,19 @@ impl<'m> Gen<'m> {
     fn unknown(&mut self, f: &Fun, i: &Ins) {
         self.warn(format!("no HLSL spelling for {}", i.name));
         let info = i.info;
-        let has_result = info.is_some_and(|x| x.operands.first().is_some_and(|o| o.0 == "IdResultType")) && i.o.len() >= 2;
+        let has_result = info
+            .is_some_and(|x| x.operands.first().is_some_and(|o| o.0 == "IdResultType"))
+            && i.o.len() >= 2;
         let first = if has_result { 2 } else { 0 };
         let kinds: Vec<&str> = info.map_or(vec![], |x| x.operands.iter().map(|o| o.0).collect());
         let mut args = vec![];
         for (k, w) in i.o.iter().enumerate().skip(first) {
             let is_id = kinds.get(k).is_some_and(|x| *x == "IdRef");
-            args.push(if is_id { self.take(*w) } else { E::atom(w.to_string()) });
+            args.push(if is_id {
+                self.take(*w)
+            } else {
+                E::atom(w.to_string())
+            });
         }
         self.flush_mem();
         let mut e = self.call(i.name, &args);
@@ -1692,7 +2016,9 @@ impl<'m> Gen<'m> {
             // NonSemantic sets carry no behaviour
             return;
         }
-        let name = GLSL_STD_450.binary_search_by_key(&o[3], |g| g.0).map_or("?", |k| GLSL_STD_450[k].1);
+        let name = GLSL_STD_450
+            .binary_search_by_key(&o[3], |g| g.0)
+            .map_or("?", |k| GLSL_STD_450[k].1);
         let args: Vec<E> = o[4..].iter().map(|a| self.take(*a)).collect();
         let func = match name {
             "Round" | "RoundEven" => "round",
@@ -1753,8 +2079,22 @@ impl<'m> Gen<'m> {
         let o = i.o;
         let name = i.name;
         match name {
-            "OpNop" | "OpLine" | "OpNoLine" | "OpLabel" | "OpSelectionMerge" | "OpLoopMerge" | "OpPhi" | "OpVariable" | "OpFunction" | "OpFunctionParameter"
-            | "OpUndef" | "OpName" | "OpMemberName" | "OpModuleProcessed" | "OpSource" | "OpString" => return,
+            "OpNop"
+            | "OpLine"
+            | "OpNoLine"
+            | "OpLabel"
+            | "OpSelectionMerge"
+            | "OpLoopMerge"
+            | "OpPhi"
+            | "OpVariable"
+            | "OpFunction"
+            | "OpFunctionParameter"
+            | "OpUndef"
+            | "OpName"
+            | "OpMemberName"
+            | "OpModuleProcessed"
+            | "OpSource"
+            | "OpString" => return,
             _ => {}
         }
         // statements without a result
@@ -1782,7 +2122,10 @@ impl<'m> Gen<'m> {
                 let v = self.take(o[3]);
                 let p = self.take(o[0]);
                 self.flush_mem();
-                return self.line(&format!("InterlockedExchange({}, {}, /* discarded */);", p.t, v.t));
+                return self.line(&format!(
+                    "InterlockedExchange({}, {}, /* discarded */);",
+                    p.t, v.t
+                ));
             }
             "OpControlBarrier" => {
                 self.flush_mem();
@@ -1807,7 +2150,9 @@ impl<'m> Gen<'m> {
             "OpEmitStreamVertex" | "OpEndStreamPrimitive" => return self.unknown(f, i),
             _ => {}
         }
-        let has_result = i.info.is_some_and(|x| x.operands.first().is_some_and(|k| k.0 == "IdResultType"));
+        let has_result = i
+            .info
+            .is_some_and(|x| x.operands.first().is_some_and(|k| k.0 == "IdResultType"));
         if !has_result || o.len() < 2 {
             return self.unknown(f, i);
         }
@@ -1849,20 +2194,34 @@ impl<'m> Gen<'m> {
                 let e = self.take(a(0));
                 self.define(f, r, ty, e)
             }
-            "OpAccessChain" | "OpInBoundsAccessChain" if n_args >= 1 => self.access_chain(f, ty, r, o),
+            "OpAccessChain" | "OpInBoundsAccessChain" if n_args >= 1 => {
+                self.access_chain(f, ty, r, o)
+            }
             "OpVectorShuffle" if n_args >= 2 => self.shuffle(f, ty, r, o),
             "OpCompositeExtract" if n_args >= 1 => self.extract(f, ty, r, o),
             "OpCompositeConstruct" => {
-                let splat = o.len() > 3 && o[2..].iter().all(|x| *x == o[2]) && matches!(self.ty(ty), Ty::Vector(..));
+                let splat = o.len() > 3
+                    && o[2..].iter().all(|x| *x == o[2])
+                    && matches!(self.ty(ty), Ty::Vector(..));
                 let args: Vec<E> = o[2..].iter().map(|x| self.take(*x)).collect();
                 let tn = self.type_name(ty);
                 if splat {
-                    let e = E::new(format!("({}){}", tn, args[0].wrap(UNARY)), UNARY, args[0].mem);
+                    let e = E::new(
+                        format!("({}){}", tn, args[0].wrap(UNARY)),
+                        UNARY,
+                        args[0].mem,
+                    );
                     return self.define(f, r, ty, e);
                 }
                 let mut e = self.call(&tn, &args);
                 if matches!(self.ty(ty), Ty::Array(..) | Ty::Struct(_)) {
-                    e.t = format!("{{ {} }}", args.iter().map(|x| x.t.as_str()).collect::<Vec<_>>().join(", "));
+                    e.t = format!(
+                        "{{ {} }}",
+                        args.iter()
+                            .map(|x| x.t.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
                 }
                 self.define(f, r, ty, e)
             }
@@ -1890,7 +2249,12 @@ impl<'m> Gen<'m> {
                 let e = E::new(format!("{}{}", c, x.wrap(UNARY)), UNARY, x.mem);
                 self.define(f, r, ty, e)
             }
-            "OpFUnordLessThan" | "OpFUnordLessThanEqual" | "OpFUnordGreaterThan" | "OpFUnordGreaterThanEqual" if n_args >= 2 => {
+            "OpFUnordLessThan"
+            | "OpFUnordLessThanEqual"
+            | "OpFUnordGreaterThan"
+            | "OpFUnordGreaterThanEqual"
+                if n_args >= 2 =>
+            {
                 // true on NaN, which is the negation of the opposite ordered test
                 let op = match name {
                     "OpFUnordLessThan" => ">=",
@@ -1908,10 +2272,21 @@ impl<'m> Gen<'m> {
                 let c = self.take(a(0));
                 let x = self.take(a(1));
                 let y = self.take(a(2));
-                let e = E::new(format!("{} ? {} : {}", c.wrap(TERN + 1), x.wrap(TERN + 1), y.wrap(TERN)), TERN, c.mem || x.mem || y.mem);
+                let e = E::new(
+                    format!(
+                        "{} ? {} : {}",
+                        c.wrap(TERN + 1),
+                        x.wrap(TERN + 1),
+                        y.wrap(TERN)
+                    ),
+                    TERN,
+                    c.mem || x.mem || y.mem,
+                );
                 self.define(f, r, ty, e)
             }
-            "OpConvertFToU" | "OpConvertFToS" | "OpConvertSToF" | "OpConvertUToF" | "OpUConvert" | "OpSConvert" | "OpFConvert" | "OpSatConvertSToU" | "OpSatConvertUToS"
+            "OpConvertFToU" | "OpConvertFToS" | "OpConvertSToF" | "OpConvertUToF"
+            | "OpUConvert" | "OpSConvert" | "OpFConvert" | "OpSatConvertSToU"
+            | "OpSatConvertUToS"
                 if n_args >= 1 =>
             {
                 let x = self.take(a(0));
@@ -1931,7 +2306,9 @@ impl<'m> Gen<'m> {
                 let e = self.call(func, &[x]);
                 self.define(f, r, ty, e)
             }
-            "OpVectorTimesMatrix" | "OpMatrixTimesVector" | "OpMatrixTimesMatrix" if n_args >= 2 => {
+            "OpVectorTimesMatrix" | "OpMatrixTimesVector" | "OpMatrixTimesMatrix"
+                if n_args >= 2 =>
+            {
                 // operands swapped back to the HLSL order, see the module comment
                 let x = self.take(a(0));
                 let y = self.take(a(1));
@@ -1972,8 +2349,14 @@ impl<'m> Gen<'m> {
                 let (img, _) = self.sampled_image(a(0));
                 self.vals.insert(r, E::atom(img));
             }
-            "OpImageSampleImplicitLod" | "OpImageSampleExplicitLod" | "OpImageSampleDrefImplicitLod" | "OpImageSampleDrefExplicitLod" | "OpImageSampleProjImplicitLod"
-            | "OpImageSampleProjExplicitLod" | "OpImageSampleProjDrefImplicitLod" | "OpImageSampleProjDrefExplicitLod"
+            "OpImageSampleImplicitLod"
+            | "OpImageSampleExplicitLod"
+            | "OpImageSampleDrefImplicitLod"
+            | "OpImageSampleDrefExplicitLod"
+            | "OpImageSampleProjImplicitLod"
+            | "OpImageSampleProjExplicitLod"
+            | "OpImageSampleProjDrefImplicitLod"
+            | "OpImageSampleProjDrefExplicitLod"
                 if n_args >= 2 =>
             {
                 self.image_sample(f, name, ty, r, o)
@@ -1990,7 +2373,11 @@ impl<'m> Gen<'m> {
                     args.push(of.t.clone());
                 }
                 let writable = name == "OpImageRead";
-                let t = if writable && args.len() == 1 { format!("{}[{}]", img.t, c.t) } else { format!("{}.Load({})", img.t, args.join(", ")) };
+                let t = if writable && args.len() == 1 {
+                    format!("{}[{}]", img.t, c.t)
+                } else {
+                    format!("{}.Load({})", img.t, args.join(", "))
+                };
                 let e = E::new(t, ATOM, writable || c.mem || ops.mem);
                 self.define(f, r, ty, e)
             }
@@ -2004,15 +2391,28 @@ impl<'m> Gen<'m> {
                     args.push(third.t.clone());
                     "GatherCmp".to_string()
                 } else {
-                    format!("Gather{}", ["Red", "Green", "Blue", "Alpha"][(self.const_u32(a(2)).unwrap_or(0) & 3) as usize])
+                    format!(
+                        "Gather{}",
+                        ["Red", "Green", "Blue", "Alpha"]
+                            [(self.const_u32(a(2)).unwrap_or(0) & 3) as usize]
+                    )
                 };
                 if let Some(of) = &ops.offset {
                     args.push(of.t.clone());
                 }
-                let e = E::new(format!("{}.{}({})", img, method, args.join(", ")), ATOM, c.mem || ops.mem);
+                let e = E::new(
+                    format!("{}.{}({})", img, method, args.join(", ")),
+                    ATOM,
+                    c.mem || ops.mem,
+                );
                 self.define(f, r, ty, e)
             }
-            "OpImageQuerySizeLod" | "OpImageQuerySize" | "OpImageQueryLevels" | "OpImageQuerySamples" if n_args >= 1 => {
+            "OpImageQuerySizeLod"
+            | "OpImageQuerySize"
+            | "OpImageQueryLevels"
+            | "OpImageQuerySamples"
+                if n_args >= 1 =>
+            {
                 let args: Vec<E> = o[2..].iter().map(|x| self.take(*x)).collect();
                 let tag = &name["OpImageQuery".len()..];
                 let e = self.call(&format!("GetDimensions_{}", tag), &args);
@@ -2021,14 +2421,27 @@ impl<'m> Gen<'m> {
             "OpImageQueryLod" if n_args >= 2 => {
                 let (img, smp) = self.sampled_image(a(0));
                 let c = self.take(a(1));
-                let e = E::new(format!("{}.CalculateLevelOfDetail({}, {})", img, smp, c.t), ATOM, c.mem);
+                let e = E::new(
+                    format!("{}.CalculateLevelOfDetail({}, {})", img, smp, c.t),
+                    ATOM,
+                    c.mem,
+                );
                 self.define(f, r, ty, e)
             }
             "OpImageTexelPointer" if n_args >= 3 => {
                 let img = self.take(a(0));
                 let c = self.take(a(1));
                 let _ = self.take(a(2));
-                self.vals.insert(r, E { t: format!("{}[{}]", img.t, c.t), p: ATOM, mem: true, simple: false, root: None });
+                self.vals.insert(
+                    r,
+                    E {
+                        t: format!("{}[{}]", img.t, c.t),
+                        p: ATOM,
+                        mem: true,
+                        simple: false,
+                        root: None,
+                    },
+                );
             }
             "OpArrayLength" if n_args >= 1 => {
                 let x = self.take(a(0));
@@ -2057,7 +2470,13 @@ impl<'m> Gen<'m> {
                 e.mem = true;
                 self.define(f, r, ty, e)
             }
-            "OpGroupNonUniformAll" | "OpGroupNonUniformAny" | "OpGroupNonUniformAllEqual" | "OpGroupNonUniformBallot" | "OpGroupNonUniformBroadcastFirst" if n_args >= 2 => {
+            "OpGroupNonUniformAll"
+            | "OpGroupNonUniformAny"
+            | "OpGroupNonUniformAllEqual"
+            | "OpGroupNonUniformBallot"
+            | "OpGroupNonUniformBroadcastFirst"
+                if n_args >= 2 =>
+            {
                 let func = match name {
                     "OpGroupNonUniformAll" => "WaveActiveAllTrue",
                     "OpGroupNonUniformAny" => "WaveActiveAnyTrue",
@@ -2143,8 +2562,20 @@ fn binary(name: &str) -> Option<(&'static str, u8)> {
 /// Whether an integer instruction fixes the signedness of its operands (true = signed).
 fn signedness(name: &str) -> Option<bool> {
     match name {
-        "OpSDiv" | "OpSRem" | "OpSGreaterThan" | "OpSGreaterThanEqual" | "OpSLessThan" | "OpSLessThanEqual" | "OpShiftRightArithmetic" => Some(true),
-        "OpUDiv" | "OpUMod" | "OpUGreaterThan" | "OpUGreaterThanEqual" | "OpULessThan" | "OpULessThanEqual" | "OpShiftRightLogical" => Some(false),
+        "OpSDiv"
+        | "OpSRem"
+        | "OpSGreaterThan"
+        | "OpSGreaterThanEqual"
+        | "OpSLessThan"
+        | "OpSLessThanEqual"
+        | "OpShiftRightArithmetic" => Some(true),
+        "OpUDiv"
+        | "OpUMod"
+        | "OpUGreaterThan"
+        | "OpUGreaterThanEqual"
+        | "OpULessThan"
+        | "OpULessThanEqual"
+        | "OpShiftRightLogical" => Some(false),
         _ => None,
     }
 }
@@ -2153,11 +2584,25 @@ fn signedness(name: &str) -> Option<bool> {
 /// form of the ballot count on a given mask, so those names are descriptive only.
 fn wave_reduce(name: &str) -> Option<(&'static str, &'static str, &'static str)> {
     Some(match name {
-        "OpGroupNonUniformFAdd" | "OpGroupNonUniformIAdd" => ("WaveActiveSum", "WavePrefixSum", "WaveInclusiveSum"),
-        "OpGroupNonUniformFMul" | "OpGroupNonUniformIMul" => ("WaveActiveProduct", "WavePrefixProduct", "WaveInclusiveProduct"),
-        "OpGroupNonUniformFMin" | "OpGroupNonUniformSMin" | "OpGroupNonUniformUMin" => ("WaveActiveMin", "WavePrefixMin", "WaveInclusiveMin"),
-        "OpGroupNonUniformFMax" | "OpGroupNonUniformSMax" | "OpGroupNonUniformUMax" => ("WaveActiveMax", "WavePrefixMax", "WaveInclusiveMax"),
-        "OpGroupNonUniformBallotBitCount" => ("BallotCountBits", "BallotPrefixCountBits", "BallotInclusiveCountBits"),
+        "OpGroupNonUniformFAdd" | "OpGroupNonUniformIAdd" => {
+            ("WaveActiveSum", "WavePrefixSum", "WaveInclusiveSum")
+        }
+        "OpGroupNonUniformFMul" | "OpGroupNonUniformIMul" => (
+            "WaveActiveProduct",
+            "WavePrefixProduct",
+            "WaveInclusiveProduct",
+        ),
+        "OpGroupNonUniformFMin" | "OpGroupNonUniformSMin" | "OpGroupNonUniformUMin" => {
+            ("WaveActiveMin", "WavePrefixMin", "WaveInclusiveMin")
+        }
+        "OpGroupNonUniformFMax" | "OpGroupNonUniformSMax" | "OpGroupNonUniformUMax" => {
+            ("WaveActiveMax", "WavePrefixMax", "WaveInclusiveMax")
+        }
+        "OpGroupNonUniformBallotBitCount" => (
+            "BallotCountBits",
+            "BallotPrefixCountBits",
+            "BallotInclusiveCountBits",
+        ),
         _ => return None,
     })
 }

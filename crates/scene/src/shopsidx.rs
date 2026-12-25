@@ -16,7 +16,10 @@ use crate::shops::{link, read_inventories, scan, Kiosk, Shop, Via};
 /// Kind of a terminal from its entity class name (INFERRED from the names: only 87 of 491 kiosks carry a provider component themselves).
 pub fn kiosk_kind(k: &Kiosk) -> &'static str {
     let c = k.cls.to_lowercase();
-    if k.vehicle_usage.as_deref().is_some_and(|u| u.contains("Rent")) {
+    if k.vehicle_usage
+        .as_deref()
+        .is_some_and(|u| u.contains("Rent"))
+    {
         "rental"
     } else if c.contains("commoditykiosk") {
         "commodity"
@@ -44,19 +47,30 @@ pub fn shop_kind(container: &str) -> String {
 
 /// Readable shop title from the entity name when there is no localised franchise name: `SCShop_Levski_Dealership_Teachs` -> `Levski Dealership Teachs`.
 pub fn shop_title(name: &str) -> String {
-    let n = name.strip_prefix("SCShop_").or_else(|| name.strip_prefix("scshop_")).unwrap_or(name);
+    let n = name
+        .strip_prefix("SCShop_")
+        .or_else(|| name.strip_prefix("scshop_"))
+        .unwrap_or(name);
     // a numbered duplicate `-001` loses its number; digits that belong to the name (`Area18`) stay
     let n = match n.rsplit_once('-') {
         Some((head, tail)) if !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit()) => head,
         _ => n,
     };
     let n = if n.is_empty() { name } else { n };
-    n.split('_').filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ")
+    n.split('_')
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// `(category, url)` of an item from the record folder (below `records/entities/`) and the `AttachDef.Type`.  Vehicles link the ship zone
 /// viewer, personal weapons /weapons/, wearables /gear/, everything else the DataCore record (same rule as the loot and contract pages).
-pub fn classify(folder: &str, ty: &str, cls: &str, itemstats_category: &str) -> (&'static str, String) {
+pub fn classify(
+    folder: &str,
+    ty: &str,
+    cls: &str,
+    itemstats_category: &str,
+) -> (&'static str, String) {
     let dcb = || format!("/dcb/record/EntityClassDefinition.{}", cls);
     if folder.starts_with("spaceships") || folder.starts_with("groundvehicles") {
         return ("Ships and vehicles", format!("/ship/{}", cls));
@@ -90,7 +104,12 @@ pub fn classify(folder: &str, ty: &str, cls: &str, itemstats_category: &str) -> 
 pub fn loc_paths(tree: &Value) -> BTreeMap<usize, Vec<Vec<String>>> {
     fn walk(n: &Value, trail: &mut Vec<String>, out: &mut BTreeMap<usize, Vec<Vec<String>>>) {
         trail.push(n["label"].as_str().unwrap_or("").to_string());
-        for l in n["locs"].as_array().into_iter().flatten().filter_map(Value::as_u64) {
+        for l in n["locs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_u64)
+        {
             let v = out.entry(l as usize).or_default();
             if !v.contains(trail) {
                 v.push(trail.clone());
@@ -165,7 +184,11 @@ pub fn build(items: &ItemMaterials, stats: &ItemStats, p4k: &P4k) -> Value {
     let mut paths: Vec<String> = shops.iter().map(|s| s.container.clone()).collect();
     paths.sort();
     paths.dedup();
-    let loc_of: HashMap<&str, usize> = paths.iter().enumerate().map(|(i, p)| (p.as_str(), i)).collect();
+    let loc_of: HashMap<&str, usize> = paths
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.as_str(), i))
+        .collect();
     let bodies = crate::lochier::read_bodies(items, stats, p4k);
     let (known, systems) = crate::lochier::known_sets(&bodies);
     let parents = crate::lochier::parent_map(p4k);
@@ -189,10 +212,19 @@ pub fn build(items: &ItemMaterials, stats: &ItemStats, p4k: &P4k) -> Value {
             let name = d.record_name(r).map(|c| c.to_string()).unwrap_or_default();
             let cls = short(&name);
             let file = d.record_file(r).map(|c| c.to_string()).unwrap_or_default();
-            let folder = file.split("records/entities/").nth(1).unwrap_or("").to_string();
+            let folder = file
+                .split("records/entities/")
+                .nth(1)
+                .unwrap_or("")
+                .to_string();
             let id = stats.identity(&cls);
             let ty = id["type"].as_str().unwrap_or("");
-            let (cat, url) = classify(&folder, ty, &cls, id["category"].as_str().unwrap_or("other"));
+            let (cat, url) = classify(
+                &folder,
+                ty,
+                &cls,
+                id["category"].as_str().unwrap_or("other"),
+            );
             *cat_counts.entry(cat.to_string()).or_default() += 1;
             item_idx.insert(e.id.clone(), item_list.len());
             item_list.push(json!({"cls": cls, "name": id["name"], "type": ty, "cat": cat, "mfr": id["manufacturer"], "url": url}));
@@ -221,12 +253,17 @@ pub fn build(items: &ItemMaterials, stats: &ItemStats, p4k: &P4k) -> Value {
     }
     let mut loc_shops: Vec<Vec<usize>> = vec![vec![]; paths.len()];
     let mut shop_json = vec![];
-    let franchises: Vec<Option<String>> = shops.iter().map(|s| s.franchise.as_deref().and_then(&mut fr_name)).collect();
+    let franchises: Vec<Option<String>> = shops
+        .iter()
+        .map(|s| s.franchise.as_deref().and_then(&mut fr_name))
+        .collect();
     // shops of one franchise in one container (Teach's has a dealership, an items and a rentals shop) are told apart by their entity names
     let mut same: HashMap<(usize, String), usize> = HashMap::new();
     for (i, s) in shops.iter().enumerate() {
         if let Some(f) = &franchises[i] {
-            *same.entry((loc_of[s.container.as_str()], f.clone())).or_default() += 1;
+            *same
+                .entry((loc_of[s.container.as_str()], f.clone()))
+                .or_default() += 1;
         }
     }
     for (i, s) in shops.iter().enumerate() {
@@ -246,7 +283,14 @@ pub fn build(items: &ItemMaterials, stats: &ItemStats, p4k: &P4k) -> Value {
                 json!({"cls": k.cls, "kind": kiosk_kind(k), "brand": brand, "usage": k.vehicle_usage})
             })
             .collect();
-        let (inv, via) = shop_inv.get(&i).map_or((Value::Null, Value::Null), |(ii, v)| (json!(ii), json!(if *v == Via::Guid { "guid" } else { "name" })));
+        let (inv, via) = shop_inv
+            .get(&i)
+            .map_or((Value::Null, Value::Null), |(ii, v)| {
+                (
+                    json!(ii),
+                    json!(if *v == Via::Guid { "guid" } else { "name" }),
+                )
+            });
         shop_json.push(json!({"id": i, "name": s.name, "title": title, "localised": franchise.is_some(), "loc": li, "kind": shop_kind(&s.container),
                               "inv_type": s.inv_type, "kiosks": kiosks, "racks": rack_summary(s), "inv": inv, "via": via}));
     }
@@ -261,11 +305,21 @@ pub fn build(items: &ItemMaterials, stats: &ItemStats, p4k: &P4k) -> Value {
                 rows_total += 1;
                 let it = *item_idx.get(&e.id)?;
                 priced_rows += (e.buy > 0.0 || e.sell > 0.0) as usize;
-                Some(json!([it, round2(e.buy), round2(e.sell), round2(e.cur), round2(e.max)]))
+                Some(json!([
+                    it,
+                    round2(e.buy),
+                    round2(e.sell),
+                    round2(e.cur),
+                    round2(e.max)
+                ]))
             })
             .collect();
         let event = inv.file.to_lowercase().contains("anniversarysale");
-        let via = links.iter().find(|l| l.0 == ii).map(|l| if l.2 == Via::Guid { "guid" } else { "name" });
+        let via =
+            links
+                .iter()
+                .find(|l| l.0 == ii)
+                .map(|l| if l.2 == Via::Guid { "guid" } else { "name" });
         inv_json.push(json!({"id": ii, "file": inv.file, "label": inv_label(&inv.file), "event": event, "shops": inv_shops.get(&ii).cloned().unwrap_or_default(),
                              "via": via, "unresolved": inv.entries.len() - rows.len(), "rows": rows}));
     }
@@ -284,10 +338,19 @@ pub fn build(items: &ItemMaterials, stats: &ItemStats, p4k: &P4k) -> Value {
     let placed_loc = |li: usize| !place[li].0.is_empty() || place[li].1.is_some();
     let linked_shops: HashSet<usize> = links.iter().map(|l| l.1).collect();
     let linked_inv: HashSet<usize> = links.iter().map(|l| l.0).collect();
-    let shops_placed: usize = (0..paths.len()).filter(|&li| placed_loc(li)).map(|li| loc_shops[li].len()).sum();
+    let shops_placed: usize = (0..paths.len())
+        .filter(|&li| placed_loc(li))
+        .map(|li| loc_shops[li].len())
+        .sum();
     // inventories whose ShopID names a shop but that were not tied to it (the id is shared with other files: ambiguous)
     let guids: HashSet<&str> = shops.iter().map(|s| s.guid.as_str()).collect();
-    let ambiguous = invs.iter().enumerate().filter(|(i, v)| !linked_inv.contains(i) && v.shop_ids.iter().any(|g| guids.contains(g.as_str()))).count();
+    let ambiguous = invs
+        .iter()
+        .enumerate()
+        .filter(|(i, v)| {
+            !linked_inv.contains(i) && v.shop_ids.iter().any(|g| guids.contains(g.as_str()))
+        })
+        .count();
     let mut kiosk_kinds: BTreeMap<&str, usize> = BTreeMap::new();
     for k in shops.iter().flat_map(|s| &s.kiosks) {
         *kiosk_kinds.entry(kiosk_kind(k)).or_default() += 1;
@@ -315,30 +378,90 @@ mod tests {
 
     #[test]
     fn classifies_items_and_titles() {
-        assert_eq!(classify("spaceships/x.xml", "NOITEM_Vehicle", "AEGS_Gladius", "other"), ("Ships and vehicles", "/ship/AEGS_Gladius".to_string()));
-        assert_eq!(classify("commodities/metals/gold.xml", "", "Gold", "other").0, "Commodities");
-        assert_eq!(classify("scitem/characters/x.xml", "Char_Armor_Helmet", "h", "other"), ("Armor", "/gear/h".to_string()));
-        assert_eq!(classify("scitem/weapons/x.xml", "WeaponPersonal", "w", "weapons").1, "/weapons/w");
-        assert_eq!(classify("scitem/ships/x.xml", "Cooler", "c", "coolers"), ("Coolers", "/dcb/record/EntityClassDefinition.c".to_string()));
-        assert_eq!(classify("scitem/ships/x.xml", "Radar", "r", "sensors").0, "Other ship components");
-        assert_eq!(classify("scitem/x.xml", "Misc", "m", "other").0, "Other items");
-        assert_eq!(shop_title("SCShop_Levski_Dealership_Teachs"), "Levski Dealership Teachs");
+        assert_eq!(
+            classify(
+                "spaceships/x.xml",
+                "NOITEM_Vehicle",
+                "AEGS_Gladius",
+                "other"
+            ),
+            ("Ships and vehicles", "/ship/AEGS_Gladius".to_string())
+        );
+        assert_eq!(
+            classify("commodities/metals/gold.xml", "", "Gold", "other").0,
+            "Commodities"
+        );
+        assert_eq!(
+            classify("scitem/characters/x.xml", "Char_Armor_Helmet", "h", "other"),
+            ("Armor", "/gear/h".to_string())
+        );
+        assert_eq!(
+            classify("scitem/weapons/x.xml", "WeaponPersonal", "w", "weapons").1,
+            "/weapons/w"
+        );
+        assert_eq!(
+            classify("scitem/ships/x.xml", "Cooler", "c", "coolers"),
+            ("Coolers", "/dcb/record/EntityClassDefinition.c".to_string())
+        );
+        assert_eq!(
+            classify("scitem/ships/x.xml", "Radar", "r", "sensors").0,
+            "Other ship components"
+        );
+        assert_eq!(
+            classify("scitem/x.xml", "Misc", "m", "other").0,
+            "Other items"
+        );
+        assert_eq!(
+            shop_title("SCShop_Levski_Dealership_Teachs"),
+            "Levski Dealership Teachs"
+        );
         assert_eq!(shop_title("SCShop_Levski-001"), "Levski");
-        assert_eq!(shop_title("SCShop_AstroArmada_Area18"), "AstroArmada Area18");
+        assert_eq!(
+            shop_title("SCShop_AstroArmada_Area18"),
+            "AstroArmada Area18"
+        );
         assert_eq!(shop_title("TDD_SCShop-001"), "TDD SCShop");
         assert_eq!(shop_title("SCShop_Admin_levski-001"), "Admin levski");
-        assert_eq!(shop_kind("Data/ObjectContainers/PU/Shops/armor/cordrys/cordrys_levski_b.socpak"), "armor");
-        assert_eq!(shop_kind("Data/ObjectContainers/PU/loc/flagship/nyx/levski/levski_int.socpak"), "embedded in a location");
-        assert_eq!(inv_label("Inv_TeachsShipShop_Levski"), "Teachs Ship Shop Levski");
+        assert_eq!(
+            shop_kind("Data/ObjectContainers/PU/Shops/armor/cordrys/cordrys_levski_b.socpak"),
+            "armor"
+        );
+        assert_eq!(
+            shop_kind("Data/ObjectContainers/PU/loc/flagship/nyx/levski/levski_int.socpak"),
+            "embedded in a location"
+        );
+        assert_eq!(
+            inv_label("Inv_TeachsShipShop_Levski"),
+            "Teachs Ship Shop Levski"
+        );
     }
 
     #[test]
     fn kiosk_kinds_by_class_name() {
-        let k = |cls: &str, u: Option<&str>| Kiosk { cls: cls.into(), vehicle_usage: u.map(String::from), ..Default::default() };
+        let k = |cls: &str, u: Option<&str>| Kiosk {
+            cls: cls.into(),
+            vehicle_usage: u.map(String::from),
+            ..Default::default()
+        };
         assert_eq!(kiosk_kind(&k("ShopKiosk", Some("Rent"))), "rental");
-        assert_eq!(kiosk_kind(&k("SoftLock_Terminal_Standard_LowTech_CommodityKiosk_kiosk_tdd_1_a", None)), "commodity");
-        assert_eq!(kiosk_kind(&k("SoftLock_Terminal_Standard_HighTech_ShoppingKiosk_newbab_1_a", None)), "item");
-        assert_eq!(kiosk_kind(&k("MASTER_screen_16x9_MiningKiosk", None)), "mining");
+        assert_eq!(
+            kiosk_kind(&k(
+                "SoftLock_Terminal_Standard_LowTech_CommodityKiosk_kiosk_tdd_1_a",
+                None
+            )),
+            "commodity"
+        );
+        assert_eq!(
+            kiosk_kind(&k(
+                "SoftLock_Terminal_Standard_HighTech_ShoppingKiosk_newbab_1_a",
+                None
+            )),
+            "item"
+        );
+        assert_eq!(
+            kiosk_kind(&k("MASTER_screen_16x9_MiningKiosk", None)),
+            "mining"
+        );
         assert_eq!(kiosk_kind(&k("Whatever", None)), "other");
     }
 
@@ -347,14 +470,34 @@ mod tests {
         let t = json!({"systems": [{"label": "Stanton", "locs": [], "children": [
             {"label": "Hurston", "locs": [1], "children": [{"label": "Aberdeen", "locs": [0, 1], "children": []}]}]}], "unplaced": [2]});
         let p = loc_paths(&t);
-        assert_eq!(p[&0], vec![vec!["Stanton".to_string(), "Hurston".into(), "Aberdeen".into()]]);
+        assert_eq!(
+            p[&0],
+            vec![vec![
+                "Stanton".to_string(),
+                "Hurston".into(),
+                "Aberdeen".into()
+            ]]
+        );
         assert_eq!(p[&1].len(), 2);
         assert!(!p.contains_key(&2));
     }
 
     #[test]
     fn rack_summary_counts_ports() {
-        let s = Shop { racks: vec![Rack { guid: "r".into(), ports: vec!["Drink/Can S1-1".into(), "Drink/Can S1-2".into(), "Cooler S1-3".into()] }], ..Default::default() };
-        assert_eq!(rack_summary(&s), vec![json!(["Drink/Can", 2]), json!(["Cooler", 1])]);
+        let s = Shop {
+            racks: vec![Rack {
+                guid: "r".into(),
+                ports: vec![
+                    "Drink/Can S1-1".into(),
+                    "Drink/Can S1-2".into(),
+                    "Cooler S1-3".into(),
+                ],
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            rack_summary(&s),
+            vec![json!(["Drink/Can", 2]), json!(["Cooler", 1])]
+        );
     }
 }

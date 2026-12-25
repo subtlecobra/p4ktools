@@ -15,9 +15,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use p4k::P4k;
 use p4k_formats::dcb::{guid_str, Dcb, Obj, Record, Value, REC_SZ};
 use p4k_formats::{Error, Result};
-use p4k::P4k;
 use serde_json::{json, Value as Json};
 
 use crate::items::ItemMaterialSource;
@@ -31,10 +31,17 @@ const PAL_ROOT: &str = "libs/foundry/records/tintpalettes/";
 /// Removes the DataCore files an earlier version of the game left in `dir` (hundreds of MB each). A process that still maps one
 /// keeps its pages: removing the name does not touch them.
 fn remove_old_spills(dir: &Path, keep: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for path in entries.flatten().map(|e| e.path()).filter(|p| p != keep) {
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-        if name.starts_with(&format!("{SPILL_STEM}-")) && name.ends_with(&format!(".{SPILL_EXTENSION}")) {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        if name.starts_with(&format!("{SPILL_STEM}-"))
+            && name.ends_with(&format!(".{SPILL_EXTENSION}"))
+        {
             let _ = std::fs::remove_file(&path);
         }
     }
@@ -48,7 +55,9 @@ pub fn key(path: &str) -> String {
 }
 
 /// `{geometry key: [material path]}`, commonest first, ties by name.
-pub fn build_index<I: IntoIterator<Item = (String, String)>>(pairs: I) -> HashMap<String, Vec<String>> {
+pub fn build_index<I: IntoIterator<Item = (String, String)>>(
+    pairs: I,
+) -> HashMap<String, Vec<String>> {
     let mut counts: HashMap<String, HashMap<String, usize>> = HashMap::new();
     for (g, m) in pairs {
         if !g.is_empty() && !m.is_empty() {
@@ -88,7 +97,9 @@ pub struct ItemMaterials {
 impl ItemMaterials {
     /// Opens `Data/Game2.dcb` (an empty index when the archive has none) and indexes its geometry / material pairs.
     pub fn load(p4k: &P4k) -> Result<ItemMaterials> {
-        let Some(ent) = p4k.get(DCB_PATH) else { return Ok(Self::from_pairs(vec![])) };
+        let Some(ent) = p4k.get(DCB_PATH) else {
+            return Ok(Self::from_pairs(vec![]));
+        };
         let data = p4k.read(ent).map_err(|e| Error::msg(e.to_string()))?;
         Self::from_dcb(Dcb::open(data)?)
     }
@@ -97,24 +108,32 @@ impl ItemMaterials {
     /// and maps it, so that its pages are not part of the heap: the system takes them back when memory is wanted and reads them
     /// again from that file. Falls back to `load` when the file cannot be written or mapped.
     pub fn load_in(p4k: &P4k, dir: &Path) -> Result<ItemMaterials> {
-        let Some(ent) = p4k.get(DCB_PATH) else { return Ok(Self::from_pairs(vec![])) };
+        let Some(ent) = p4k.get(DCB_PATH) else {
+            return Ok(Self::from_pairs(vec![]));
+        };
         let file = Self::spill_path(ent, dir);
         let mapped = Self::map_spill(&file, ent.size).or_else(|| {
             let data = p4k.read(ent).ok()?;
-            let part = file.with_extension(format!("{}{}", std::process::id(), SPILL_PART_EXTENSION));
+            let part =
+                file.with_extension(format!("{}{}", std::process::id(), SPILL_PART_EXTENSION));
             std::fs::create_dir_all(dir).ok()?;
             std::fs::write(&part, &data).ok()?;
             std::fs::rename(&part, &file).ok()?;
             remove_old_spills(dir, &file);
             Self::map_spill(&file, ent.size)
         });
-        let Some(map) = mapped else { return Self::load(p4k) };
+        let Some(map) = mapped else {
+            return Self::load(p4k);
+        };
         Self::from_dcb(Dcb::open_shared(Arc::new(map))?)
     }
 
     /// The file of `dir` that `load_in` keeps the DataCore file of `ent` in.
     pub fn spill_path(ent: &p4k::Entry, dir: &Path) -> PathBuf {
-        dir.join(format!("{}-{:x}-{:x}-{:x}.{}", SPILL_STEM, ent.offset, ent.size, ent.comp_size, SPILL_EXTENSION))
+        dir.join(format!(
+            "{}-{:x}-{:x}-{:x}.{}",
+            SPILL_STEM, ent.offset, ent.size, ent.comp_size, SPILL_EXTENSION
+        ))
     }
 
     /// The file `load_in` would map for this archive, when the archive has a DataCore file.
@@ -133,17 +152,34 @@ impl ItemMaterials {
 
     fn from_dcb(d: Dcb) -> Result<ItemMaterials> {
         let by_geo = build_index(d.geometry_pairs()?.into_iter().map(|(_, _, g, m)| (g, m)));
-        Ok(ItemMaterials { dcb: Some(d), by_geo, class_geo: Mutex::new(HashMap::new()), guid_idx: OnceLock::new(), pal_files: OnceLock::new(), shared: Default::default(), dashboards: OnceLock::new() })
+        Ok(ItemMaterials {
+            dcb: Some(d),
+            by_geo,
+            class_geo: Mutex::new(HashMap::new()),
+            guid_idx: OnceLock::new(),
+            pal_files: OnceLock::new(),
+            shared: Default::default(),
+            dashboards: OnceLock::new(),
+        })
     }
 
     /// Index from (geometry path, material path) pairs; for tests and for callers that already have them.
     pub fn from_pairs(pairs: Vec<(String, String)>) -> ItemMaterials {
-        ItemMaterials { dcb: None, by_geo: build_index(pairs), class_geo: Mutex::new(HashMap::new()), guid_idx: OnceLock::new(), pal_files: OnceLock::new(), shared: Default::default(), dashboards: OnceLock::new() }
+        ItemMaterials {
+            dcb: None,
+            by_geo: build_index(pairs),
+            class_geo: Mutex::new(HashMap::new()),
+            guid_idx: OnceLock::new(),
+            pal_files: OnceLock::new(),
+            shared: Default::default(),
+            dashboards: OnceLock::new(),
+        }
     }
 
     /// The seat dashboards of the models, read from the DataCore on first use (`mfd::dashboard_geometries`).
     pub fn dashboards(&self) -> &serde_json::Map<String, serde_json::Value> {
-        self.dashboards.get_or_init(|| crate::mfd::dashboard_geometries(self))
+        self.dashboards
+            .get_or_init(|| crate::mfd::dashboard_geometries(self))
     }
 
     /// The shared DataCore reader, or None when the archive has no Game2.dcb (or the index was built from pairs).
@@ -179,7 +215,10 @@ impl ItemMaterials {
             if *n != 0xFFFF_FFFF {
                 if let (Some(i), Some(d)) = (self.guid_record(guid), self.dcb.as_ref()) {
                     if let Ok(name) = d.record_name(i) {
-                        return name.strip_prefix("EntityClassDefinition.").map(str::to_owned).unwrap_or_default();
+                        return name
+                            .strip_prefix("EntityClassDefinition.")
+                            .map(str::to_owned)
+                            .unwrap_or_default();
                     }
                 }
             }
@@ -189,7 +228,11 @@ impl ItemMaterials {
 
     /// `["Geometry"]["Geometry"]["path"]` of a SGeometryDataParams-shaped value: Err when a key is missing or a value has the wrong type.
     fn node_path(v: &Value) -> std::result::Result<String, ()> {
-        match v.get("Geometry").and_then(|g| g.get("Geometry")).and_then(|g| g.get("path")) {
+        match v
+            .get("Geometry")
+            .and_then(|g| g.get("Geometry"))
+            .and_then(|g| g.get("path"))
+        {
             Some(Value::Str(s)) => Ok(s.clone()),
             _ => Err(()),
         }
@@ -204,16 +247,21 @@ impl ItemMaterials {
 
     /// The character definition (`.cdf`: a skeleton with parts hung on it) of a class whose geometry is one, such as a power suit.
     pub fn class_skeleton(&self, class_name: &str) -> Option<String> {
-        self.model_path(class_name).filter(|p| p.to_lowercase().ends_with(".cdf"))
+        self.model_path(class_name)
+            .filter(|p| p.to_lowercase().ends_with(".cdf"))
     }
 
     /// The model file a class record names, of any kind.
     fn model_path(&self, class_name: &str) -> Option<String> {
         let d = self.dcb.as_ref()?;
-        let ids = d.record_index().get(&format!("EntityClassDefinition.{}", class_name))?;
+        let ids = d
+            .record_index()
+            .get(&format!("EntityClassDefinition.{}", class_name))?;
         let rec: Record = d.record(*ids.first()?).ok()?;
         // only the geometry component is decoded (`Dcb::record_components`), not the whole record
-        let comps = d.record_components(&rec, &["SGeometryResourceParams"], 8).ok()?;
+        let comps = d
+            .record_components(&rec, &["SGeometryResourceParams"], 8)
+            .ok()?;
         let node = comps.first()?.get("Geometry")?;
         let mut path = Self::node_path(node).ok()?;
         if path.is_empty() {
@@ -243,13 +291,19 @@ impl ItemMaterials {
             return v.clone();
         }
         let out = self.compute_class_geometry(class_name);
-        self.class_geo.lock().unwrap().insert(class_name.to_string(), out.clone());
+        self.class_geo
+            .lock()
+            .unwrap()
+            .insert(class_name.to_string(), out.clone());
         out
     }
 
     /// The palette key (`palette()` understands it) of TintPaletteTree record `i`.
     pub fn palette_key_of_record(&self, i: usize) -> Option<String> {
-        self.palette_files().iter().find(|(_, &v)| v == i).map(|(k, _)| k.clone())
+        self.palette_files()
+            .iter()
+            .find(|(_, &v)| v == i)
+            .map(|(k, _)| k.clone())
     }
 
     /// `{record file without '.xml', relative to the palettes folder, lowercase: record index}` for the 2,423 TintPaletteTree records.
@@ -291,8 +345,18 @@ impl ItemMaterials {
         let (base, sw) = low.split_once('<').unwrap_or((&low, ""));
         let base = base.trim();
         let (key, variant) = base.split_once('|').unwrap_or((base, ""));
-        let order: Vec<usize> = sw.trim_end_matches(['>', ' ']).chars().take(3).filter(|c| "123".contains(*c)).map(|c| c as usize - '1' as usize).collect();
-        let order = if order.len() == 3 { order } else { vec![0, 1, 2] };
+        let order: Vec<usize> = sw
+            .trim_end_matches(['>', ' '])
+            .chars()
+            .take(3)
+            .filter(|c| "123".contains(*c))
+            .map(|c| c as usize - '1' as usize)
+            .collect();
+        let order = if order.len() == 3 {
+            order
+        } else {
+            vec![0, 1, 2]
+        };
         let key = key.strip_prefix(PAL_ROOT).unwrap_or(key);
         let key = key.strip_suffix(".xml").unwrap_or(key);
         let i = *self.palette_files().get(key)?;
@@ -300,14 +364,30 @@ impl ItemMaterials {
         let data = d.record_data(&d.record(i).ok()?, 6).ok()?;
         let mut root: Option<&Value> = data.get("root").filter(|v| !matches!(v, Value::Null));
         if !variant.is_empty() {
-            let Some(Value::List(children)) = root.and_then(|r| r.get("children")) else { return None };
-            root = children.iter().find(|c| !matches!(c, Value::Null) && c.get("name").and_then(Value::as_str).map_or(String::new(), str::to_lowercase) == variant);
+            let Some(Value::List(children)) = root.and_then(|r| r.get("children")) else {
+                return None;
+            };
+            root = children.iter().find(|c| {
+                !matches!(c, Value::Null)
+                    && c.get("name")
+                        .and_then(Value::as_str)
+                        .map_or(String::new(), str::to_lowercase)
+                        == variant
+            });
             root?;
         }
         let root = root;
         let rgb = |c: Option<&Value>| -> Json {
-            let g = |k: &str| c.and_then(|c| c.get(k)).and_then(Value::as_f64).unwrap_or(0.0);
-            json!([round4(g("r") / 255.0), round4(g("g") / 255.0), round4(g("b") / 255.0)])
+            let g = |k: &str| {
+                c.and_then(|c| c.get(k))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0)
+            };
+            json!([
+                round4(g("r") / 255.0),
+                round4(g("g") / 255.0),
+                round4(g("b") / 255.0)
+            ])
         };
         let mut entries = vec![];
         for k in ["entryA", "entryB", "entryC"] {
@@ -322,19 +402,28 @@ impl ItemMaterials {
             v.filter(|v| !matches!(v, Value::Null))
         }
         let root = root?;
-        let dtex = root.get("decalTexture").and_then(Value::as_str).unwrap_or("").replace('\\', "/");
+        let dtex = root
+            .get("decalTexture")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .replace('\\', "/");
         let decal = if dtex.is_empty() {
             Json::Null
         } else {
             json!({"tex": dtex, "col": [rgb(nn(root.get("decalColorR"))), rgb(nn(root.get("decalColorG"))), rgb(nn(root.get("decalColorB")))]})
         };
-        Some(json!({"name": format!("{}{}", key, if variant.is_empty() { String::new() } else { format!("|{}", variant) }),
-            "entries": entries, "glass": rgb(nn(root.get("glassColor"))), "decal": decal}))
+        Some(
+            json!({"name": format!("{}{}", key, if variant.is_empty() { String::new() } else { format!("|{}", variant) }),
+            "entries": entries, "glass": rgb(nn(root.get("glassColor"))), "decal": decal}),
+        )
     }
 
     /// Material paths (no extension, relative to Data/ as written in the records) for a geometry, commonest first.
     pub fn candidates(&self, geometry_name: &str) -> &[String] {
-        self.by_geo.get(&key(geometry_name)).map(Vec::as_slice).unwrap_or(&[])
+        self.by_geo
+            .get(&key(geometry_name))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 
     /// Number of distinct geometry keys in the index.
@@ -368,8 +457,15 @@ mod tests {
     fn a_new_datacore_file_takes_the_place_of_the_old_ones_only() {
         let dir = std::env::temp_dir().join(format!("itemmaterials-spill-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let names = ["datacore-1-2-3.dcb", "datacore-4-5-6.dcb", "datacore-notes.txt", "other-1-2-3.dcb"];
-        names.iter().for_each(|n| std::fs::write(dir.join(n), b"x").unwrap());
+        let names = [
+            "datacore-1-2-3.dcb",
+            "datacore-4-5-6.dcb",
+            "datacore-notes.txt",
+            "other-1-2-3.dcb",
+        ];
+        names
+            .iter()
+            .for_each(|n| std::fs::write(dir.join(n), b"x").unwrap());
         remove_old_spills(&dir, &dir.join(names[1]));
         let left: Vec<bool> = names.iter().map(|n| dir.join(n).exists()).collect();
         std::fs::remove_dir_all(&dir).unwrap();
@@ -385,7 +481,10 @@ mod tests {
             ("objects/a.cgf".into(), "objects/m2.mtl".into()),
             ("objects/b.cgf".into(), "".into()),
         ]);
-        assert_eq!(im.candidates("data/objects/a.cgf"), ["objects/m2", "Objects/M2", "objects/m1"]);
+        assert_eq!(
+            im.candidates("data/objects/a.cgf"),
+            ["objects/m2", "Objects/M2", "objects/m1"]
+        );
         assert!(im.candidates("objects/b.cgf").is_empty());
         assert!(im.class_geometry("x").is_none());
     }
@@ -394,12 +493,25 @@ mod tests {
     /// gives, for every depth the callers use, over a few thousand entity classes.
     #[test]
     fn record_components_equal_the_whole_record_read() {
-        let Ok(path) = std::env::var("P4K_PATH") else { return };
+        let Ok(path) = std::env::var("P4K_PATH") else {
+            return;
+        };
         let Ok(p4k) = P4k::open(&path) else { return };
         let im = ItemMaterials::load(&p4k).unwrap();
         let d = im.datacore().unwrap();
-        let names = ["SGeometryResourceParams", "VehicleComponentParams", "SEntityComponentDefaultLoadoutParams", "SItemPortContainerComponentParams", "SObjectContainerComponentParams"];
-        let mut ids: Vec<usize> = d.record_index().iter().filter(|(k, _)| k.starts_with("EntityClassDefinition.")).map(|(_, v)| v[0]).collect();
+        let names = [
+            "SGeometryResourceParams",
+            "VehicleComponentParams",
+            "SEntityComponentDefaultLoadoutParams",
+            "SItemPortContainerComponentParams",
+            "SObjectContainerComponentParams",
+        ];
+        let mut ids: Vec<usize> = d
+            .record_index()
+            .iter()
+            .filter(|(k, _)| k.starts_with("EntityClassDefinition."))
+            .map(|(_, v)| v[0])
+            .collect();
         ids.sort();
         let (mut checked, mut found) = (0usize, 0usize);
         for &i in ids.iter().step_by(23) {
@@ -408,7 +520,11 @@ mod tests {
                 let whole = d.record_data(&rec, depth).unwrap();
                 for n in names {
                     let want: Vec<Value> = match whole.get("Components") {
-                        Some(Value::List(l)) => l.iter().filter(|c| matches!(c, Value::Obj(o) if o.struct_name == n)).cloned().collect(),
+                        Some(Value::List(l)) => l
+                            .iter()
+                            .filter(|c| matches!(c, Value::Obj(o) if o.struct_name == n))
+                            .cloned()
+                            .collect(),
                         _ => vec![],
                     };
                     let got = d.record_components(&rec, &[n], depth).unwrap();
@@ -424,7 +540,12 @@ mod tests {
             }
             checked += 1;
         }
-        assert!(checked > 1000 && found > 1000, "{} records, {} components", checked, found);
+        assert!(
+            checked > 1000 && found > 1000,
+            "{} records, {} components",
+            checked,
+            found
+        );
     }
 
     #[test]

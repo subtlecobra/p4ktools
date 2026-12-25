@@ -16,9 +16,9 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::OnceLock;
 
+use p4k::P4k;
 use p4k_formats::xmlq;
 use p4k_formats::{Error, Result};
-use p4k::P4k;
 use rayon::prelude::*;
 use serde_json::{json, Value};
 
@@ -29,7 +29,11 @@ pub type Tags = BTreeSet<String>;
 
 /// Set of lower-case tags of a space/comma separated tag string, a leading `$` removed.
 pub fn tags(s: &str) -> Tags {
-    s.split(|c: char| c.is_whitespace() || c == ',').map(|t| t.trim_start_matches('$')).filter(|t| !t.is_empty()).map(str::to_lowercase).collect()
+    s.split(|c: char| c.is_whitespace() || c == ',')
+        .map(|t| t.trim_start_matches('$'))
+        .filter(|t| !t.is_empty())
+        .map(str::to_lowercase)
+        .collect()
 }
 
 /// One item port definition (from the vehicle XML or an item record).
@@ -46,20 +50,47 @@ pub struct Port {
 }
 
 impl Port {
-    pub fn new(name: &str, flags: &str, min: i64, max: i64, types: &[(String, Vec<String>)], required: &str, ptags: &str) -> Port {
+    pub fn new(
+        name: &str,
+        flags: &str,
+        min: i64,
+        max: i64,
+        types: &[(String, Vec<String>)],
+        required: &str,
+        ptags: &str,
+    ) -> Port {
         Port {
             name: name.to_string(),
-            flags: flags.split_whitespace().map(|t| t.trim_start_matches('$')).filter(|t| !t.is_empty()).map(str::to_lowercase).collect(),
+            flags: flags
+                .split_whitespace()
+                .map(|t| t.trim_start_matches('$'))
+                .filter(|t| !t.is_empty())
+                .map(str::to_lowercase)
+                .collect(),
             min,
             max,
-            types: types.iter().filter(|(t, _)| !t.is_empty()).map(|(t, s)| (t.clone(), s.iter().filter(|x| !x.is_empty()).map(|x| x.to_lowercase()).collect())).collect(),
+            types: types
+                .iter()
+                .filter(|(t, _)| !t.is_empty())
+                .map(|(t, s)| {
+                    (
+                        t.clone(),
+                        s.iter()
+                            .filter(|x| !x.is_empty())
+                            .map(|x| x.to_lowercase())
+                            .collect(),
+                    )
+                })
+                .collect(),
             required: tags(required),
             tags: tags(ptags),
         }
     }
 
     pub fn swappable(&self) -> bool {
-        self.flags.contains("editable") && !self.flags.contains("uneditable") && !self.types.is_empty()
+        self.flags.contains("editable")
+            && !self.flags.contains("uneditable")
+            && !self.types.is_empty()
     }
 
     pub fn describe(&self) -> Value {
@@ -83,12 +114,21 @@ pub struct PoolItem {
 /// Why `item` does not fit `port` ('type', 'subtype', 'size', 'tags' or 'reqtags'), None when it fits.  `host` = tags the hosting ship provides
 /// beyond the port's own.
 pub fn mismatch(port: &Port, item: &PoolItem, host: &Tags) -> Option<&'static str> {
-    let same: Vec<&(String, Tags)> = port.types.iter().filter(|(t, _)| *t == item.atype).collect();
+    let same: Vec<&(String, Tags)> = port
+        .types
+        .iter()
+        .filter(|(t, _)| *t == item.atype)
+        .collect();
     if same.is_empty() {
         return Some("type");
     }
     let sub = item.subtype.to_lowercase();
-    if !same.iter().any(|(_, subs)| subs.is_empty() || subs.contains(&sub) || item.subtype.is_empty() || item.subtype == "UNDEFINED") {
+    if !same.iter().any(|(_, subs)| {
+        subs.is_empty()
+            || subs.contains(&sub)
+            || item.subtype.is_empty()
+            || item.subtype == "UNDEFINED"
+    }) {
         return Some("subtype");
     }
     match item.size {
@@ -98,7 +138,12 @@ pub fn mismatch(port: &Port, item: &PoolItem, host: &Tags) -> Option<&'static st
     if !port.required.is_subset(&item.tags) {
         return Some("tags");
     }
-    let allowed: Tags = port.tags.union(&port.required).chain(host.iter()).cloned().collect();
+    let allowed: Tags = port
+        .tags
+        .union(&port.required)
+        .chain(host.iter())
+        .cloned()
+        .collect();
     if !item.req.is_subset(&allowed) {
         return Some("reqtags");
     }
@@ -112,7 +157,10 @@ pub fn compatible(port: &Port, item: &PoolItem, host: &Tags) -> bool {
 fn parse_int(s: Option<&str>) -> Result<i64> {
     match s {
         None | Some("") => Ok(0),
-        Some(s) => s.trim().parse::<i64>().map_err(|_| Error::msg(format!("ValueError: invalid literal for int(): '{}'", s))),
+        Some(s) => s
+            .trim()
+            .parse::<i64>()
+            .map_err(|_| Error::msg(format!("ValueError: invalid literal for int(): '{}'", s))),
     }
 }
 
@@ -121,7 +169,12 @@ fn parse_int(s: Option<&str>) -> Result<i64> {
 /// 66 size-carrying ports of that file).  Reading only the camel-case spelling gave such a port 0..0, which `mismatch` reads as "size 0 only":
 /// the change list of an Aurora power plant held nothing but S0 items although the installed one is S1.
 fn get_ci<'a>(e: &'a p4k_formats::cryxml::Element, key: &str) -> Option<&'a str> {
-    e.get(key).or_else(|| e.attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v.as_str()))
+    e.get(key).or_else(|| {
+        e.attrs
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.as_str())
+    })
 }
 
 fn attr_ci<'a>(e: &'a p4k_formats::cryxml::Element, key: &str) -> &'a str {
@@ -133,15 +186,35 @@ pub fn parse_vehicle_xml(data: &[u8]) -> Result<HashMap<String, Port>> {
     let root = xmlq::parse_any(data)?;
     let mut out = HashMap::new();
     for part in xmlq::iter(&root, "Part") {
-        let Some(ip) = part.children.iter().find(|c| c.tag == "ItemPort") else { continue };
-        let Some(name) = part.get("name").filter(|n| !n.is_empty()) else { continue };
+        let Some(ip) = part.children.iter().find(|c| c.tag == "ItemPort") else {
+            continue;
+        };
+        let Some(name) = part.get("name").filter(|n| !n.is_empty()) else {
+            continue;
+        };
         let types: Vec<(String, Vec<String>)> = xmlq::iter(ip, "Type")
             .into_iter()
-            .map(|t| (xmlq::attr(t, "type").to_string(), xmlq::attr(t, "subtypes").split(',').map(|s| s.trim().to_string()).collect()))
+            .map(|t| {
+                (
+                    xmlq::attr(t, "type").to_string(),
+                    xmlq::attr(t, "subtypes")
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .collect(),
+                )
+            })
             .collect();
         out.insert(
             name.to_lowercase(),
-            Port::new(name, attr_ci(ip, "flags"), parse_int(get_ci(ip, "minSize"))?, parse_int(get_ci(ip, "maxSize"))?, &types, attr_ci(ip, "requiredTags"), attr_ci(ip, "portTags")),
+            Port::new(
+                name,
+                attr_ci(ip, "flags"),
+                parse_int(get_ci(ip, "minSize"))?,
+                parse_int(get_ci(ip, "maxSize"))?,
+                &types,
+                attr_ci(ip, "requiredTags"),
+                attr_ci(ip, "portTags"),
+            ),
         );
     }
     Ok(out)
@@ -149,17 +222,33 @@ pub fn parse_vehicle_xml(data: &[u8]) -> Result<HashMap<String, Port>> {
 
 /// `{lower-case part name: Port}` of a ship from its vehicle definition XML; empty when unreadable.
 pub fn vehicle_ports(p4k: &P4k, items: &ItemMaterials, cls: &str) -> HashMap<String, Port> {
-    let Some(d) = items.datacore() else { return HashMap::new() };
-    let Some(ids) = d.record_index().get(&format!("{}{}", RECORD, cls)) else { return HashMap::new() };
-    let Ok(rec) = d.record(ids[0]) else { return HashMap::new() };
-    let Ok(data) = d.record_data(&rec, 3) else { return HashMap::new() };
+    let Some(d) = items.datacore() else {
+        return HashMap::new();
+    };
+    let Some(ids) = d.record_index().get(&format!("{}{}", RECORD, cls)) else {
+        return HashMap::new();
+    };
+    let Ok(rec) = d.record(ids[0]) else {
+        return HashMap::new();
+    };
+    let Ok(data) = d.record_data(&rec, 3) else {
+        return HashMap::new();
+    };
     let data = data.to_json();
-    let path = comp(&data, "VehicleComponentParams").and_then(|c| c.get("vehicleDefinition")).and_then(Value::as_str).unwrap_or("");
+    let path = comp(&data, "VehicleComponentParams")
+        .and_then(|c| c.get("vehicleDefinition"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
     if path.is_empty() {
         return HashMap::new();
     }
-    let Some(ent) = p4k.find_path(path, ".xml") else { return HashMap::new() };
-    p4k.read(ent).ok().and_then(|b| parse_vehicle_xml(&b).ok()).unwrap_or_default()
+    let Some(ent) = p4k.find_path(path, ".xml") else {
+        return HashMap::new();
+    };
+    p4k.read(ent)
+        .ok()
+        .and_then(|b| parse_vehicle_xml(&b).ok())
+        .unwrap_or_default()
 }
 
 /// `{lower-case port name: Port}` of an item record (SItemPortContainerComponentParams), in port order.
@@ -168,9 +257,18 @@ pub fn item_ports(stats: &dyn ItemData, cls: &str) -> Vec<(String, Port)> {
     if cls.is_empty() {
         return out;
     }
-    let Some(data) = stats.record(cls, 8) else { return out };
-    let Some(pc) = comp(&data, "SItemPortContainerComponentParams") else { return out };
-    for p in pc.get("Ports").and_then(Value::as_array).into_iter().flatten() {
+    let Some(data) = stats.record(cls, 8) else {
+        return out;
+    };
+    let Some(pc) = comp(&data, "SItemPortContainerComponentParams") else {
+        return out;
+    };
+    for p in pc
+        .get("Ports")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         let s = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("");
         let types: Vec<(String, Vec<String>)> = p
             .get("Types")
@@ -178,10 +276,34 @@ pub fn item_ports(stats: &dyn ItemData, cls: &str) -> Vec<(String, Port)> {
             .into_iter()
             .flatten()
             .filter(|t| t.is_object())
-            .map(|t| (t.get("Type").and_then(Value::as_str).unwrap_or("").to_string(), t.get("SubTypes").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()))
+            .map(|t| {
+                (
+                    t.get("Type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    t.get("SubTypes")
+                        .and_then(Value::as_array)
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                )
+            })
             .collect();
         let geti = |k: &str| p.get(k).and_then(Value::as_i64).unwrap_or(0);
-        let port = Port::new(s("Name"), s("Flags"), geti("MinSize"), geti("MaxSize"), &types, s("RequiredPortTags"), s("PortTags"));
+        let port = Port::new(
+            s("Name"),
+            s("Flags"),
+            geti("MinSize"),
+            geti("MaxSize"),
+            &types,
+            s("RequiredPortTags"),
+            s("PortTags"),
+        );
         let key = s("Name").to_lowercase();
         match out.iter_mut().find(|e| e.0 == key) {
             Some(e) => e.1 = port,
@@ -192,7 +314,13 @@ pub fn item_ports(stats: &dyn ItemData, cls: &str) -> Vec<(String, Port)> {
 }
 
 /// The port table the children of `parent_cls` hang on (the ship's vehicle XML when `parent_cls` is the ship itself).
-pub fn ports_of(items: &ItemMaterials, stats: &dyn ItemData, p4k: &P4k, ship: &str, parent_cls: &str) -> HashMap<String, Port> {
+pub fn ports_of(
+    items: &ItemMaterials,
+    stats: &dyn ItemData,
+    p4k: &P4k,
+    ship: &str,
+    parent_cls: &str,
+) -> HashMap<String, Port> {
     if parent_cls == ship {
         vehicle_ports(p4k, items, ship)
     } else {
@@ -203,8 +331,15 @@ pub fn ports_of(items: &ItemMaterials, stats: &dyn ItemData, p4k: &P4k, ship: &s
 // ---------------------------------------------------------------------------------------------------------------- candidate pool
 /// Every entity record with an AttachDef (one pass over the DataCore), in record order.
 pub fn build_pool(items: &ItemMaterials) -> Vec<PoolItem> {
-    let Some(d) = items.datacore() else { return vec![] };
-    let mut names: Vec<(&String, usize)> = d.record_index().iter().filter(|(k, _)| k.starts_with(RECORD)).map(|(k, v)| (k, v[0])).collect();
+    let Some(d) = items.datacore() else {
+        return vec![];
+    };
+    let mut names: Vec<(&String, usize)> = d
+        .record_index()
+        .iter()
+        .filter(|(k, _)| k.starts_with(RECORD))
+        .map(|(k, v)| (k, v[0]))
+        .collect();
     names.sort_by_key(|x| x.1);
     names
         .par_iter()
@@ -212,14 +347,22 @@ pub fn build_pool(items: &ItemMaterials) -> Vec<PoolItem> {
             let rec = d.record(*id).ok()?;
             let data = d.record_data(&rec, 4).ok()?.to_json();
             for c in data.get("Components")?.as_array()? {
-                if c.get("__struct__").and_then(Value::as_str) == Some("SAttachableComponentParams") {
+                if c.get("__struct__").and_then(Value::as_str) == Some("SAttachableComponentParams")
+                {
                     let a = c.get("AttachDef").filter(|v| v.is_object());
-                    let t = a.and_then(|a| a.get("Type")).and_then(Value::as_str).filter(|t| !t.is_empty())?;
+                    let t = a
+                        .and_then(|a| a.get("Type"))
+                        .and_then(Value::as_str)
+                        .filter(|t| !t.is_empty())?;
                     let a = a.unwrap();
                     return Some(PoolItem {
                         cls: k[RECORD.len()..].to_string(),
                         atype: t.to_string(),
-                        subtype: a.get("SubType").and_then(Value::as_str).unwrap_or("").to_string(),
+                        subtype: a
+                            .get("SubType")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
                         size: a.get("Size").and_then(Value::as_i64),
                         grade: a.get("Grade").and_then(Value::as_i64),
                         tags: tags(a.get("Tags").and_then(Value::as_str).unwrap_or("")),
@@ -240,13 +383,17 @@ pub struct SwapIndex<'a> {
 
 impl<'a> SwapIndex<'a> {
     pub fn new(items: &'a ItemMaterials) -> Self {
-        SwapIndex { items, pool: OnceLock::new() }
+        SwapIndex {
+            items,
+            pool: OnceLock::new(),
+        }
     }
 
     fn built(&self) -> &Pool {
         self.pool.get_or_init(|| {
             let pool = build_pool(self.items);
-            let (mut by_type, mut by_cls): (HashMap<String, Vec<usize>>, HashMap<String, usize>) = (HashMap::new(), HashMap::new());
+            let (mut by_type, mut by_cls): (HashMap<String, Vec<usize>>, HashMap<String, usize>) =
+                (HashMap::new(), HashMap::new());
             for (i, it) in pool.iter().enumerate() {
                 by_type.entry(it.atype.clone()).or_default().push(i);
                 by_cls.insert(it.cls.clone(), i);
@@ -269,7 +416,9 @@ impl<'a> SwapIndex<'a> {
         if default_cls.is_empty() {
             return Tags::new();
         }
-        self.info(default_cls).map(|i| i.req.clone()).unwrap_or_default()
+        self.info(default_cls)
+            .map(|i| i.req.clone())
+            .unwrap_or_default()
     }
 
     /// Pool entries that fit `port` (class name order).
@@ -291,7 +440,9 @@ impl<'a> SwapIndex<'a> {
 
     /// None when class `cls` fits `port`, else the first failing check ('unknown' = not in the pool, 'notypes' = port lists none).
     pub fn why(&self, port: &Port, cls: &str, host: &Tags) -> Option<&'static str> {
-        let Some(it) = self.info(cls) else { return Some("unknown") };
+        let Some(it) = self.info(cls) else {
+            return Some("unknown");
+        };
         if port.types.is_empty() {
             Some("notypes")
         } else {
@@ -315,11 +466,18 @@ pub fn parse_swaps(text: &str) -> std::collections::BTreeMap<String, String> {
 }
 
 pub fn format_swaps(swaps: &std::collections::BTreeMap<String, String>) -> String {
-    swaps.iter().map(|(p, c)| format!("{}:{}", p, c)).collect::<Vec<_>>().join(";")
+    swaps
+        .iter()
+        .map(|(p, c)| format!("{}:{}", p, c))
+        .collect::<Vec<_>>()
+        .join(";")
 }
 
 fn node_port(n: &Value) -> String {
-    n.get("port").and_then(Value::as_str).unwrap_or("").to_lowercase()
+    n.get("port")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_lowercase()
 }
 
 fn node_cls(n: &Value) -> &str {
@@ -327,11 +485,23 @@ fn node_cls(n: &Value) -> &str {
 }
 
 /// Adds `path` and `slot` ({swappable, min, max, types}) to every node of a loadout tree (itemstats `tree` JSON), in place.
-pub fn annotate(nodes: &mut [Value], items: &ItemMaterials, stats: &dyn ItemData, p4k: &P4k, ship: &str, parent_cls: Option<&str>, path: &str) {
+pub fn annotate(
+    nodes: &mut [Value],
+    items: &ItemMaterials,
+    stats: &dyn ItemData,
+    p4k: &P4k,
+    ship: &str,
+    parent_cls: Option<&str>,
+    path: &str,
+) {
     let parent_cls = parent_cls.filter(|p| !p.is_empty()).unwrap_or(ship);
     let table = ports_of(items, stats, p4k, ship, parent_cls);
     for n in nodes.iter_mut() {
-        let here = if path.is_empty() { node_port(n) } else { format!("{}/{}", path, node_port(n)) };
+        let here = if path.is_empty() {
+            node_port(n)
+        } else {
+            format!("{}/{}", path, node_port(n))
+        };
         n["path"] = json!(here);
         n["slot"] = match table.get(&node_port(n)) {
             Some(port) => {
@@ -343,7 +513,15 @@ pub fn annotate(nodes: &mut [Value], items: &ItemMaterials, stats: &dyn ItemData
         };
         let cls = node_cls(n).to_string();
         if let Some(ch) = n.get_mut("children").and_then(Value::as_array_mut) {
-            annotate(ch, items, stats, p4k, ship, Some(if cls.is_empty() { parent_cls } else { &cls }), &here);
+            annotate(
+                ch,
+                items,
+                stats,
+                p4k,
+                ship,
+                Some(if cls.is_empty() { parent_cls } else { &cls }),
+                &here,
+            );
         }
     }
 }
@@ -354,34 +532,60 @@ pub fn parent_of(path: &str, tree: &[Value], ship: &str) -> String {
     let mut cls = ship.to_string();
     let segs: Vec<&str> = path.split('/').collect();
     for seg in &segs[..segs.len() - 1] {
-        let Some(n) = cur.iter().find(|x| node_port(x) == *seg) else { return cls };
+        let Some(n) = cur.iter().find(|x| node_port(x) == *seg) else {
+            return cls;
+        };
         let c = node_cls(n);
         if !c.is_empty() {
             cls = c.to_string();
         }
-        cur = n.get("children").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+        cur = n
+            .get("children")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
     }
     cls
 }
 
 /// (Port, default item class) of the port at `path` of a loadout tree (annotated or not), or None when unknown.  The tree must be the DEFAULT
 /// one: its node at `path` names the default item whose RequiredTags are the port's host tags.
-pub fn port_at(items: &ItemMaterials, stats: &dyn ItemData, p4k: &P4k, tree: &[Value], ship: &str, path: &str) -> Option<(Port, String)> {
+pub fn port_at(
+    items: &ItemMaterials,
+    stats: &dyn ItemData,
+    p4k: &P4k,
+    tree: &[Value],
+    ship: &str,
+    path: &str,
+) -> Option<(Port, String)> {
     let path = path.to_lowercase();
     let mut cur: &[Value] = tree;
     let mut node: Option<&Value> = None;
     for seg in path.split('/') {
         node = Some(cur.iter().find(|x| node_port(x) == seg)?);
-        cur = node?.get("children").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+        cur = node?
+            .get("children")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
     }
-    let port = ports_of(items, stats, p4k, ship, &parent_of(&path, tree, ship)).remove(path.rsplit('/').next().unwrap())?;
+    let port = ports_of(items, stats, p4k, ship, &parent_of(&path, tree, ship))
+        .remove(path.rsplit('/').next().unwrap())?;
     Some((port, node_cls(node?).to_string()))
 }
 
 /// Sets `swapped` / `default` (the class the ship ships with) on the nodes of a tree built with `swaps` (in place).
-pub fn mark_swapped(nodes: &mut [Value], swaps: &std::collections::BTreeMap<String, String>, default_tree: &[Value]) {
+pub fn mark_swapped(
+    nodes: &mut [Value],
+    swaps: &std::collections::BTreeMap<String, String>,
+    default_tree: &[Value],
+) {
     for n in nodes.iter_mut() {
-        let path = n.get("path").and_then(Value::as_str).unwrap_or("").to_string();
+        let path = n
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         if swaps.contains_key(&path) {
             let mut node: Option<&[Value]> = Some(default_tree);
             let mut dflt: Option<String> = None;
@@ -393,7 +597,12 @@ pub fn mark_swapped(nodes: &mut [Value], swaps: &std::collections::BTreeMap<Stri
                     }
                     Some(x) => {
                         dflt = Some(node_cls(x).to_string());
-                        node = Some(x.get("children").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]));
+                        node = Some(
+                            x.get("children")
+                                .and_then(Value::as_array)
+                                .map(Vec::as_slice)
+                                .unwrap_or(&[]),
+                        );
                     }
                 }
             }
@@ -407,11 +616,22 @@ pub fn mark_swapped(nodes: &mut [Value], swaps: &std::collections::BTreeMap<Stri
 }
 
 /// The entries of `swaps` that name a swappable port of the DEFAULT tree and a class that fits it (others are dropped).
-pub fn clean(items: &ItemMaterials, stats: &dyn ItemData, p4k: &P4k, index: &SwapIndex, ship: &str, default_tree: &[Value], swaps: &std::collections::BTreeMap<String, String>) -> std::collections::BTreeMap<String, String> {
+pub fn clean(
+    items: &ItemMaterials,
+    stats: &dyn ItemData,
+    p4k: &P4k,
+    index: &SwapIndex,
+    ship: &str,
+    default_tree: &[Value],
+    swaps: &std::collections::BTreeMap<String, String>,
+) -> std::collections::BTreeMap<String, String> {
     let mut out = std::collections::BTreeMap::new();
     for (path, cls) in swaps {
         if let Some((port, dflt)) = port_at(items, stats, p4k, default_tree, ship, path) {
-            if port.swappable() && *cls != dflt && index.why(&port, cls, &index.host_tags(&dflt)).is_none() {
+            if port.swappable()
+                && *cls != dflt
+                && index.why(&port, cls, &index.host_tags(&dflt)).is_none()
+            {
                 out.insert(path.to_lowercase(), cls.clone());
             }
         }
@@ -420,7 +640,13 @@ pub fn clean(items: &ItemMaterials, stats: &dyn ItemData, p4k: &P4k, index: &Swa
 }
 
 /// The `accept` callback of ships.loadout_tree: may item `cls` stay on the child port `path` of a swapped item.
-pub fn accept(stats: &dyn ItemData, index: &SwapIndex, swaps: &std::collections::BTreeMap<String, String>, path: &str, cls: &str) -> bool {
+pub fn accept(
+    stats: &dyn ItemData,
+    index: &SwapIndex,
+    swaps: &std::collections::BTreeMap<String, String>,
+    path: &str,
+    cls: &str,
+) -> bool {
     let (parent, name) = path.rsplit_once('/').map_or(("", path), |(a, b)| (a, b));
     if cls.is_empty() || !swaps.contains_key(parent) {
         return true;
@@ -433,7 +659,15 @@ pub fn accept(stats: &dyn ItemData, index: &SwapIndex, swaps: &std::collections:
 }
 
 /// {port, default, items: [{cls, name, size, grade, subtype, manufacturer, type}]} for the swappable port at `path` or None.
-pub fn candidates(items: &ItemMaterials, stats: &dyn ItemData, p4k: &P4k, index: &SwapIndex, default_tree: &[Value], ship: &str, path: &str) -> Option<Value> {
+pub fn candidates(
+    items: &ItemMaterials,
+    stats: &dyn ItemData,
+    p4k: &P4k,
+    index: &SwapIndex,
+    default_tree: &[Value],
+    ship: &str,
+    path: &str,
+) -> Option<Value> {
     let (port, dflt) = port_at(items, stats, p4k, default_tree, ship, path)?;
     if !port.swappable() {
         return None;
@@ -448,8 +682,15 @@ pub fn candidates(items: &ItemMaterials, stats: &dyn ItemData, p4k: &P4k, index:
             json!({"cls": it.cls, "name": ident.name, "size": it.size, "grade": it.grade, "subtype": it.subtype, "manufacturer": ident.manufacturer, "type": it.atype}),
         ));
     }
-    rows.sort_by(|a, b| a.0.unwrap_or(99).cmp(&b.0.unwrap_or(99)).then((-a.1).cmp(&(-b.1))).then(a.2.cmp(&b.2)));
-    Some(json!({"port": port.describe(), "default": dflt, "items": rows.into_iter().map(|r| r.3).collect::<Vec<_>>()}))
+    rows.sort_by(|a, b| {
+        a.0.unwrap_or(99)
+            .cmp(&b.0.unwrap_or(99))
+            .then((-a.1).cmp(&(-b.1)))
+            .then(a.2.cmp(&b.2))
+    });
+    Some(
+        json!({"port": port.describe(), "default": dflt, "items": rows.into_iter().map(|r| r.3).collect::<Vec<_>>()}),
+    )
 }
 
 /// One placed item of a flattened loadout: (geometry path, 3x4 matrix, meta {cls, port}).
@@ -460,7 +701,15 @@ pub type LoadoutItem = (String, [f64; 12], Value);
 pub fn diff(base: &[LoadoutItem], now: &[LoadoutItem]) -> Value {
     fn key(g: &str, m: &[f64; 12]) -> (String, Vec<i64>) {
         // round(v, 3) then tuple equality: compare the rounded decimals
-        (g.replace('\\', "/").to_lowercase().trim_start_matches('/').to_string(), m.iter().map(|v| (crate::character::round_nd(*v, 3) * 1000.0).round() as i64).collect())
+        (
+            g.replace('\\', "/")
+                .to_lowercase()
+                .trim_start_matches('/')
+                .to_string(),
+            m.iter()
+                .map(|v| (crate::character::round_nd(*v, 3) * 1000.0).round() as i64)
+                .collect(),
+        )
     }
     let mut now_count: HashMap<(String, Vec<i64>), usize> = HashMap::new();
     for (g, m, _) in now {
@@ -485,7 +734,9 @@ pub fn diff(base: &[LoadoutItem], now: &[LoadoutItem]) -> Value {
         let s = seen.entry(k.clone()).or_insert(0usize);
         *s += 1;
         if *s > base_count.get(&k).copied().unwrap_or(0) {
-            add.push(json!({"g": g, "m": m.to_vec(), "cls": meta.get("cls"), "port": meta.get("port")}));
+            add.push(
+                json!({"g": g, "m": m.to_vec(), "cls": meta.get("cls"), "port": meta.get("port")}),
+            );
         }
     }
     json!({"remove": remove, "add": add})
@@ -499,7 +750,11 @@ use crate::itemstats::ItemStats;
 use crate::ships::{Ships, TreeNode};
 
 /// The candidates, their indices by item type and the index of each class.
-type Pool = (Vec<PoolItem>, HashMap<String, Vec<usize>>, HashMap<String, usize>);
+type Pool = (
+    Vec<PoolItem>,
+    HashMap<String, Vec<usize>>,
+    HashMap<String, usize>,
+);
 
 /// A loadout tree (ships.rs `TreeNode`) as the JSON dict `ItemStats::tree` consumes (`geo`, `m`, `helper` only when set).
 pub fn tree_json(nodes: &[TreeNode]) -> Value {
@@ -539,12 +794,30 @@ pub struct ShipSwaps<'a> {
 }
 
 fn key_of(ship: &str, swaps: &BTreeMap<String, String>) -> SwapKey {
-    (ship.to_string(), swaps.iter().map(|(a, b)| (a.clone(), b.clone())).collect())
+    (
+        ship.to_string(),
+        swaps.iter().map(|(a, b)| (a.clone(), b.clone())).collect(),
+    )
 }
 
 impl<'a> ShipSwaps<'a> {
-    pub fn new(items: &'a ItemMaterials, stats: &'a ItemStats<'a>, p4k: &'a P4k, index: &'a SwapIndex<'a>, ships: &'a Ships<'a>) -> Self {
-        ShipSwaps { items, stats, p4k, index, ships, default: Mutex::new(HashMap::new()), trees: Mutex::new(HashMap::new()), flat: Mutex::new(HashMap::new()) }
+    pub fn new(
+        items: &'a ItemMaterials,
+        stats: &'a ItemStats<'a>,
+        p4k: &'a P4k,
+        index: &'a SwapIndex<'a>,
+        ships: &'a Ships<'a>,
+    ) -> Self {
+        ShipSwaps {
+            items,
+            stats,
+            p4k,
+            index,
+            ships,
+            default: Mutex::new(HashMap::new()),
+            trees: Mutex::new(HashMap::new()),
+            flat: Mutex::new(HashMap::new()),
+        }
     }
 
     /// Annotated (path / slot) default loadout tree with item identities.
@@ -560,14 +833,19 @@ impl<'a> ShipSwaps<'a> {
         };
         annotate(&mut tree, self.items, self.stats, self.p4k, ship, None, "");
         let a = Arc::new(tree);
-        self.default.lock().unwrap().insert(ship.to_string(), a.clone());
+        self.default
+            .lock()
+            .unwrap()
+            .insert(ship.to_string(), a.clone());
         a
     }
 
     /// The entries of `swaps` that name a swappable port of the DEFAULT tree and a class that fits it (others are dropped).
     pub fn clean(&self, ship: &str, swaps: &BTreeMap<String, String>) -> BTreeMap<String, String> {
         let tree = self.default_tree(ship);
-        clean(self.items, self.stats, self.p4k, self.index, ship, &tree, swaps)
+        clean(
+            self.items, self.stats, self.p4k, self.index, ship, &tree, swaps,
+        )
     }
 
     /// Loadout tree (identity form + path, slot, swapped, default) with `swaps` (already cleaned) applied.
@@ -579,10 +857,13 @@ impl<'a> ShipSwaps<'a> {
         if let Some(t) = self.trees.lock().unwrap().get(&key) {
             return t.clone();
         }
-        let hm: HashMap<String, String> = swaps.iter().map(|(a, b)| (a.clone(), b.clone())).collect();
+        let hm: HashMap<String, String> =
+            swaps.iter().map(|(a, b)| (a.clone(), b.clone())).collect();
         let acc = |p: &str, c: &str| accept(self.stats, self.index, swaps, p, c);
         let mut unplaced = 0;
-        let raw = self.ships.loadout_tree(ship, &mut unplaced, Some(&hm), Some(&acc));
+        let raw = self
+            .ships
+            .loadout_tree(ship, &mut unplaced, Some(&hm), Some(&acc));
         let mut tree = match self.stats.tree(&tree_json(&raw)) {
             Value::Array(a) => a,
             _ => vec![],
@@ -600,11 +881,20 @@ impl<'a> ShipSwaps<'a> {
         if let Some(t) = self.flat.lock().unwrap().get(&key) {
             return t.clone();
         }
-        let hm: HashMap<String, String> = swaps.iter().map(|(a, b)| (a.clone(), b.clone())).collect();
+        let hm: HashMap<String, String> =
+            swaps.iter().map(|(a, b)| (a.clone(), b.clone())).collect();
         let acc = |p: &str, c: &str| accept(self.stats, self.index, swaps, p, c);
         let mut unplaced = 0;
-        let placed = self.ships.loadout_items(ship, &mut unplaced, if swaps.is_empty() { None } else { Some(&hm) }, Some(&acc));
-        let out: Vec<LoadoutItem> = placed.into_iter().map(|p| (p.geo, p.matrix, json!({"cls": p.cls, "port": p.port}))).collect();
+        let placed = self.ships.loadout_items(
+            ship,
+            &mut unplaced,
+            if swaps.is_empty() { None } else { Some(&hm) },
+            Some(&acc),
+        );
+        let out: Vec<LoadoutItem> = placed
+            .into_iter()
+            .map(|p| (p.geo, p.matrix, json!({"cls": p.cls, "port": p.port})))
+            .collect();
         let a = Arc::new(out);
         self.flat.lock().unwrap().insert(key, a.clone());
         a
@@ -613,7 +903,9 @@ impl<'a> ShipSwaps<'a> {
     /// {port, default, items} for the swappable port at `path` or None.
     pub fn candidates(&self, ship: &str, path: &str) -> Option<Value> {
         let tree = self.default_tree(ship);
-        candidates(self.items, self.stats, self.p4k, self.index, &tree, ship, path)
+        candidates(
+            self.items, self.stats, self.p4k, self.index, &tree, ship, path,
+        )
     }
 
     /// {remove: [{g, m}], add: [{g, m, cls, port}]}: default loadout items missing from the swapped loadout and the other way round.
@@ -633,18 +925,34 @@ mod tests {
     }
 
     fn item(size: i64) -> PoolItem {
-        PoolItem { cls: format!("POWR_S0{}", size), atype: "PowerPlant".into(), subtype: "Power".into(), size: Some(size), grade: Some(1), tags: Tags::new(), req: Tags::new() }
+        PoolItem {
+            cls: format!("POWR_S0{}", size),
+            atype: "PowerPlant".into(),
+            subtype: "Power".into(),
+            size: Some(size),
+            grade: Some(1),
+            tags: Tags::new(),
+            req: Tags::new(),
+        }
     }
 
     #[test]
     fn size_attributes_are_read_in_either_spelling() {
-        for attrs in [r#"minSize="1" maxSize="1""#, r#"minsize="1" maxsize="1""#, r#"minSize="1" maxsize="1""#] {
+        for attrs in [
+            r#"minSize="1" maxSize="1""#,
+            r#"minsize="1" maxsize="1""#,
+            r#"minSize="1" maxsize="1""#,
+        ] {
             let ports = parse_vehicle_xml(&xml(attrs)).unwrap();
             let p = &ports["hardpoint_power_plant"];
             assert_eq!((p.min, p.max), (1, 1), "{}", attrs);
             assert!(p.swappable());
             assert!(compatible(p, &item(1), &Tags::new()));
-            assert!(!compatible(p, &item(0), &Tags::new()), "an S0 item must not fit an S1 port ({})", attrs);
+            assert!(
+                !compatible(p, &item(0), &Tags::new()),
+                "an S0 item must not fit an S1 port ({})",
+                attrs
+            );
         }
     }
 

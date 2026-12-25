@@ -66,7 +66,11 @@ impl Dis {
                 let (float, width) = self.scalar.get(&o[0]).copied().unwrap_or((false, 32));
                 let n = if width > 32 { 2 } else { 1 };
                 let lo = o[p] as u64;
-                let bits = if n == 2 { lo | (o.get(p + 1).copied().unwrap_or(0) as u64) << 32 } else { lo };
+                let bits = if n == 2 {
+                    lo | (o.get(p + 1).copied().unwrap_or(0) as u64) << 32
+                } else {
+                    lo
+                };
                 let _ = match (float, width) {
                     (true, 64) => write!(out, " {:?}", f64::from_bits(bits)),
                     (true, 32) => write!(out, " {:?}", f32::from_bits(bits as u32)),
@@ -100,8 +104,16 @@ impl Dis {
                 Some(e) if e.bits => {
                     let v = o[p];
                     p += 1;
-                    let set: Vec<_> = e.values.iter().filter(|x| x.value != 0 && v & x.value == x.value).collect();
-                    let text = if v == 0 || set.is_empty() { enum_name(kind, v) } else { set.iter().map(|x| x.name).collect::<Vec<_>>().join("|") };
+                    let set: Vec<_> = e
+                        .values
+                        .iter()
+                        .filter(|x| x.value != 0 && v & x.value == x.value)
+                        .collect();
+                    let text = if v == 0 || set.is_empty() {
+                        enum_name(kind, v)
+                    } else {
+                        set.iter().map(|x| x.name).collect::<Vec<_>>().join("|")
+                    };
                     let _ = write!(out, " {}", text);
                     for x in set {
                         p = self.operands(ins, x.params, p, out);
@@ -127,17 +139,37 @@ impl Dis {
 }
 
 pub fn disassemble(m: &Module) -> String {
-    let mut d = Dis { names: HashMap::new(), scalar: HashMap::new(), glsl_sets: HashSet::new() };
+    let mut d = Dis {
+        names: HashMap::new(),
+        scalar: HashMap::new(),
+        glsl_sets: HashSet::new(),
+    };
     // ids print by name; a name given to several ids gets its id appended so every line stays unambiguous
     let mut seen: HashMap<String, u32> = HashMap::new();
     let raw = debug_names(m);
     let mut ids: Vec<_> = raw.keys().copied().collect();
     ids.sort_unstable();
     for id in ids {
-        let clean: String = raw[&id].chars().map(|c| if c.is_alphanumeric() || c == '_' || c == '.' { c } else { '_' }).collect();
+        let clean: String = raw[&id]
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || c == '_' || c == '.' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
         let n = seen.entry(clean.clone()).or_insert(0);
         *n += 1;
-        d.names.insert(id, if *n == 1 { clean } else { format!("{}_{}", clean, id) });
+        d.names.insert(
+            id,
+            if *n == 1 {
+                clean
+            } else {
+                format!("{}_{}", clean, id)
+            },
+        );
     }
     for i in m.iter() {
         match i.name {
@@ -154,7 +186,14 @@ pub fn disassemble(m: &Module) -> String {
         }
     }
     let mut out = String::with_capacity(m.len() * 40);
-    let _ = writeln!(out, "; SPIR-V {}.{}\n; Generator: {:#x}\n; Bound: {}", (m.version >> 16) & 0xff, (m.version >> 8) & 0xff, m.generator, m.bound);
+    let _ = writeln!(
+        out,
+        "; SPIR-V {}.{}\n; Generator: {:#x}\n; Bound: {}",
+        (m.version >> 16) & 0xff,
+        (m.version >> 8) & 0xff,
+        m.generator,
+        m.bound
+    );
     for i in m.iter() {
         let Some(info) = i.info else {
             let _ = writeln!(out, "       OpUnknown({}) {:x?}", i.op, i.o);

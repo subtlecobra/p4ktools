@@ -11,8 +11,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use p4k_formats::ivo::{self, Frame, FrameReader, Node, V3};
 use p4k::{Entry, P4k};
+use p4k_formats::ivo::{self, Frame, FrameReader, Node, V3};
 
 use crate::geometry::geom_to_mesh;
 use crate::items::ItemMaterialSource;
@@ -115,9 +115,16 @@ pub struct Part {
 
 /// [part] or [part with the player-blocking triangles, a copy with the 'nonplayer' ones]; a part that already has a class (ip,
 /// shield, nocollide: the player passes it anyway) is not split, nor one without per-triangle materials.
-pub fn split_by_surface(part: Part, tri_mats: Option<&Vec<u8>>, mtl_path: Option<&str>, materials: &mut MatRegistry) -> Vec<Part> {
+pub fn split_by_surface(
+    part: Part,
+    tri_mats: Option<&Vec<u8>>,
+    mtl_path: Option<&str>,
+    materials: &mut MatRegistry,
+) -> Vec<Part> {
     let cls_ok = matches!(part.cls.as_deref(), None | Some("") | Some(COMPANION_CLASS));
-    let (Some(tm), Some(mp)) = (tri_mats, mtl_path) else { return vec![part] };
+    let (Some(tm), Some(mp)) = (tri_mats, mtl_path) else {
+        return vec![part];
+    };
     if !cls_ok || tm.is_empty() || mp.is_empty() || tm.len() != part.tris.len() {
         return vec![part];
     }
@@ -138,9 +145,16 @@ pub fn split_by_surface(part: Part, tri_mats: Option<&Vec<u8>>, mtl_path: Option
     }
     let mut out = vec![];
     if !keep.is_empty() {
-        out.push(Part { tris: keep, ..part.clone() });
+        out.push(Part {
+            tris: keep,
+            ..part.clone()
+        });
     }
-    out.push(Part { tris: gone, cls: Some(SURFACE_CLASS.into()), ..part });
+    out.push(Part {
+        tris: gone,
+        cls: Some(SURFACE_CLASS.into()),
+        ..part
+    });
     out
 }
 
@@ -151,7 +165,11 @@ fn is_word(c: char) -> bool {
 /// PROXY_RE = `collision|proxy|physic|_coll\b|^coll` (case-insensitive) searched in `s`.
 fn proxy_match(s: &str) -> bool {
     let l = s.to_lowercase();
-    if l.contains("collision") || l.contains("proxy") || l.contains("physic") || l.starts_with("coll") {
+    if l.contains("collision")
+        || l.contains("proxy")
+        || l.contains("physic")
+        || l.starts_with("coll")
+    {
         return true;
     }
     let mut from = 0;
@@ -171,7 +189,18 @@ fn splitlines(s: &str) -> Vec<&str> {
     let mut start = 0;
     let mut it = s.char_indices().peekable();
     while let Some((i, c)) = it.next() {
-        if matches!(c, '\n' | '\r' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}') {
+        if matches!(
+            c,
+            '\n' | '\r'
+                | '\x0b'
+                | '\x0c'
+                | '\x1c'
+                | '\x1d'
+                | '\x1e'
+                | '\u{85}'
+                | '\u{2028}'
+                | '\u{2029}'
+        ) {
             out.push(&s[start..i]);
             let mut next = i + c.len_utf8();
             if c == '\r' && matches!(it.peek(), Some((_, '\n'))) {
@@ -231,14 +260,22 @@ pub fn companion_exts(name: &str) -> [&'static str; 2] {
 /// Entry of the mesh file of geometry file `name` (see companion_exts), or None.
 pub fn mesh_companion<'a>(p4k: &'a P4k, name: &str) -> Option<&'a Entry> {
     let stem = &name[..name.rfind('.').unwrap_or(name.len())];
-    companion_exts(name).iter().find_map(|e| p4k.get(&format!("{}{}", stem, e)))
+    companion_exts(name)
+        .iter()
+        .find_map(|e| p4k.get(&format!("{}{}", stem, e)))
 }
 
 /// Sorted .cgf / .cga entries matching `needle` (exact stem first, LOD files last, shortest path first).
 pub fn pick_assets<'a>(p4k: &'a P4k, needle: &str) -> Vec<&'a Entry> {
     let mut hits: Vec<&Entry> = p4k.find(needle, &[".cgf", ".cga"]).collect();
     let low = needle.to_lowercase();
-    let want = low.rsplit('/').next().unwrap().rsplit_once('.').map_or(low.rsplit('/').next().unwrap(), |x| x.0).to_string();
+    let want = low
+        .rsplit('/')
+        .next()
+        .unwrap()
+        .rsplit_once('.')
+        .map_or(low.rsplit('/').next().unwrap(), |x| x.0)
+        .to_string();
     let key = |e: &Entry| {
         let n = e.name.to_lowercase();
         let file = n.rsplit('/').next().unwrap();
@@ -258,7 +295,9 @@ fn is_lod_stem(base: &str) -> bool {
 /// Material path (no extension) stored in the cgf's material chunk, or None.
 pub fn material_path(data: &[u8]) -> p4k_formats::Result<Option<String>> {
     let f = ivo::IvoFile::new(data)?;
-    let Some(chunk) = f.get(ivo::CH_CGF_MATERIALS) else { return Ok(None) };
+    let Some(chunk) = f.get(ivo::CH_CGF_MATERIALS) else {
+        return Ok(None);
+    };
     let raw = f.bytes(chunk);
     let raw = raw.split(|&b| b == 0).next().unwrap_or(&[]);
     Ok(normalise_material_name(&String::from_utf8_lossy(raw)))
@@ -289,15 +328,28 @@ pub fn normalise_material_name(name: &str) -> Option<String> {
 /// same-named .mtl elsewhere in the archive is used (best-effort guess, not the engine's rule; the sibling male_v7 / female_v2
 /// folder wins when there are several).  When the stored name does not resolve, `items` (the Game2.dcb item records) supplies the
 /// material they pair with this geometry (several variants are common: the commonest existing one is used and the note says so).
-pub fn resolve_material_path(p4k: &P4k, cgf_name: &str, mtl: Option<&str>, items: Option<&dyn ItemMaterialSource>) -> (Option<String>, Option<String>) {
+pub fn resolve_material_path(
+    p4k: &P4k,
+    cgf_name: &str,
+    mtl: Option<&str>,
+    items: Option<&dyn ItemMaterialSource>,
+) -> (Option<String>, Option<String>) {
     let Some(mtl) = mtl else { return (None, None) };
     let folder = cgf_name.rsplit_once('/').map_or(cgf_name, |x| x.0);
-    let stored = if mtl.contains('/') { mtl.to_string() } else { format!("{}/{}", folder, mtl) };
+    let stored = if mtl.contains('/') {
+        mtl.to_string()
+    } else {
+        format!("{}/{}", folder, mtl)
+    };
     if p4k.find_path(&format!("{}.mtl", stored), ".mtl").is_some() {
         return (Some(stored), None);
     }
     if let Some(items) = items {
-        let found: Vec<String> = items.candidates(cgf_name).into_iter().filter(|c| p4k.find_path(&format!("{}.mtl", c), ".mtl").is_some()).collect();
+        let found: Vec<String> = items
+            .candidates(cgf_name)
+            .into_iter()
+            .filter(|c| p4k.find_path(&format!("{}.mtl", c), ".mtl").is_some())
+            .collect();
         if let Some(first) = found.first() {
             let note = (found.len() > 1).then(|| {
                 format!(
@@ -314,10 +366,21 @@ pub fn resolve_material_path(p4k: &P4k, cgf_name: &str, mtl: Option<&str>, items
         return (Some(mtl.to_string()), None);
     }
     let idx = p4k.basename_index(".mtl");
-    let mut paths: Vec<String> = idx.get(&format!("{}.mtl", mtl.to_lowercase())).cloned().unwrap_or_default();
+    let mut paths: Vec<String> = idx
+        .get(&format!("{}.mtl", mtl.to_lowercase()))
+        .cloned()
+        .unwrap_or_default();
     if paths.len() > 1 {
-        let swapped = folder.to_lowercase().replace("female_v2", "\0").replace("male_v7", "female_v2").replace('\0', "male_v7");
-        let same: Vec<String> = paths.iter().filter(|x| x.rsplit_once('/').map_or(x.as_str(), |y| y.0) == swapped).cloned().collect();
+        let swapped = folder
+            .to_lowercase()
+            .replace("female_v2", "\0")
+            .replace("male_v7", "female_v2")
+            .replace('\0', "male_v7");
+        let same: Vec<String> = paths
+            .iter()
+            .filter(|x| x.rsplit_once('/').map_or(x.as_str(), |y| y.0) == swapped)
+            .cloned()
+            .collect();
         if !same.is_empty() {
             paths = same;
         }
@@ -332,7 +395,13 @@ pub fn resolve_material_path(p4k: &P4k, cgf_name: &str, mtl: Option<&str>, items
             )),
         );
     }
-    (Some(mtl.to_string()), Some(format!("material file not found in the model's folder or elsewhere: {}", mtl)))
+    (
+        Some(mtl.to_string()),
+        Some(format!(
+            "material file not found in the model's folder or elsewhere: {}",
+            mtl
+        )),
+    )
 }
 
 /// Archive name of the base model of a '<stem>_lodN.<ext>' file, or None.  EMPIRICAL (AEGS_Idris.cga): the _lod1 .. _lod3 files
@@ -381,7 +450,13 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { with_render: true, with_collision: true, max_render_tris: None, mtl_override: None, with_frames: true }
+        Options {
+            with_render: true,
+            with_collision: true,
+            max_render_tris: None,
+            mtl_override: None,
+            with_frames: true,
+        }
     }
 }
 
@@ -407,7 +482,10 @@ impl<'a> GeoSource<'a> {
     }
 
     pub fn with_overlay(p4k: &'a P4k, overlay: &'a Overlay) -> Self {
-        GeoSource { p4k, overlay: Some(overlay) }
+        GeoSource {
+            p4k,
+            overlay: Some(overlay),
+        }
     }
 
     pub fn contains(&self, name: &str) -> bool {
@@ -419,24 +497,39 @@ impl<'a> GeoSource<'a> {
         if let Some(v) = self.overlay.and_then(|o| o.get(name)) {
             return Some(Ok(v.data.as_ref().clone()));
         }
-        self.p4k.get(name).map(|e| self.p4k.read(e).map_err(|e| e.to_string()))
+        self.p4k
+            .get(name)
+            .map(|e| self.p4k.read(e).map_err(|e| e.to_string()))
     }
 
     /// Mesh companion name of geometry `name` (see `companion_exts`), if one exists in the overlay or the archive.
     pub fn companion(&self, name: &str) -> Option<String> {
         let stem = &name[..name.rfind('.').unwrap_or(name.len())];
-        companion_exts(name).iter().map(|e| format!("{}{}", stem, e)).find(|n| self.contains(n))
+        companion_exts(name)
+            .iter()
+            .map(|e| format!("{}{}", stem, e))
+            .find(|n| self.contains(n))
     }
 }
 
 /// Builds the scene of one .cgf / .cga entry.  `materials`: a registry shared between assets.
-pub fn build_scene(p4k: &P4k, entry: &Entry, opts: &Options, materials: &mut MatRegistry) -> Result<(Info, Vec<Part>), String> {
+pub fn build_scene(
+    p4k: &P4k,
+    entry: &Entry,
+    opts: &Options,
+    materials: &mut MatRegistry,
+) -> Result<(Info, Vec<Part>), String> {
     build_scene_named(&GeoSource::new(p4k), &entry.name, opts, materials)
 }
 
 /// `build_scene` for a geometry named `name` in `src`: an archive entry or a virtual file of the overlay (a designer brush, the
 /// bytes-based entry point the zone compile needs).  `prepare_scene` then `Prepared::finish` on the one registry.
-pub fn build_scene_named(src: &GeoSource, name: &str, opts: &Options, materials: &mut MatRegistry) -> Result<(Info, Vec<Part>), String> {
+pub fn build_scene_named(
+    src: &GeoSource,
+    name: &str,
+    opts: &Options,
+    materials: &mut MatRegistry,
+) -> Result<(Info, Vec<Part>), String> {
     prepare_scene(src, name, opts, materials.items)?.finish(opts, materials)
 }
 
@@ -469,10 +562,17 @@ pub struct Prepared {
 }
 
 /// The registry-free half of `build_scene_named`.  `items`: the item-record material source (`MatRegistry::items`).
-pub fn prepare_scene(src: &GeoSource, name: &str, opts: &Options, items: Option<&dyn ItemMaterialSource>) -> Result<Prepared, String> {
+pub fn prepare_scene(
+    src: &GeoSource,
+    name: &str,
+    opts: &Options,
+    items: Option<&dyn ItemMaterialSource>,
+) -> Result<Prepared, String> {
     let p4k = src.p4k;
     let e2s = |e: p4k_formats::Error| e.to_string();
-    let data = src.read(name).ok_or_else(|| format!("KeyError: {}", name))??;
+    let data = src
+        .read(name)
+        .ok_or_else(|| format!("KeyError: {}", name))??;
     let cgf = ivo::parse_cgf(&data, true).map_err(e2s)?;
     let (mut mtl_path, mut mtl_note);
     if let Some(ov) = &opts.mtl_override {
@@ -489,7 +589,8 @@ pub fn prepare_scene(src: &GeoSource, name: &str, opts: &Options, items: Option<
                 // as untextured pale panels as soon as the viewer picked a LOD (view-dependent, since LODs are picked by distance /
                 // triangle density).
                 if let Ok(mp) = material_path(&bd) {
-                    (mtl_path, mtl_note) = resolve_material_path(p4k, &base_name, mp.as_deref(), items);
+                    (mtl_path, mtl_note) =
+                        resolve_material_path(p4k, &base_name, mp.as_deref(), items);
                 }
             }
         }
@@ -525,10 +626,14 @@ pub fn prepare_scene(src: &GeoSource, name: &str, opts: &Options, items: Option<
         (render, render_err) = render_groups(&meshes[0], &nodes, &mut info, opts.with_frames)?;
         drew = true;
         if meshes.len() > 1 {
-            info.notes.push(format!("{} meshes in the mesh file, only the first is drawn", meshes.len()));
+            info.notes.push(format!(
+                "{} meshes in the mesh file, only the first is drawn",
+                meshes.len()
+            ));
         }
     } else if opts.with_render && meshes.is_empty() {
-        info.notes.push("no mesh companion file found (stub / lod-less cgf?)".into());
+        info.notes
+            .push("no mesh companion file found (stub / lod-less cgf?)".into());
     }
 
     let mut errs = vec![];
@@ -536,22 +641,48 @@ pub fn prepare_scene(src: &GeoSource, name: &str, opts: &Options, items: Option<
     let mut coll = vec![];
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     if opts.with_collision {
-        let proxied: HashSet<u16> = cgf.physics.iter().filter(|(e, g, _)| g.is_some() && e.group != ivo::PHYS_FIELD).map(|(e, _, _)| e.node).collect();
-        let clustered: HashSet<u16> = cgf.physics.iter().filter(|(e, g, _)| g.is_some() && e.group == ivo::PHYS_CLUSTER).map(|(e, _, _)| e.node).collect();
+        let proxied: HashSet<u16> = cgf
+            .physics
+            .iter()
+            .filter(|(e, g, _)| g.is_some() && e.group != ivo::PHYS_FIELD)
+            .map(|(e, _, _)| e.node)
+            .collect();
+        let clustered: HashSet<u16> = cgf
+            .physics
+            .iter()
+            .filter(|(e, g, _)| g.is_some() && e.group == ivo::PHYS_CLUSTER)
+            .map(|(e, _, _)| e.node)
+            .collect();
         for (e, g, err) in &cgf.physics {
             if e.group == ivo::PHYS_FIELD && g.is_some() && proxied.contains(&e.node) {
-                coll_notes.push("distance-field hull skipped: node has regular collision geometry".into());
+                coll_notes.push(
+                    "distance-field hull skipped: node has regular collision geometry".into(),
+                );
                 continue;
             }
             let Some(g) = g else {
-                errs.push(format!("group {} entry {}: {}", e.group, e.index, err.clone().unwrap_or_default()));
+                errs.push(format!(
+                    "group {} entry {}: {}",
+                    e.group,
+                    e.index,
+                    err.clone().unwrap_or_default()
+                ));
                 continue;
             };
             let Some((mverts, mtris)) = geom_to_mesh(g) else {
-                errs.push(format!("group {} entry {}: {}", e.group, e.index, g.kind_name()));
+                errs.push(format!(
+                    "group {} entry {}: {}",
+                    e.group,
+                    e.index,
+                    g.kind_name()
+                ));
                 continue;
             };
-            let world = if e.node != 0xFFFF { node_world(&nodes, e.node as i64) } else { IDENT };
+            let world = if e.node != 0xFFFF {
+                node_world(&nodes, e.node as i64)
+            } else {
+                IDENT
+            };
             let verts: Vec<V3> = mverts.iter().map(|v| ivo::xform(&world, *v)).collect();
             let nd = nodes.get(e.node as usize);
             let mut name = nd.map_or("(object)".to_string(), |n| n.name.clone());
@@ -575,14 +706,38 @@ pub fn prepare_scene(src: &GeoSource, name: &str, opts: &Options, items: Option<
             *counts.entry(g.kind_name()).or_default() += 1;
         }
     }
-    Ok(Prepared { info, mtl_path, render, render_err, drew, coll, coll_notes, errs, counts })
+    Ok(Prepared {
+        info,
+        mtl_path,
+        render,
+        render_err,
+        drew,
+        coll,
+        coll_notes,
+        errs,
+        counts,
+    })
 }
 
 impl Prepared {
     /// The registry half: resolves the render groups' materials (in group order, then the collision parts' surfaces), applies the
     /// triangle budget and returns the scene.  The registry calls and their order are those of the former single-step build.
-    pub fn finish(self, opts: &Options, materials: &mut MatRegistry) -> Result<(Info, Vec<Part>), String> {
-        let Prepared { mut info, mtl_path, render, render_err, drew, coll, coll_notes, errs, counts } = self;
+    pub fn finish(
+        self,
+        opts: &Options,
+        materials: &mut MatRegistry,
+    ) -> Result<(Info, Vec<Part>), String> {
+        let Prepared {
+            mut info,
+            mtl_path,
+            render,
+            render_err,
+            drew,
+            coll,
+            coll_notes,
+            errs,
+            counts,
+        } = self;
         let mut parts: Vec<Part> = vec![];
         if drew {
             for g in render {
@@ -590,7 +745,9 @@ impl Prepared {
                     Some(mp) => materials.resolve(mp, g.sub as i64),
                     None => -1,
                 };
-                let Some(mut part) = g.part else { return Err(render_err.unwrap_or_default()) };
+                let Some(mut part) = g.part else {
+                    return Err(render_err.unwrap_or_default());
+                };
                 let proxy = materials.is_nodraw(gmat) || g.name_proxy;
                 part.kind = if proxy { "proxy" } else { "render" }.to_string();
                 if gmat >= 0 {
@@ -612,14 +769,20 @@ impl Prepared {
                             keep.push(pt);
                         }
                     }
-                    info.notes.push(format!("render meshes truncated to {} tris", budget));
+                    info.notes
+                        .push(format!("render meshes truncated to {} tris", budget));
                     parts = keep;
                 }
             }
         }
         info.notes.extend(coll_notes);
         for (part, tri_mats) in coll {
-            parts.extend(split_by_surface(part, tri_mats.as_ref(), mtl_path.as_deref(), materials));
+            parts.extend(split_by_surface(
+                part,
+                tri_mats.as_ref(),
+                mtl_path.as_deref(),
+                materials,
+            ));
         }
         info.collision_counts = counts;
         info.errors = errs;
@@ -647,12 +810,24 @@ pub fn vertex_matrices(m: &ivo::Mesh, nodes: &[Node], pos: &[V3], idx: &[u16]) -
     let tol = 0.02;
     let (lo, hi) = (m.bbox_min, m.bbox_max);
     let ok = lo.iter().chain(hi.iter()).all(|x| x.abs() < 1e6) && (0..3).all(|k| lo[k] <= hi[k]);
-    let slack = if ok { tol + 0.001 * ((0..3).map(|k| (hi[k] - lo[k]).powi(2)).fold(0.0, |a, b| a + b)).powf(0.5) } else { 0.0 };
+    let slack = if ok {
+        tol + 0.001
+            * ((0..3)
+                .map(|k| (hi[k] - lo[k]).powi(2))
+                .fold(0.0, |a, b| a + b))
+            .powf(0.5)
+    } else {
+        0.0
+    };
     let mut out = Vec::with_capacity(m.subsets.len());
     for s in &m.subsets {
         let ni = (s.mat_id >> 16) as i64;
         let node = nodes.get(ni as usize);
-        let mut w = if node.is_some() { ivo::geometry_matrix(node) } else { node_world(nodes, ni) };
+        let mut w = if node.is_some() {
+            ivo::geometry_matrix(node)
+        } else {
+            node_world(nodes, ni)
+        };
         if ok && moves(&w) {
             let a = (s.first_index as usize).min(idx.len());
             let seg = &idx[a..(a + s.num_indices as usize).min(idx.len())];
@@ -682,13 +857,22 @@ pub fn vertex_matrices(m: &ivo::Mesh, nodes: &[Node], pos: &[V3], idx: &[u16]) -
 
 /// Render meshes grouped by (owning node, sub-material); vertices are moved into the object's space.
 /// No registry: the materials are resolved by `Prepared::finish`.  An index error ends the list with a part-less group and its message.
-fn render_groups(m: &ivo::Mesh, nodes: &[Node], info: &mut Info, with_frames: bool) -> Result<(Vec<RenderGroup>, Option<String>), String> {
+fn render_groups(
+    m: &ivo::Mesh,
+    nodes: &[Node],
+    info: &mut Info,
+    with_frames: bool,
+) -> Result<(Vec<RenderGroup>, Option<String>), String> {
     let e2s = |e: p4k_formats::Error| e.to_string();
     let pos = m.positions().map_err(e2s)?;
     let uvs = m.uvs().map_err(e2s)?;
     let cols = m.colors().map_err(e2s)?;
     let idx = m.indices().map_err(e2s)?;
-    let frames = if with_frames { FrameReader::new(m) } else { None };
+    let frames = if with_frames {
+        FrameReader::new(m)
+    } else {
+        None
+    };
     // A mesh that only collides (a `*_PHYSICS.cga`) keeps no render vertices: there is nothing of it to draw.
     if pos.is_empty() {
         return Ok((vec![], None));
@@ -696,7 +880,10 @@ fn render_groups(m: &ivo::Mesh, nodes: &[Node], info: &mut Info, with_frames: bo
     let smats = vertex_matrices(m, nodes, &pos, &idx);
     let mut groups: BTreeMap<(u32, u32), PlacedSubsets> = BTreeMap::new();
     for (si, s) in m.subsets.iter().enumerate() {
-        groups.entry((s.mat_id >> 16, s.mat_id & 0xFFFF)).or_default().push((si, smats[si]));
+        groups
+            .entry((s.mat_id >> 16, s.mat_id & 0xFFFF))
+            .or_default()
+            .push((si, smats[si]));
     }
     let mut parts: Vec<RenderGroup> = vec![];
     let mut err: Option<String> = None;
@@ -705,54 +892,68 @@ fn render_groups(m: &ivo::Mesh, nodes: &[Node], info: &mut Info, with_frames: bo
         let node = nodes.get(*ni as usize);
         let name_proxy = node.is_some_and(|n| proxy_match(&n.name) || props_say_proxy(&n.props));
         let same = subs.iter().all(|(_, w)| *w == subs[0].1);
-        let mut dense: Vec<u32> = if same { vec![u32::MAX; pos.len()] } else { vec![] };
+        let mut dense: Vec<u32> = if same {
+            vec![u32::MAX; pos.len()]
+        } else {
+            vec![]
+        };
         let mut sparse: HashMap<(i64, usize), u32> = HashMap::new();
         let (mut verts, mut uv, mut vc, mut tris): Geometry = (vec![], vec![], vec![], vec![]);
         let (mut nrm, mut tan): (Vec<V3>, Vec<[f64; 4]>) = (vec![], vec![]);
         // helper nodes do not move their vertices; subsets stored in object space neither (vertex_matrices)
         let mut fill = || -> Result<(), String> {
-        for (j, (si, world)) in subs.iter().enumerate() {
-            let s = &m.subsets[*si];
-            let a = (s.first_index as usize).min(idx.len());
-            let base = ivo::subset_index_base(s, &idx[a..(a + s.num_indices as usize).min(idx.len())]);
-            for t in 0..(s.num_indices / 3) as usize {
-                let mut tri = [0u32; 3];
-                for (k, slot) in tri.iter_mut().enumerate() {
-                    let ii = s.first_index as usize + 3 * t + k;
-                    // absolute for small meshes, subset-relative for big ones
-                    let vi = base + *idx.get(ii).ok_or("IndexError: tuple index out of range")? as i64;
-                    if vi < 0 || vi as usize >= pos.len() {
-                        return Err("IndexError: tuple index out of range".to_string());
-                    }
-                    let vu = vi as usize;
-                    let existing = if same { dense[vu] } else { sparse.get(&(vi, j)).copied().unwrap_or(u32::MAX) };
-                    *slot = if existing != u32::MAX {
-                        existing
-                    } else {
-                        let n = verts.len() as u32;
-                        if same {
-                            dense[vu] = n;
+            for (j, (si, world)) in subs.iter().enumerate() {
+                let s = &m.subsets[*si];
+                let a = (s.first_index as usize).min(idx.len());
+                let base =
+                    ivo::subset_index_base(s, &idx[a..(a + s.num_indices as usize).min(idx.len())]);
+                for t in 0..(s.num_indices / 3) as usize {
+                    let mut tri = [0u32; 3];
+                    for (k, slot) in tri.iter_mut().enumerate() {
+                        let ii = s.first_index as usize + 3 * t + k;
+                        // absolute for small meshes, subset-relative for big ones
+                        let vi = base
+                            + *idx.get(ii).ok_or("IndexError: tuple index out of range")? as i64;
+                        if vi < 0 || vi as usize >= pos.len() {
+                            return Err("IndexError: tuple index out of range".to_string());
+                        }
+                        let vu = vi as usize;
+                        let existing = if same {
+                            dense[vu]
                         } else {
-                            sparse.insert((vi, j), n);
-                        }
-                        verts.push(ivo::xform(world, pos[vu]));
-                        uv.push(uvs.get(vu).copied().unwrap_or([0.0, 0.0]));
-                        vc.push(cols.get(vu).map_or([0xFF; 4], |c| ivo::bgra_to_rgba(*c)));
-                        if let Some(fr) = &frames {
-                            let f: Frame = ivo::rotate_frame(world, fr.get(vu).map_err(e2s)?);
-                            nrm.push(f.n);
-                            tan.push([f.t[0], f.t[1], f.t[2], f.h]);
-                        }
-                        n
-                    };
+                            sparse.get(&(vi, j)).copied().unwrap_or(u32::MAX)
+                        };
+                        *slot = if existing != u32::MAX {
+                            existing
+                        } else {
+                            let n = verts.len() as u32;
+                            if same {
+                                dense[vu] = n;
+                            } else {
+                                sparse.insert((vi, j), n);
+                            }
+                            verts.push(ivo::xform(world, pos[vu]));
+                            uv.push(uvs.get(vu).copied().unwrap_or([0.0, 0.0]));
+                            vc.push(cols.get(vu).map_or([0xFF; 4], |c| ivo::bgra_to_rgba(*c)));
+                            if let Some(fr) = &frames {
+                                let f: Frame = ivo::rotate_frame(world, fr.get(vu).map_err(e2s)?);
+                                nrm.push(f.n);
+                                tan.push([f.t[0], f.t[1], f.t[2], f.h]);
+                            }
+                            n
+                        };
+                    }
+                    tris.push(tri);
                 }
-                tris.push(tri);
             }
-        }
             Ok(())
         };
         if let Err(e) = fill() {
-            parts.push(RenderGroup { sub: *sub, name_proxy, part: None });
+            parts.push(RenderGroup {
+                sub: *sub,
+                name_proxy,
+                part: None,
+            });
             err = Some(e);
             break;
         }
@@ -771,7 +972,11 @@ fn render_groups(m: &ivo::Mesh, nodes: &[Node], info: &mut Info, with_frames: bo
             part.nrm = nrm; // the file's own tangent frame (ivo::FrameReader), moved with the vertices
             part.tan = tan;
         }
-        parts.push(RenderGroup { sub: *sub, name_proxy, part: Some(part) });
+        parts.push(RenderGroup {
+            sub: *sub,
+            name_proxy,
+            part: Some(part),
+        });
     }
     info.render_tris = Some(ntri);
     info.render_verts = Some(m.n_verts);
@@ -785,7 +990,15 @@ mod tests {
 
     #[test]
     fn proxy_regex_rules() {
-        for s in ["Collision_main", "hull_proxy", "physic_01", "wing_coll", "wing_coll.001", "COLL_x", "x_coll_y"] {
+        for s in [
+            "Collision_main",
+            "hull_proxy",
+            "physic_01",
+            "wing_coll",
+            "wing_coll.001",
+            "COLL_x",
+            "x_coll_y",
+        ] {
             // 'x_coll_y': '_coll' is followed by '_', a word char, so no \b there
             let want = s != "x_coll_y";
             assert_eq!(proxy_match(s), want, "{}", s);
@@ -806,8 +1019,24 @@ mod tests {
             vbox_min: [0.0; 3],
             vbox_max: [0.0; 3],
             vertex_format: 2,
-            subsets: vec![ivo::Subset { mat_id: 0, first_index: 0, num_indices: 3, first_vertex: 0, num_vertices: 3, radius: 0.0, center: [0.0; 3], texel_density: 0.0 }],
-            streams: HashMap::from([(ivo::STREAM_INDEX, ivo::Stream { stride: 2, off: 0, cnt: 0 })]),
+            subsets: vec![ivo::Subset {
+                mat_id: 0,
+                first_index: 0,
+                num_indices: 3,
+                first_vertex: 0,
+                num_vertices: 3,
+                radius: 0.0,
+                center: [0.0; 3],
+                texel_density: 0.0,
+            }],
+            streams: HashMap::from([(
+                ivo::STREAM_INDEX,
+                ivo::Stream {
+                    stride: 2,
+                    off: 0,
+                    cnt: 0,
+                },
+            )]),
         };
         let (groups, err) = render_groups(&mesh, &[], &mut Info::default(), false).unwrap();
         assert!(groups.is_empty() && err.is_none());
@@ -815,7 +1044,9 @@ mod tests {
 
     #[test]
     fn empty_proxy_params_line_is_ignored() {
-        assert!(!props_say_proxy("rotLimit=1\r\nproxyParams=\r\nspringTension=2"));
+        assert!(!props_say_proxy(
+            "rotLimit=1\r\nproxyParams=\r\nspringTension=2"
+        ));
         assert!(props_say_proxy("rotLimit=1\nproxyParams=1"));
         assert!(props_say_proxy("physics"));
     }
@@ -836,7 +1067,10 @@ mod tests {
 
     #[test]
     fn lod_names() {
-        assert_eq!(lod_base("a/b/thing_lod2.cga").as_deref(), Some("a/b/thing.cga"));
+        assert_eq!(
+            lod_base("a/b/thing_lod2.cga").as_deref(),
+            Some("a/b/thing.cga")
+        );
         assert_eq!(lod_base("a/b/thing.cga"), None);
         assert_eq!(lod_base("a/thing_lod.cga"), None);
         assert!(is_lod_stem("x_lod12") && !is_lod_stem("x_lod") && !is_lod_stem("x12"));
@@ -844,7 +1078,10 @@ mod tests {
 
     #[test]
     fn material_names() {
-        assert_eq!(normalise_material_name("/Objects/a/b.mtl").as_deref(), Some("Objects/a/b"));
+        assert_eq!(
+            normalise_material_name("/Objects/a/b.mtl").as_deref(),
+            Some("Objects/a/b")
+        );
         assert_eq!(normalise_material_name("b").as_deref(), Some("b"));
         assert_eq!(normalise_material_name(""), None);
     }

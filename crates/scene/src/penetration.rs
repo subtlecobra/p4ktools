@@ -53,7 +53,11 @@ fn dot(a: V, b: V) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 fn cross(a: V, b: V) -> V {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 fn d2(a: V, b: V) -> f64 {
     let d = sub(a, b);
@@ -104,7 +108,11 @@ fn closest_segments(p1: V, q1: V, p2: V, q2: V) -> (V, V) {
     let (mut s, mut t);
     if a <= 1e-18 {
         s = 0.0;
-        t = if e <= 1e-18 { 0.0 } else { (f / e).clamp(0.0, 1.0) };
+        t = if e <= 1e-18 {
+            0.0
+        } else {
+            (f / e).clamp(0.0, 1.0)
+        };
     } else {
         let c = dot(u, r);
         if e <= 1e-18 {
@@ -113,7 +121,11 @@ fn closest_segments(p1: V, q1: V, p2: V, q2: V) -> (V, V) {
         } else {
             let b = dot(u, v);
             let den = a * e - b * b;
-            s = if den > 1e-18 { ((b * f - c * e) / den).clamp(0.0, 1.0) } else { 0.0 };
+            s = if den > 1e-18 {
+                ((b * f - c * e) / den).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
             t = (b * s + f) / e;
             if t < 0.0 {
                 t = 0.0;
@@ -189,7 +201,10 @@ struct Box3 {
 
 impl Box3 {
     fn of(tris: &[Tri]) -> Box3 {
-        let mut b = Box3 { lo: [f64::INFINITY; 3], hi: [f64::NEG_INFINITY; 3] };
+        let mut b = Box3 {
+            lo: [f64::INFINITY; 3],
+            hi: [f64::NEG_INFINITY; 3],
+        };
         for p in tris.iter().flatten() {
             for k in 0..3 {
                 b.lo[k] = b.lo[k].min(p[k]);
@@ -203,7 +218,14 @@ impl Box3 {
     }
     /// squared distance to another box (0 when they overlap)
     fn gap2(&self, o: &Box3) -> f64 {
-        (0..3).map(|k| (o.lo[k] - self.hi[k]).max(self.lo[k] - o.hi[k]).max(0.0).powi(2)).sum()
+        (0..3)
+            .map(|k| {
+                (o.lo[k] - self.hi[k])
+                    .max(self.lo[k] - o.hi[k])
+                    .max(0.0)
+                    .powi(2)
+            })
+            .sum()
     }
     fn hit_by(&self, o: V, d: V, max: f64) -> bool {
         let (mut near, mut far) = (0.0f64, max);
@@ -258,13 +280,23 @@ impl Bvh {
         let slice = &mut tris[first..first + n];
         let b = Box3::of(slice);
         let at = nodes.len();
-        nodes.push(Node { b, first, n, right: 0 });
+        nodes.push(Node {
+            b,
+            first,
+            n,
+            right: 0,
+        });
         if n <= LEAF {
             return;
         }
-        let axis = (0..3).max_by(|&i, &j| (b.hi[i] - b.lo[i]).total_cmp(&(b.hi[j] - b.lo[j]))).unwrap_or(0);
+        let axis = (0..3)
+            .max_by(|&i, &j| (b.hi[i] - b.lo[i]).total_cmp(&(b.hi[j] - b.lo[j])))
+            .unwrap_or(0);
         let mid = n / 2;
-        slice.select_nth_unstable_by(mid, |x, y| (x[0][axis] + x[1][axis] + x[2][axis]).total_cmp(&(y[0][axis] + y[1][axis] + y[2][axis])));
+        slice.select_nth_unstable_by(mid, |x, y| {
+            (x[0][axis] + x[1][axis] + x[2][axis])
+                .total_cmp(&(y[0][axis] + y[1][axis] + y[2][axis]))
+        });
         Self::split(tris, first, mid, nodes);
         nodes[at].right = nodes.len();
         Self::split(tris, first + mid, n - mid, nodes);
@@ -314,9 +346,15 @@ impl Bvh {
                 continue;
             }
             let down_x = y.right == 0 || (x.right != 0 && x.b.size() >= y.b.size());
-            let mut kids = if down_x { [(i + 1, j), (x.right, j)] } else { [(i, j + 1), (i, y.right)] };
+            let mut kids = if down_x {
+                [(i + 1, j), (x.right, j)]
+            } else {
+                [(i, j + 1), (i, y.right)]
+            };
             // the nearer pair goes on top of the stack
-            if self.nodes[kids[0].0].b.gap2(&other.nodes[kids[0].1].b) < self.nodes[kids[1].0].b.gap2(&other.nodes[kids[1].1].b) {
+            if self.nodes[kids[0].0].b.gap2(&other.nodes[kids[0].1].b)
+                < self.nodes[kids[1].0].b.gap2(&other.nodes[kids[1].1].b)
+            {
                 kids.swap(0, 1);
             }
             stack.extend(kids);
@@ -327,7 +365,11 @@ impl Bvh {
     /// Farthest `t` where the ray `o + t d` hits the soup, 0 when it hits nothing; gives up as soon as it has one `>= limit`.
     pub fn farthest(&self, o: V, d: V, limit: f64) -> f64 {
         let mut best = 0.0f64;
-        let mut stack = if self.is_empty() { vec![] } else { vec![0usize] };
+        let mut stack = if self.is_empty() {
+            vec![]
+        } else {
+            vec![0usize]
+        };
         while let Some(i) = stack.pop() {
             let x = &self.nodes[i];
             if !x.b.hit_by(o, d, f64::INFINITY) {
@@ -350,7 +392,11 @@ impl Bvh {
     /// Nearest `t` where the ray `o + t d` hits the soup.
     pub fn raycast(&self, o: V, d: V) -> Option<f64> {
         let mut best = f64::INFINITY;
-        let mut stack = if self.is_empty() { vec![] } else { vec![0usize] };
+        let mut stack = if self.is_empty() {
+            vec![]
+        } else {
+            vec![0usize]
+        };
         while let Some(i) = stack.pop() {
             let x = &self.nodes[i];
             if !x.b.hit_by(o, d, best) {
@@ -372,7 +418,10 @@ impl Bvh {
 
 /// Up to `n` points of the surface of `tris` (corners and centres), spread out: each is the one farthest from those already taken.
 fn spread(tris: &[Tri], n: usize) -> Vec<V> {
-    let all: Vec<V> = tris.iter().flat_map(|t| [t[0], t[1], t[2], mul(add(add(t[0], t[1]), t[2]), 1.0 / 3.0)]).collect();
+    let all: Vec<V> = tris
+        .iter()
+        .flat_map(|t| [t[0], t[1], t[2], mul(add(add(t[0], t[1]), t[2]), 1.0 / 3.0)])
+        .collect();
     let mut gap = vec![f64::INFINITY; all.len()];
     let mut out = vec![];
     let mut next = 0;
@@ -424,11 +473,21 @@ pub fn ship_weapons(stats: &ItemStats, pool: &[PoolItem]) -> Vec<PenWeapon> {
         if lc.contains("template") || lc.contains("_test") || lc.contains("test_") {
             continue;
         }
-        let Some(data) = stats.record(&it.cls, 14) else { continue };
+        let Some(data) = stats.record(&it.cls, 14) else {
+            continue;
+        };
         let mut cont = comp(&data, "SAmmoContainerComponentParams").clone();
         if !truthy(&cont) {
-            let mag = stats.rref(g(comp(&data, "SCItemWeaponComponentParams"), "ammoContainerRecord"), 6);
-            cont = mag.map_or(Value::Null, |m| comp(&m, "SAmmoContainerComponentParams").clone());
+            let mag = stats.rref(
+                g(
+                    comp(&data, "SCItemWeaponComponentParams"),
+                    "ammoContainerRecord",
+                ),
+                6,
+            );
+            cont = mag.map_or(Value::Null, |m| {
+                comp(&m, "SAmmoContainerComponentParams").clone()
+            });
         }
         let Some(ammo) = stats.rref(g(&cont, "ammoParamsRecord"), 14) else {
             continue;
@@ -436,31 +495,57 @@ pub fn ship_weapons(stats: &ItemStats, pool: &[PoolItem]) -> Vec<PenWeapon> {
         let proj = g(&ammo, "projectileParams");
         let pen = g(proj, "penetrationParams");
         let num = |k: &str| g(pen, k).as_f64().unwrap_or(0.0);
-        let (distance, near, far) = (num("basePenetrationDistance"), num("nearRadius"), num("farRadius"));
+        let (distance, near, far) = (
+            num("basePenetrationDistance"),
+            num("nearRadius"),
+            num("farRadius"),
+        );
         if distance <= 0.0 {
             // nothing is damaged past the entry point
             continue;
         }
-        let name = stats.identity(&it.cls)["name"].as_str().unwrap_or(&it.cls).to_string();
-        let w = PenWeapon { cls: it.cls.clone(), name, size: it.size, distance, near, far, damage: per_type(&damage(g(proj, "damage"))) };
+        let name = stats.identity(&it.cls)["name"]
+            .as_str()
+            .unwrap_or(&it.cls)
+            .to_string();
+        let w = PenWeapon {
+            cls: it.cls.clone(),
+            name,
+            size: it.size,
+            distance,
+            near,
+            far,
+            damage: per_type(&damage(g(proj, "damage"))),
+        };
         if w.damage.iter().all(|&d| d <= 0.0) {
             continue; // a type without hit damage has no penetration depth
         }
         if !out.iter().any(|o| {
-            o.name == w.name && o.size == w.size && o.distance == w.distance && o.near == w.near && o.far == w.far && o.damage == w.damage
+            o.name == w.name
+                && o.size == w.size
+                && o.distance == w.distance
+                && o.near == w.near
+                && o.far == w.far
+                && o.damage == w.damage
         }) {
             out.push(w);
         }
     }
-    out.sort_by(|a, b| b.distance.total_cmp(&a.distance).then_with(|| a.name.cmp(&b.name)));
+    out.sort_by(|a, b| {
+        b.distance
+            .total_cmp(&a.distance)
+            .then_with(|| a.name.cmp(&b.name))
+    });
     out
 }
 
 /// First node of an annotated loadout tree ([`crate::swaps::ShipSwaps::tree`]) whose `type` is `typ` and that holds an item.
 fn node<'v>(nodes: &'v [Value], typ: &str) -> Option<&'v Value> {
     nodes.iter().find_map(|n| {
-        let here = n["type"].as_str() == Some(typ) && n["cls"].as_str().is_some_and(|c| !c.is_empty());
-        here.then_some(n).or_else(|| node(n["children"].as_array().map_or(&[][..], |a| a), typ))
+        let here =
+            n["type"].as_str() == Some(typ) && n["cls"].as_str().is_some_and(|c| !c.is_empty());
+        here.then_some(n)
+            .or_else(|| node(n["children"].as_array().map_or(&[][..], |a| a), typ))
     })
 }
 
@@ -516,17 +601,29 @@ fn place(m: &Mat, v: V) -> V {
 /// stops things (not interaction proxies, shield volumes or no-collide parts); empty when it cannot be read.
 fn model_tris(p4k: &P4k, path: &str, m: &Mat, reg: &mut MatRegistry, solid: bool) -> Vec<Tri> {
     let key = crate::ships::data_key(path);
-    let ext = if key.ends_with(".cga") { ".cga" } else { ".cgf" };
+    let ext = if key.ends_with(".cga") {
+        ".cga"
+    } else {
+        ".cgf"
+    };
     let Some(&i) = p4k.lower_index(ext).map.get(&key) else {
         return vec![];
     };
-    let opts = Options { with_collision: solid, with_frames: false, ..Options::default() };
-    let Ok((_, parts)) = build_scene_named(&GeoSource::new(p4k), &p4k.entries[i].name, &opts, reg) else {
+    let opts = Options {
+        with_collision: solid,
+        with_frames: false,
+        ..Options::default()
+    };
+    let Ok((_, parts)) = build_scene_named(&GeoSource::new(p4k), &p4k.entries[i].name, &opts, reg)
+    else {
         return vec![];
     };
     let mut out = vec![];
     let passable = |c: &Option<String>| matches!(c.as_deref(), Some("ip" | "shield" | "nocollide"));
-    for part in parts.iter().filter(|p| p.kind == "render" || (solid && !passable(&p.cls))) {
+    for part in parts
+        .iter()
+        .filter(|p| p.kind == "render" || (solid && !passable(&p.cls)))
+    {
         for t in &part.tris {
             let v = [0, 1, 2].map(|k| part.verts.get(t[k] as usize).map(|&v| place(m, v)));
             if let [Some(a), Some(b), Some(c)] = v {
@@ -545,7 +642,9 @@ impl PenModel {
         cls: &str,
         swaps: Option<&std::collections::HashMap<String, String>>,
     ) -> Result<PenModel, String> {
-        let rec = ships.ship_record(cls).ok_or_else(|| format!("no vehicle component: {cls}"))?;
+        let rec = ships
+            .ship_record(cls)
+            .ok_or_else(|| format!("no vehicle component: {cls}"))?;
         let path = rec.geometry.ok_or("the ship record names no hull model")?;
         let mut reg = MatRegistry::with_options(ships.p4k, 256, true, true);
         reg.items = Some(ships.items as &dyn crate::items::ItemMaterialSource);
@@ -615,14 +714,16 @@ impl PenModel {
         let mut found: Vec<(f64, V, V)> = spread(&mesh.tris, SAMPLES)
             .par_iter()
             .map(|&p| {
-                directions.iter().fold((f64::INFINITY, p, [0.0, 0.0, 1.0]), |best, &u| {
-                    let depth = self.hull.farthest(p, u, best.0);
-                    if depth < best.0 {
-                        (depth, p, u)
-                    } else {
-                        best
-                    }
-                })
+                directions
+                    .iter()
+                    .fold((f64::INFINITY, p, [0.0, 0.0, 1.0]), |best, &u| {
+                        let depth = self.hull.farthest(p, u, best.0);
+                        if depth < best.0 {
+                            (depth, p, u)
+                        } else {
+                            best
+                        }
+                    })
             })
             .collect();
         found.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -632,13 +733,22 @@ impl PenModel {
             .map(|(mut depth, p, mut u)| {
                 let mut step = 0.08;
                 while step > 0.002 && depth > 0.0 {
-                    let side = unit(cross(u, if u[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] }));
+                    let side = unit(cross(
+                        u,
+                        if u[2].abs() < 0.9 {
+                            [0.0, 0.0, 1.0]
+                        } else {
+                            [1.0, 0.0, 0.0]
+                        },
+                    ));
                     let up = cross(u, side);
-                    let better = [side, mul(side, -1.0), up, mul(up, -1.0)].into_iter().find_map(|o| {
-                        let v = unit(add(u, mul(o, step)));
-                        let d = self.hull.farthest(p, v, depth);
-                        (d < depth - 1e-6).then_some((d, v))
-                    });
+                    let better = [side, mul(side, -1.0), up, mul(up, -1.0)]
+                        .into_iter()
+                        .find_map(|o| {
+                            let v = unit(add(u, mul(o, step)));
+                            let d = self.hull.farthest(p, v, depth);
+                            (d < depth - 1e-6).then_some((d, v))
+                        });
                     match better {
                         Some((d, v)) => (depth, u) = (d, v),
                         None => step /= 2.0,
@@ -658,7 +768,10 @@ impl PenModel {
     /// What there is to measure, without measuring: `{components: [{id, cls, name, port, category, size, approx}], categories:
     /// [[id, label]]}`, the categories in the loadout tree's order.
     pub fn list(&self) -> Value {
-        let categories: Vec<Value> = CATEGORIES.iter().map(|(id, label)| json!([id, label])).collect();
+        let categories: Vec<Value> = CATEGORIES
+            .iter()
+            .map(|(id, label)| json!([id, label]))
+            .collect();
         json!({"components": (0..self.components.len()).map(|i| self.describe(i)).collect::<Vec<_>>(), "categories": categories})
     }
 
@@ -688,9 +801,15 @@ mod tests {
 
     #[test]
     fn point_and_ray() {
-        assert_eq!(closest_on_triangle([0.25, 0.25, 2.0], &T), [0.25, 0.25, 0.0]);
+        assert_eq!(
+            closest_on_triangle([0.25, 0.25, 2.0], &T),
+            [0.25, 0.25, 0.0]
+        );
         assert_eq!(closest_on_triangle([-1.0, -1.0, 0.0], &T), [0.0; 3]);
-        assert_eq!(ray_triangle([0.2, 0.2, 5.0], [0.0, 0.0, -1.0], &T), Some(5.0));
+        assert_eq!(
+            ray_triangle([0.2, 0.2, 5.0], [0.0, 0.0, -1.0], &T),
+            Some(5.0)
+        );
         assert_eq!(ray_triangle([2.0, 2.0, 5.0], [0.0, 0.0, -1.0], &T), None);
     }
 
@@ -707,14 +826,30 @@ mod tests {
     #[test]
     fn tree_matches_brute_force() {
         let tri = |x: f64, y: f64, z: f64| [[x, y, z], [x + 0.5, y, z + 0.1], [x, y + 0.5, z]];
-        let a: Vec<Tri> = (0..200).map(|i| tri((i % 20) as f64, (i / 20) as f64, ((i * 7) % 5) as f64 * 0.2)).collect();
-        let b: Vec<Tri> = (0..30).map(|i| tri(3.3 + (i % 6) as f64 * 0.4, 2.1 + (i / 6) as f64 * 0.3, 4.0 + (i % 3) as f64)).collect();
-        let brute = a.iter().flat_map(|x| b.iter().map(move |y| triangle_pair(x, y).0)).fold(f64::INFINITY, f64::min).sqrt();
+        let a: Vec<Tri> = (0..200)
+            .map(|i| tri((i % 20) as f64, (i / 20) as f64, ((i * 7) % 5) as f64 * 0.2))
+            .collect();
+        let b: Vec<Tri> = (0..30)
+            .map(|i| {
+                tri(
+                    3.3 + (i % 6) as f64 * 0.4,
+                    2.1 + (i / 6) as f64 * 0.3,
+                    4.0 + (i % 3) as f64,
+                )
+            })
+            .collect();
+        let brute = a
+            .iter()
+            .flat_map(|x| b.iter().map(move |y| triangle_pair(x, y).0))
+            .fold(f64::INFINITY, f64::min)
+            .sqrt();
         let (ta, tb) = (Bvh::new(a), Bvh::new(b));
         assert!((ta.pair(&tb).unwrap().0 - brute).abs() < 1e-9);
         let (d, p) = ta.closest([0.1, 0.1, 10.0]).unwrap();
         assert!((d2(p, [0.1, 0.1, 10.0]).sqrt() - d).abs() < 1e-9);
-        assert!(ta.raycast([0.1, 0.1, 10.0], [0.0, 0.0, -1.0]).is_some_and(|t| t > 9.0 && t < 10.0));
+        assert!(ta
+            .raycast([0.1, 0.1, 10.0], [0.0, 0.0, -1.0])
+            .is_some_and(|t| t > 9.0 && t < 10.0));
     }
 
     /// an inner box around the component and an outer one with a hole in one face: the depth is to the outer skin, and 0 only along
@@ -729,23 +864,42 @@ mod tests {
                 q[(axis + 2) % 3] = v;
                 q
             };
-            [[p(-h, -h), p(h, -h), p(h, h)], [p(-h, -h), p(h, h), p(-h, h)]]
+            [
+                [p(-h, -h), p(h, -h), p(h, h)],
+                [p(-h, -h), p(h, h), p(-h, h)],
+            ]
         };
-        let cube = |h: f64| (0..3).flat_map(move |a| [-h, h].into_iter().flat_map(move |s| face(a, s, h)));
+        let cube =
+            |h: f64| (0..3).flat_map(move |a| [-h, h].into_iter().flat_map(move |s| face(a, s, h)));
         // outer skin 3 m out, except +x which is 2 m out
-        let outer = (0..3).flat_map(|a| [-3.0, 3.0].into_iter().filter(move |&s| a != 0 || s < 0.0).flat_map(move |s| face(a, s, 3.0)));
+        let outer = (0..3).flat_map(|a| {
+            [-3.0, 3.0]
+                .into_iter()
+                .filter(move |&s| a != 0 || s < 0.0)
+                .flat_map(move |s| face(a, s, 3.0))
+        });
         let hull: Vec<Tri> = cube(1.0).chain(outer).chain(face(0, 2.0, 3.0)).collect();
-        let model = PenModel { hull: Bvh::new(hull), components: vec![] };
+        let model = PenModel {
+            hull: Bvh::new(hull),
+            components: vec![],
+        };
         let part = Bvh::new(vec![[[0.0, 0.0, 0.0]; 3]]);
         let (d, on_hull, _) = model.entry(&part).unwrap();
-        assert!((d - 2.0).abs() < 1e-3 && (on_hull[0] - 2.0).abs() < 1e-3, "{d} {on_hull:?}");
+        assert!(
+            (d - 2.0).abs() < 1e-3 && (on_hull[0] - 2.0).abs() < 1e-3,
+            "{d} {on_hull:?}"
+        );
     }
 
     /// Real archive: the Gladius' power plant sits inside the outer hull, a mounted thruster on it, and guns have penetration numbers.
     #[test]
     fn real_archive_gladius() {
-        let Ok(path) = std::env::var("P4K_PATH") else { return };
-        let Ok(p4k) = P4k::open(std::path::Path::new(&path)) else { return };
+        let Ok(path) = std::env::var("P4K_PATH") else {
+            return;
+        };
+        let Ok(p4k) = P4k::open(std::path::Path::new(&path)) else {
+            return;
+        };
         let Ok(items) = crate::itemmaterials::ItemMaterials::load(&p4k) else {
             return;
         };
@@ -753,28 +907,53 @@ mod tests {
         let ships = Ships::new(&items, &p4k);
         let model = PenModel::build(&ships, &stats, "AEGS_Gladius", None).unwrap();
         let weapons = ship_weapons(&stats, crate::swaps::SwapIndex::new(&items).pool());
-        assert!(weapons.len() > 20 && weapons.iter().all(|w| w.distance > 0.0 && w.damage.iter().sum::<f64>() > 0.0));
+        assert!(
+            weapons.len() > 20
+                && weapons
+                    .iter()
+                    .all(|w| w.distance > 0.0 && w.damage.iter().sum::<f64>() > 0.0)
+        );
         let index = crate::swaps::SwapIndex::new(&items);
-        let tree = crate::swaps::ShipSwaps::new(&items, &stats, &p4k, &index, &ships).tree("AEGS_Gladius", &Default::default());
+        let tree = crate::swaps::ShipSwaps::new(&items, &stats, &p4k, &index, &ships)
+            .tree("AEGS_Gladius", &Default::default());
         let def = defence(&ships, &stats, &tree);
         // a shield lets part of a physical round through and (EMPIRICAL) none of an energy one; the armor has numbers
-        assert!(def["shield"]["absorb"][0][1].as_f64().unwrap() < 1.0, "{def}");
+        assert!(
+            def["shield"]["absorb"][0][1].as_f64().unwrap() < 1.0,
+            "{def}"
+        );
         assert!(def["armor"]["mult"][0].as_f64().unwrap() > 0.0, "{def}");
         let found = model.distances(None);
-        let of = |port: &str| found[model.components.iter().position(|c| c.port == port).unwrap()].0;
+        let of = |port: &str| {
+            found[model
+                .components
+                .iter()
+                .position(|c| c.port == port)
+                .unwrap()]
+            .0
+        };
         assert!(of("hardpoint_power_plant") > 0.1 && of("hardpoint_power_plant") < 1.0);
         assert!(of("hardpoint_thruster_main_left") < 0.01);
         // inner panels touch this one, and the render model alone leaks past them
         let idris = PenModel::build(&ships, &stats, "AEGS_Idris_M", None).unwrap();
-        let at = idris.components.iter().position(|c| c.port == "hardpoint_powerplant_01").unwrap();
+        let at = idris
+            .components
+            .iter()
+            .position(|c| c.port == "hardpoint_powerplant_01")
+            .unwrap();
         let d = idris.distances_of(&[at], None)[0].0;
         assert!(d > 0.15 && d < 0.5, "{d}");
     }
 
     #[test]
     fn damage_by_type_and_loadout_nodes() {
-        assert_eq!(per_type(&[("Energy", 3.0), ("Physical", 1.0)]), [1.0, 3.0, 0.0, 0.0, 0.0, 0.0]);
-        let tree = [json!({"type": "Turret", "cls": "t", "children": [{"type": "Shield", "cls": ""}, {"type": "Shield", "cls": "s"}]})];
+        assert_eq!(
+            per_type(&[("Energy", 3.0), ("Physical", 1.0)]),
+            [1.0, 3.0, 0.0, 0.0, 0.0, 0.0]
+        );
+        let tree = [
+            json!({"type": "Turret", "cls": "t", "children": [{"type": "Shield", "cls": ""}, {"type": "Shield", "cls": "s"}]}),
+        ];
         assert_eq!(node(&tree, "Shield").unwrap()["cls"], "s");
         assert!(node(&tree, "Armor").is_none());
     }

@@ -79,17 +79,34 @@ pub fn texmod(tm: &Element) -> Option<TexMod> {
         out.off = Some(off);
     }
     let rtype = f("TexMod_RotateType", 0.0) as i64;
-    if (rtype == 1 || rtype == 2) && (f("RotateW", 0.0) != 0.0 || (rtype == 2 && f("TexMod_WRotateRate", 0.0) != 0.0)) {
+    if (rtype == 1 || rtype == 2)
+        && (f("RotateW", 0.0) != 0.0 || (rtype == 2 && f("TexMod_WRotateRate", 0.0) != 0.0))
+    {
         out.rot = Some(Rot {
             rtype,
             w: f("RotateW", 0.0),
-            rate: if rtype == 2 { f("TexMod_WRotateRate", 0.0) } else { 0.0 },
-            c: (f("TexMod_URotateCenter", 0.5), f("TexMod_VRotateCenter", 0.5)),
+            rate: if rtype == 2 {
+                f("TexMod_WRotateRate", 0.0)
+            } else {
+                0.0
+            },
+            c: (
+                f("TexMod_URotateCenter", 0.5),
+                f("TexMod_VRotateCenter", 0.5),
+            ),
         });
     }
     let scroll = (
-        if f("TexMod_UOscillatorType", 0.0) as i64 == 2 { f("TexMod_UOscillatorRate", 0.0) } else { 0.0 },
-        if f("TexMod_VOscillatorType", 0.0) as i64 == 2 { f("TexMod_VOscillatorRate", 0.0) } else { 0.0 },
+        if f("TexMod_UOscillatorType", 0.0) as i64 == 2 {
+            f("TexMod_UOscillatorRate", 0.0)
+        } else {
+            0.0
+        },
+        if f("TexMod_VOscillatorType", 0.0) as i64 == 2 {
+            f("TexMod_VOscillatorRate", 0.0)
+        } else {
+            0.0
+        },
     );
     if scroll != (0.0, 0.0) {
         out.scroll = Some(scroll);
@@ -145,7 +162,10 @@ pub struct SubMaterial {
 
 impl SubMaterial {
     pub fn texture(&self, slot: &str) -> Option<&str> {
-        self.textures.iter().find(|(k, _)| k == slot).map(|(_, v)| v.as_str())
+        self.textures
+            .iter()
+            .find(|(k, _)| k == slot)
+            .map(|(_, v)| v.as_str())
     }
 }
 
@@ -153,7 +173,12 @@ impl SubMaterial {
 fn strict_float(m: &Element, key: &str, default: f64) -> Result<f64> {
     match m.get(key) {
         None | Some("") => Ok(default),
-        Some(s) => float_text(s).ok_or_else(|| Error::msg(format!("ValueError: could not convert string to float: '{}'", s))),
+        Some(s) => float_text(s).ok_or_else(|| {
+            Error::msg(format!(
+                "ValueError: could not convert string to float: '{}'",
+                s
+            ))
+        }),
     }
 }
 
@@ -168,7 +193,8 @@ pub fn parse_mtl(data: &[u8]) -> Result<Vec<SubMaterial>> {
     };
     let mut out = Vec::with_capacity(mats.len());
     for m in mats {
-        let (mut tex, mut tiles, mut texmods): (Textures, Tilings, TexMods) = (vec![], vec![], vec![]);
+        let (mut tex, mut tiles, mut texmods): (Textures, Tilings, TexMods) =
+            (vec![], vec![], vec![]);
         fn set<T>(v: &mut Vec<(String, T)>, k: String, val: T) {
             match v.iter_mut().find(|(ek, _)| *ek == k) {
                 Some(slot) => slot.1 = val,
@@ -181,7 +207,11 @@ pub fn parse_mtl(data: &[u8]) -> Result<Vec<SubMaterial>> {
                     let map = el.get("Map").unwrap_or("None").to_string();
                     set(&mut tex, map.clone(), file.to_string());
                     if let Some(tm) = el.find("TexMod") {
-                        set(&mut tiles, map.clone(), (float(tm.get("TileU"), 1.0), float(tm.get("TileV"), 1.0)));
+                        set(
+                            &mut tiles,
+                            map.clone(),
+                            (float(tm.get("TileU"), 1.0), float(tm.get("TileV"), 1.0)),
+                        );
                         if let Some(md) = texmod(tm) {
                             set(&mut texmods, map, md);
                         }
@@ -222,7 +252,10 @@ pub fn parse_mtl(data: &[u8]) -> Result<Vec<SubMaterial>> {
             tiles,
             texmods,
             layers,
-            params: m.find("PublicParams").map(|p| p.attrs.clone()).unwrap_or_default(),
+            params: m
+                .find("PublicParams")
+                .map(|p| p.attrs.clone())
+                .unwrap_or_default(),
             diffuse: floats(m.get("Diffuse"), [1.0; 3]),
             opacity: strict_float(m, "Opacity", 1.0)?,
             emissive: floats(m.get("Emissive"), [0.0; 3]),

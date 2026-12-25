@@ -9,9 +9,9 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+use p4k::{Entry, P4k};
 use p4k_formats::dds;
 use p4k_formats::png::png_rgba;
-use p4k::{Entry, P4k};
 use regex::Regex;
 use serde_json::Value;
 
@@ -34,7 +34,10 @@ pub fn display_icon(record: &Value) -> String {
 }
 
 fn norm(name: &str) -> String {
-    name.to_lowercase().chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).collect()
+    name.to_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        .collect()
 }
 
 /// Names (lower case, no extension) the wide kill-feed icon of a loadout icon may have: the file name without its `_64` suffix.
@@ -54,11 +57,19 @@ pub struct FeedIndex {
 impl FeedIndex {
     pub fn build(p4k: &P4k) -> FeedIndex {
         let pre = format!("data/{}", FEED_DIR.to_lowercase());
-        let mut idx = FeedIndex { keys: vec![], map: HashMap::new() };
+        let mut idx = FeedIndex {
+            keys: vec![],
+            map: HashMap::new(),
+        };
         for (i, e) in p4k.entries.iter().enumerate() {
             let low = e.name.to_lowercase();
-            if low.starts_with(&pre) && low.ends_with(".dds") && !low.starts_with(&format!("{}game_feed", pre)) {
-                let Some(stem) = e.name.get(pre.len()..e.name.len() - 4) else { continue };
+            if low.starts_with(&pre)
+                && low.ends_with(".dds")
+                && !low.starts_with(&format!("{}game_feed", pre))
+            {
+                let Some(stem) = e.name.get(pre.len()..e.name.len() - 4) else {
+                    continue;
+                };
                 let k = norm(stem);
                 if idx.map.insert(k.clone(), i).is_none() {
                     idx.keys.push(k);
@@ -122,7 +133,10 @@ pub struct WeaponIcons<'a> {
 
 impl<'a> WeaponIcons<'a> {
     pub fn new(p4k: &'a P4k) -> Self {
-        WeaponIcons { p4k, feed: OnceLock::new() }
+        WeaponIcons {
+            p4k,
+            feed: OnceLock::new(),
+        }
     }
 
     pub fn find_feed(&self, icon: &str) -> Option<&'a Entry> {

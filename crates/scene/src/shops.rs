@@ -16,9 +16,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use p4k::P4k;
 use p4k_formats::cryxml::{self, Element};
 use p4k_formats::socpak::{iter_all, SocZip};
-use p4k::P4k;
 use serde_json::{json, Value};
 
 /// One terminal (kiosk) entity of a shop.
@@ -60,7 +60,11 @@ pub struct Shop {
 
 /// `[x, y, z]` of a `Pos` attribute.
 fn pos3(s: Option<&str>) -> [f64; 3] {
-    let v: Vec<f64> = s.unwrap_or("").split(',').filter_map(|t| t.trim().parse().ok()).collect();
+    let v: Vec<f64> = s
+        .unwrap_or("")
+        .split(',')
+        .filter_map(|t| t.trim().parse().ok())
+        .collect();
     if v.len() == 3 {
         [v[0], v[1], v[2]]
     } else {
@@ -85,31 +89,56 @@ pub fn shop_of(container: &str, el: &Element) -> Option<(Shop, Vec<String>, Vec<
     if el.tag != "Entity" || el.get("EntityClass") != Some("SCShop") {
         return None;
     }
-    let comp = iter_all(el).into_iter().find(|e| e.tag == "EntityComponentShop" && e.get("franchise").is_some());
+    let comp = iter_all(el)
+        .into_iter()
+        .find(|e| e.tag == "EntityComponentShop" && e.get("franchise").is_some());
     let shop = Shop {
         container: container.to_string(),
         name: el.get("Name").unwrap_or("").to_string(),
         guid: el.get("EntityCryGUID")?.to_string(),
-        franchise: comp.and_then(|c| c.get("franchise")).filter(|s| !s.is_empty()).map(str::to_string),
-        inv_type: comp.and_then(|c| c.get("shopInventoryType")).unwrap_or("").to_string(),
+        franchise: comp
+            .and_then(|c| c.get("franchise"))
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        inv_type: comp
+            .and_then(|c| c.get("shopInventoryType"))
+            .unwrap_or("")
+            .to_string(),
         pos: pos3(el.get("Pos")),
         ..Default::default()
     };
-    Some((shop, guid_list(el, "ShopKioskGUIDs", "ShopKioskGUID"), guid_list(el, "ShopRackGUIDs", "ShopRackGUID")))
+    Some((
+        shop,
+        guid_list(el, "ShopKioskGUIDs", "ShopKioskGUID"),
+        guid_list(el, "ShopRackGUIDs", "ShopRackGUID"),
+    ))
 }
 
 /// A kiosk entity.
 pub fn kiosk_of(el: &Element) -> Kiosk {
     let all = iter_all(el);
-    let attr = |tag: &str, key: &str| all.iter().find(|e| e.tag == tag).and_then(|e| e.get(key)).filter(|s| !s.is_empty()).map(str::to_string);
-    let mut providers: Vec<String> = all.iter().filter(|e| e.tag.starts_with("EntityComponent") && e.tag.contains("Provider")).map(|e| e.tag.clone()).collect();
+    let attr = |tag: &str, key: &str| {
+        all.iter()
+            .find(|e| e.tag == tag)
+            .and_then(|e| e.get(key))
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let mut providers: Vec<String> = all
+        .iter()
+        .filter(|e| e.tag.starts_with("EntityComponent") && e.tag.contains("Provider"))
+        .map(|e| e.tag.clone())
+        .collect();
     providers.dedup();
     Kiosk {
         guid: el.get("EntityCryGUID").unwrap_or("").to_string(),
         name: el.get("Name").unwrap_or("").to_string(),
         cls: el.get("EntityClass").unwrap_or("").to_string(),
         brand: attr("EntityComponentShoppingProvider", "brand"),
-        vehicle_usage: attr("EntityComponentPurchasableVehicleProvider", "vehicleUsageTypes"),
+        vehicle_usage: attr(
+            "EntityComponentPurchasableVehicleProvider",
+            "vehicleUsageTypes",
+        ),
         providers,
     }
 }
@@ -118,29 +147,54 @@ pub fn kiosk_of(el: &Element) -> Kiosk {
 pub fn rack_of(el: &Element) -> Rack {
     let mut ports = vec![];
     for p in iter_all(el).into_iter().filter(|e| e.tag == "SItemPortDef") {
-        let size = format!("S{}-{}", p.get("MinSize").unwrap_or("?"), p.get("MaxSize").unwrap_or("?"));
-        for t in iter_all(p).into_iter().filter(|e| e.tag == "SItemPortDefTypes") {
-            let subs: Vec<&str> = iter_all(t).into_iter().filter(|e| e.tag == "enum").filter_map(|e| e.get("value")).collect();
+        let size = format!(
+            "S{}-{}",
+            p.get("MinSize").unwrap_or("?"),
+            p.get("MaxSize").unwrap_or("?")
+        );
+        for t in iter_all(p)
+            .into_iter()
+            .filter(|e| e.tag == "SItemPortDefTypes")
+        {
+            let subs: Vec<&str> = iter_all(t)
+                .into_iter()
+                .filter(|e| e.tag == "enum")
+                .filter_map(|e| e.get("value"))
+                .collect();
             let ty = t.get("Type").unwrap_or("?");
-            ports.push(if subs.is_empty() { format!("{} {}", ty, size) } else { format!("{}/{} {}", ty, subs.join(","), size) });
+            ports.push(if subs.is_empty() {
+                format!("{} {}", ty, size)
+            } else {
+                format!("{}/{} {}", ty, subs.join(","), size)
+            });
         }
     }
-    Rack { guid: el.get("EntityCryGUID").unwrap_or("").to_string(), ports }
+    Rack {
+        guid: el.get("EntityCryGUID").unwrap_or("").to_string(),
+        ports,
+    }
 }
 
 /// Shops of one parsed entity document (a `.soc` `<Entities>` root or one `entdata` entity), with kiosks and racks filled from the same document.
 pub fn shops_in(container: &str, root: &Element) -> Vec<Shop> {
     let all = iter_all(root);
-    let heads: Vec<(Shop, Vec<String>, Vec<String>)> = all.iter().filter_map(|e| shop_of(container, e)).collect();
+    let heads: Vec<(Shop, Vec<String>, Vec<String>)> =
+        all.iter().filter_map(|e| shop_of(container, e)).collect();
     if heads.is_empty() {
         return vec![];
     }
-    let want: HashSet<&str> = heads.iter().flat_map(|h| h.1.iter().chain(h.2.iter())).map(String::as_str).collect();
+    let want: HashSet<&str> = heads
+        .iter()
+        .flat_map(|h| h.1.iter().chain(h.2.iter()))
+        .map(String::as_str)
+        .collect();
     // an <Entity> carrying only a GUID repeats a full record elsewhere in the document; keep the one with content
     let mut by_guid: HashMap<&str, &Element> = HashMap::new();
     for e in all.iter().filter(|e| e.tag == "Entity") {
         if let Some(g) = e.get("EntityCryGUID").filter(|g| want.contains(g)) {
-            let keep = by_guid.get(g).is_none_or(|o| e.attrs.len() + e.children.len() > o.attrs.len() + o.children.len());
+            let keep = by_guid.get(g).is_none_or(|o| {
+                e.attrs.len() + e.children.len() > o.attrs.len() + o.children.len()
+            });
             if keep {
                 by_guid.insert(g, e);
             }
@@ -169,16 +223,24 @@ pub fn shops_in(container: &str, root: &Element) -> Vec<Shop> {
 /// Every shop of every container of the archive (reads each container once; a `.soc` / entity file is only parsed when it mentions `SCShop`).
 pub fn scan(p4k: &P4k) -> Vec<Shop> {
     let mut out = vec![];
-    for e in p4k.entries.iter().filter(|e| e.name.to_lowercase().ends_with(".socpak") && e.name.contains("ObjectContainers")) {
+    for e in p4k.entries.iter().filter(|e| {
+        e.name.to_lowercase().ends_with(".socpak") && e.name.contains("ObjectContainers")
+    }) {
         let Ok(data) = p4k.read(e) else { continue };
         let Ok(z) = SocZip::open(&data) else { continue };
-        let names: Vec<String> = z.namelist().filter(|n| n.ends_with(".soc") || (n.ends_with(".entxml") && n.contains("entdata"))).map(String::from).collect();
+        let names: Vec<String> = z
+            .namelist()
+            .filter(|n| n.ends_with(".soc") || (n.ends_with(".entxml") && n.contains("entdata")))
+            .map(String::from)
+            .collect();
         for n in names {
             let Ok(b) = z.read(&n) else { continue };
             if memchr::memmem::find(&b, b"SCShop").is_none() {
                 continue;
             }
-            let Some(o) = memchr::memmem::find(&b, b"CryXmlB") else { continue };
+            let Some(o) = memchr::memmem::find(&b, b"CryXmlB") else {
+                continue;
+            };
             if let Ok(root) = cryxml::parse(&b[o..]) {
                 out.extend(shops_in(&e.name, &root));
             }
@@ -221,17 +283,50 @@ fn num(v: &Value, k: &str) -> f64 {
 /// Parses an inventory document: either `{ShopID, Collection: {Inventory}}` or `{Inventory}`.
 pub fn parse_inventory(file: &str, data: &[u8]) -> Option<Inventory> {
     let v: Value = serde_json::from_slice(data).ok()?;
-    let inv = v.get("Collection").and_then(|c| c.get("Inventory")).or_else(|| v.get("Inventory"))?.as_array()?;
-    let shop_ids = v.get("ShopID").and_then(Value::as_str).unwrap_or("").split(',').map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect();
+    let inv = v
+        .get("Collection")
+        .and_then(|c| c.get("Inventory"))
+        .or_else(|| v.get("Inventory"))?
+        .as_array()?;
+    let shop_ids = v
+        .get("ShopID")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .split(',')
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
     let entries = inv
         .iter()
         .filter_map(|e| {
-            let id = e.get("ID")?.get("ID")?.as_array()?.first()?.as_str()?.to_lowercase();
-            let rental = e.get("RentalOfferings").and_then(Value::as_array).cloned().unwrap_or_default();
-            Some(Entry { id, buy: num(e, "BuyPrice"), sell: num(e, "SellPrice"), cur: num(e, "CurrentInventory"), max: num(e, "MaxInventory"), rentals: rental.len(), rental })
+            let id = e
+                .get("ID")?
+                .get("ID")?
+                .as_array()?
+                .first()?
+                .as_str()?
+                .to_lowercase();
+            let rental = e
+                .get("RentalOfferings")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            Some(Entry {
+                id,
+                buy: num(e, "BuyPrice"),
+                sell: num(e, "SellPrice"),
+                cur: num(e, "CurrentInventory"),
+                max: num(e, "MaxInventory"),
+                rentals: rental.len(),
+                rental,
+            })
         })
         .collect();
-    Some(Inventory { file: file.to_string(), shop_ids, entries })
+    Some(Inventory {
+        file: file.to_string(),
+        shop_ids,
+        entries,
+    })
 }
 
 /// All `Data/Scripts/ShopInventories/*.json` of the archive.
@@ -242,7 +337,13 @@ pub fn read_inventories(p4k: &P4k) -> Vec<Inventory> {
         n.starts_with("data/scripts/shopinventories/") && n.ends_with(".json")
     }) {
         let Ok(d) = p4k.read(e) else { continue };
-        let stem = e.name.rsplit('/').next().unwrap_or(&e.name).trim_end_matches(".json").to_string();
+        let stem = e
+            .name
+            .rsplit('/')
+            .next()
+            .unwrap_or(&e.name)
+            .trim_end_matches(".json")
+            .to_string();
         if let Some(i) = parse_inventory(&stem, &d) {
             out.push(i);
         }
@@ -255,8 +356,15 @@ pub fn read_inventories(p4k: &P4k) -> Vec<Inventory> {
 /// (`GrimHex` and `Grimhex` must agree).  INFERRED: the two names are authored by hand in different places; checked on the data,
 /// where the equal keys are the same place every time.
 pub fn name_key(name: &str) -> String {
-    let mut toks: Vec<String> = name.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()).map(String::from).collect();
-    toks.retain(|t| !matches!(t.as_str(), "scshop" | "inv" | "entity") && !t.chars().all(|c| c.is_ascii_digit()));
+    let mut toks: Vec<String> = name
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .map(String::from)
+        .collect();
+    toks.retain(|t| {
+        !matches!(t.as_str(), "scshop" | "inv" | "entity") && !t.chars().all(|c| c.is_ascii_digit())
+    });
     toks.sort();
     toks.dedup();
     toks.join("_")
@@ -279,7 +387,11 @@ pub enum Via {
 /// 2. an inventory with no name match is tied by its `ShopID` to a shop only when it is the single such inventory claiming that shop and no
 ///    name-matched inventory claims the shop (`Via::Guid`); a shop claimed by several unnamed inventories stays without one (ambiguous).
 pub fn link(shops: &[Shop], invs: &[Inventory]) -> Vec<(usize, usize, Via)> {
-    let by_guid: HashMap<&str, usize> = shops.iter().enumerate().map(|(i, s)| (s.guid.as_str(), i)).collect();
+    let by_guid: HashMap<&str, usize> = shops
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.guid.as_str(), i))
+        .collect();
     let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
     for (i, s) in shops.iter().enumerate() {
         by_name.entry(name_key(&s.name)).or_default().push(i);
@@ -310,7 +422,11 @@ pub fn link(shops: &[Shop], invs: &[Inventory]) -> Vec<(usize, usize, Via)> {
             }
         }
     }
-    let mut guid_links: Vec<(usize, usize, Via)> = claims.into_iter().filter(|(si, c)| c.len() == 1 && !named_shops.contains(si)).map(|(si, c)| (c[0], si, Via::Guid)).collect();
+    let mut guid_links: Vec<(usize, usize, Via)> = claims
+        .into_iter()
+        .filter(|(si, c)| c.len() == 1 && !named_shops.contains(si))
+        .map(|(si, c)| (c[0], si, Via::Guid))
+        .collect();
     guid_links.sort();
     out.extend(guid_links);
     out
@@ -327,7 +443,9 @@ pub fn summary(shops: &[Shop]) -> Value {
         containers.insert(s.container.clone());
         for k in &s.kiosks {
             *kcls.entry(k.cls.clone()).or_default() += 1;
-            *usage.entry(k.vehicle_usage.clone().unwrap_or_default()).or_default() += 1;
+            *usage
+                .entry(k.vehicle_usage.clone().unwrap_or_default())
+                .or_default() += 1;
         }
     }
     json!({"shops": shops.len(), "containers": containers.len(), "inventory_types": types, "kiosk_classes": kcls, "vehicle_usage": usage})
@@ -338,44 +456,114 @@ mod tests {
     use super::*;
 
     fn el(tag: &str, attrs: &[(&str, &str)], children: Vec<Element>) -> Element {
-        Element { tag: tag.into(), attrs: attrs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), text: String::new(), children }
+        Element {
+            tag: tag.into(),
+            attrs: attrs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            text: String::new(),
+            children,
+        }
     }
 
     fn doc() -> Element {
         let shop = el(
             "Entity",
-            &[("Name", "SCShop_X"), ("EntityClass", "SCShop"), ("EntityCryGUID", "s1"), ("Pos", "1,2,3")],
+            &[
+                ("Name", "SCShop_X"),
+                ("EntityClass", "SCShop"),
+                ("EntityCryGUID", "s1"),
+                ("Pos", "1,2,3"),
+            ],
             vec![
-                el("PropertiesDataCore", &[], vec![el("EntityComponentShop", &[("franchise", "f1"), ("shopInventoryType", "ITEM")], vec![])]),
+                el(
+                    "PropertiesDataCore",
+                    &[],
+                    vec![el(
+                        "EntityComponentShop",
+                        &[("franchise", "f1"), ("shopInventoryType", "ITEM")],
+                        vec![],
+                    )],
+                ),
                 el(
                     "EntityComponentShop",
                     &[],
                     vec![
-                        el("ShopRackGUIDs", &[], vec![el("ShopRackGUID", &[("entityCryGUID", "r1")], vec![])]),
-                        el("ShopKioskGUIDs", &[], vec![el("ShopKioskGUID", &[("entityCryGUID", "k1")], vec![]), el("ShopKioskGUID", &[("entityCryGUID", "k2")], vec![])]),
+                        el(
+                            "ShopRackGUIDs",
+                            &[],
+                            vec![el("ShopRackGUID", &[("entityCryGUID", "r1")], vec![])],
+                        ),
+                        el(
+                            "ShopKioskGUIDs",
+                            &[],
+                            vec![
+                                el("ShopKioskGUID", &[("entityCryGUID", "k1")], vec![]),
+                                el("ShopKioskGUID", &[("entityCryGUID", "k2")], vec![]),
+                            ],
+                        ),
                     ],
                 ),
             ],
         );
         let kiosk = el(
             "Entity",
-            &[("Name", "ShopKiosk-1"), ("EntityClass", "ShopKiosk"), ("EntityCryGUID", "k1")],
+            &[
+                ("Name", "ShopKiosk-1"),
+                ("EntityClass", "ShopKiosk"),
+                ("EntityCryGUID", "k1"),
+            ],
             vec![
-                el("EntityComponentPurchasableVehicleProvider", &[("vehicleUsageTypes", "Rent")], vec![]),
-                el("EntityComponentShoppingProvider", &[("brand", "b1")], vec![]),
+                el(
+                    "EntityComponentPurchasableVehicleProvider",
+                    &[("vehicleUsageTypes", "Rent")],
+                    vec![],
+                ),
+                el(
+                    "EntityComponentShoppingProvider",
+                    &[("brand", "b1")],
+                    vec![],
+                ),
             ],
         );
         let bare = el("Entity", &[("EntityCryGUID", "k1")], vec![]);
         let rack = el(
             "Entity",
-            &[("Name", "rack"), ("EntityClass", "display"), ("EntityCryGUID", "r1")],
+            &[
+                ("Name", "rack"),
+                ("EntityClass", "display"),
+                ("EntityCryGUID", "r1"),
+            ],
             vec![el(
                 "SItemPortDef",
                 &[("MinSize", "2"), ("MaxSize", "3")],
-                vec![el("SItemPortDefTypes", &[("Type", "WeaponGun")], vec![el("SubTypes", &[], vec![el("enum", &[("value", "Gun")], vec![])])])],
+                vec![el(
+                    "SItemPortDefTypes",
+                    &[("Type", "WeaponGun")],
+                    vec![el(
+                        "SubTypes",
+                        &[],
+                        vec![el("enum", &[("value", "Gun")], vec![])],
+                    )],
+                )],
             )],
         );
-        el("Entities", &[], vec![shop, bare, kiosk, rack, el("Entity", &[("EntityClass", "Other"), ("EntityCryGUID", "z")], vec![])])
+        el(
+            "Entities",
+            &[],
+            vec![
+                shop,
+                bare,
+                kiosk,
+                rack,
+                el(
+                    "Entity",
+                    &[("EntityClass", "Other"), ("EntityCryGUID", "z")],
+                    vec![],
+                ),
+            ],
+        )
     }
 
     #[test]
@@ -383,7 +571,15 @@ mod tests {
         let shops = shops_in("Data/ObjectContainers/a.socpak", &doc());
         assert_eq!(shops.len(), 1);
         let s = &shops[0];
-        assert_eq!((s.guid.as_str(), s.franchise.as_deref(), s.inv_type.as_str(), s.pos), ("s1", Some("f1"), "ITEM", [1.0, 2.0, 3.0]));
+        assert_eq!(
+            (
+                s.guid.as_str(),
+                s.franchise.as_deref(),
+                s.inv_type.as_str(),
+                s.pos
+            ),
+            ("s1", Some("f1"), "ITEM", [1.0, 2.0, 3.0])
+        );
         assert_eq!(s.kiosks.len(), 1);
         assert_eq!(s.kiosks[0].cls, "ShopKiosk");
         assert_eq!(s.kiosks[0].brand.as_deref(), Some("b1"));
@@ -394,35 +590,76 @@ mod tests {
 
     #[test]
     fn name_keys_ignore_order_markers_and_numbers() {
-        assert_eq!(name_key("SCShop_Mining_Levski"), name_key("Inv_Mining_Levski"));
+        assert_eq!(
+            name_key("SCShop_Mining_Levski"),
+            name_key("Inv_Mining_Levski")
+        );
         assert_eq!(name_key("SCShop_Levski-001"), "levski");
-        assert_eq!(name_key("Inv_TeachsShipShop_Levski"), "levski_teachsshipshop");
+        assert_eq!(
+            name_key("Inv_TeachsShipShop_Levski"),
+            "levski_teachsshipshop"
+        );
         assert_eq!(name_key("Levski_Mining"), name_key("SCShop_Mining_Levski"));
-        assert_eq!(name_key("Inv_Skutters_Grimhex"), name_key("SCShop_Skutters_GrimHex"));
+        assert_eq!(
+            name_key("Inv_Skutters_Grimhex"),
+            name_key("SCShop_Skutters_GrimHex")
+        );
     }
 
     #[test]
     fn links_by_name_then_unshared_guid() {
-        let sh = |n: &str, g: &str| Shop { name: n.into(), guid: g.into(), ..Default::default() };
-        let shops = vec![sh("SCShop_A_X", "g1"), sh("SCShop_B_X", "g2"), sh("SCShop_B_X-002", "g3"), sh("SCShop_C", "g4"), sh("SCShop_D", "g5"), sh("SCShop_E", "g6")];
-        let inv = |f: &str, ids: &[&str]| Inventory { file: f.into(), shop_ids: ids.iter().map(|s| s.to_string()).collect(), entries: vec![] };
+        let sh = |n: &str, g: &str| Shop {
+            name: n.into(),
+            guid: g.into(),
+            ..Default::default()
+        };
+        let shops = vec![
+            sh("SCShop_A_X", "g1"),
+            sh("SCShop_B_X", "g2"),
+            sh("SCShop_B_X-002", "g3"),
+            sh("SCShop_C", "g4"),
+            sh("SCShop_D", "g5"),
+            sh("SCShop_E", "g6"),
+        ];
+        let inv = |f: &str, ids: &[&str]| Inventory {
+            file: f.into(),
+            shop_ids: ids.iter().map(|s| s.to_string()).collect(),
+            entries: vec![],
+        };
         let invs = vec![
-            inv("Inv_Z", &["root", "g1"]),        // sole unnamed claimant of g1: tied by guid
-            inv("Inv_B_X", &["g1"]),              // name match to both B shops; its ShopID is ignored
-            inv("Inv_Q", &["nope"]),              // nothing
-            inv("Inv_", &[]),                     // empty key
-            inv("Inv_Copy1", &["g4", "g5"]),      // g4 and g5 are claimed by two unnamed inventories: ambiguous
+            inv("Inv_Z", &["root", "g1"]), // sole unnamed claimant of g1: tied by guid
+            inv("Inv_B_X", &["g1"]),       // name match to both B shops; its ShopID is ignored
+            inv("Inv_Q", &["nope"]),       // nothing
+            inv("Inv_", &[]),              // empty key
+            inv("Inv_Copy1", &["g4", "g5"]), // g4 and g5 are claimed by two unnamed inventories: ambiguous
             inv("Inv_Copy2", &["g4"]),
             inv("Inv_Own", &["g6"]),
-            inv("Inv_E", &["g4"]),                // name matches SCShop_E (g6), not g4
+            inv("Inv_E", &["g4"]), // name matches SCShop_E (g6), not g4
         ];
         let l = link(&shops, &invs);
-        assert_eq!(l, vec![(1, 1, Via::Name), (1, 2, Via::Name), (7, 5, Via::Name), (0, 0, Via::Guid), (4, 4, Via::Guid)]);
+        assert_eq!(
+            l,
+            vec![
+                (1, 1, Via::Name),
+                (1, 2, Via::Name),
+                (7, 5, Via::Name),
+                (0, 0, Via::Guid),
+                (4, 4, Via::Guid)
+            ]
+        );
     }
 
     #[test]
     fn non_shop_documents_give_nothing() {
-        assert!(shops_in("x", &el("Entities", &[], vec![el("Entity", &[("EntityClass", "Other")], vec![])])).is_empty());
+        assert!(shops_in(
+            "x",
+            &el(
+                "Entities",
+                &[],
+                vec![el("Entity", &[("EntityClass", "Other")], vec![])]
+            )
+        )
+        .is_empty());
     }
 
     #[test]
@@ -430,7 +667,14 @@ mod tests {
         let a = br#"{"ShopID":"AA-1, bb-2","Collection":{"Inventory":[{"ID":{"ID":["G1"]},"BuyPrice":10.5,"SellPrice":0,"CurrentInventory":3,"MaxInventory":9,"RentalOfferings":[{"x":1}]}]}}"#;
         let i = parse_inventory("Inv_A", a).unwrap();
         assert_eq!(i.shop_ids, vec!["aa-1", "bb-2"]);
-        assert_eq!((i.entries[0].id.as_str(), i.entries[0].buy, i.entries[0].rentals), ("g1", 10.5, 1));
+        assert_eq!(
+            (
+                i.entries[0].id.as_str(),
+                i.entries[0].buy,
+                i.entries[0].rentals
+            ),
+            ("g1", 10.5, 1)
+        );
         let b = br#"{"Inventory":[{"ID":{"ID":["g2"]},"BuyPrice":0,"SellPrice":2}]}"#;
         let j = parse_inventory("Inv_B", b).unwrap();
         assert!(j.shop_ids.is_empty());

@@ -49,10 +49,17 @@ impl<'a> SocZip<'a> {
     pub fn open(data: &'a [u8]) -> Result<SocZip<'a>> {
         let bad = |s: &str| Error::msg(format!("BadZipFile: {}", s));
         let tail_start = data.len().saturating_sub(65_557);
-        let eocd = data[tail_start..].windows(4).rposition(|w| w == b"PK\x05\x06").map(|p| p + tail_start).ok_or_else(|| bad("File is not a zip file"))?;
+        let eocd = data[tail_start..]
+            .windows(4)
+            .rposition(|w| w == b"PK\x05\x06")
+            .map(|p| p + tail_start)
+            .ok_or_else(|| bad("File is not a zip file"))?;
         let mut count = u16_at(data, eocd + 10)? as u64;
         let mut cd_off = u32_at(data, eocd + 16)? as u64;
-        if (count == 0xFFFF || cd_off == 0xFFFF_FFFF) && eocd >= 20 && &data[eocd - 20..eocd - 16] == b"PK\x06\x07" {
+        if (count == 0xFFFF || cd_off == 0xFFFF_FFFF)
+            && eocd >= 20
+            && &data[eocd - 20..eocd - 16] == b"PK\x06\x07"
+        {
             let z64 = u64_at(data, eocd - 20 + 8)? as usize;
             if data.get(z64..z64 + 4) != Some(b"PK\x06\x06") {
                 return Err(bad("bad zip64 end of central directory"));
@@ -73,9 +80,13 @@ impl<'a> SocZip<'a> {
             let elen = u16_at(data, p + 30)? as usize;
             let clen = u16_at(data, p + 32)? as usize;
             let mut offset = u32_at(data, p + 42)? as u64;
-            let name_b = data.get(p + 46..p + 46 + nlen).ok_or_else(|| bad("truncated central directory"))?;
+            let name_b = data
+                .get(p + 46..p + 46 + nlen)
+                .ok_or_else(|| bad("truncated central directory"))?;
             let name = String::from_utf8_lossy(name_b).into_owned();
-            let extra = data.get(p + 46 + nlen..p + 46 + nlen + elen).ok_or_else(|| bad("truncated central directory"))?;
+            let extra = data
+                .get(p + 46 + nlen..p + 46 + nlen + elen)
+                .ok_or_else(|| bad("truncated central directory"))?;
             let mut q = 0;
             while q + 4 <= extra.len() {
                 let id = u16_at(extra, q)?;
@@ -97,11 +108,25 @@ impl<'a> SocZip<'a> {
                 }
                 q += 4 + sz;
             }
-            members.push(Member { name, method, comp, size, offset });
+            members.push(Member {
+                name,
+                method,
+                comp,
+                size,
+                offset,
+            });
             p += 46 + nlen + elen + clen;
         }
-        let by_name = members.iter().enumerate().map(|(i, m)| (m.name.clone(), i)).collect();
-        Ok(SocZip { data, members, by_name })
+        let by_name = members
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (m.name.clone(), i))
+            .collect();
+        Ok(SocZip {
+            data,
+            members,
+            by_name,
+        })
     }
 
     pub fn namelist(&self) -> impl Iterator<Item = &str> {
@@ -114,21 +139,33 @@ impl<'a> SocZip<'a> {
     }
 
     pub fn read(&self, name: &str) -> Result<Vec<u8>> {
-        let m = &self.members[*self.by_name.get(name).ok_or_else(|| Error::msg(format!("KeyError: {}", name)))?];
+        let m = &self.members[*self
+            .by_name
+            .get(name)
+            .ok_or_else(|| Error::msg(format!("KeyError: {}", name)))?];
         let h = m.offset as usize;
         if self.data.get(h..h + 4) != Some(b"PK\x03\x04") {
             return Err(Error::msg("BadZipFile: Bad magic number for file header"));
         }
-        let start = h + 30 + u16_at(self.data, h + 26)? as usize + u16_at(self.data, h + 28)? as usize;
-        let raw = self.data.get(start..start + m.comp as usize).ok_or_else(|| Error::msg("BadZipFile: truncated member"))?;
+        let start =
+            h + 30 + u16_at(self.data, h + 26)? as usize + u16_at(self.data, h + 28)? as usize;
+        let raw = self
+            .data
+            .get(start..start + m.comp as usize)
+            .ok_or_else(|| Error::msg("BadZipFile: truncated member"))?;
         match m.method {
             0 => Ok(raw.to_vec()),
             8 => {
                 let mut out = Vec::with_capacity(m.size as usize);
-                flate2::read::DeflateDecoder::new(raw).read_to_end(&mut out).map_err(|e| Error::msg(format!("zlib.error: {}", e)))?;
+                flate2::read::DeflateDecoder::new(raw)
+                    .read_to_end(&mut out)
+                    .map_err(|e| Error::msg(format!("zlib.error: {}", e)))?;
                 Ok(out)
             }
-            x => Err(Error::msg(format!("NotImplementedError: compression type {}", x))),
+            x => Err(Error::msg(format!(
+                "NotImplementedError: compression type {}",
+                x
+            ))),
         }
     }
 }
@@ -185,7 +222,11 @@ fn find_desc<'a>(el: &'a Element, tag: &str) -> Option<&'a Element> {
 
 /// `el.find(".//a/b")`.
 fn find_desc_child<'a>(el: &'a Element, a: &str, b: &str) -> Option<&'a Element> {
-    iter_all(el).into_iter().skip(1).filter(|e| e.tag == a).find_map(|e| e.find(b))
+    iter_all(el)
+        .into_iter()
+        .skip(1)
+        .filter(|e| e.tag == a)
+        .find_map(|e| e.find(b))
 }
 
 fn vec3(a: [f64; 3]) -> Value {
@@ -204,14 +245,35 @@ pub fn quat_scale_pos_matrix(q: [f64; 4], scale: [f64; 3], pos: [f64; 3]) -> [f6
     y /= n;
     z /= n;
     let r = [
-        [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
-        [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
-        [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
+        [
+            1.0 - 2.0 * (y * y + z * z),
+            2.0 * (x * y - z * w),
+            2.0 * (x * z + y * w),
+        ],
+        [
+            2.0 * (x * y + z * w),
+            1.0 - 2.0 * (x * x + z * z),
+            2.0 * (y * z - x * w),
+        ],
+        [
+            2.0 * (x * z - y * w),
+            2.0 * (y * z + x * w),
+            1.0 - 2.0 * (x * x + y * y),
+        ],
     ];
     [
-        r[0][0] * scale[0], r[0][1] * scale[1], r[0][2] * scale[2], pos[0],
-        r[1][0] * scale[0], r[1][1] * scale[1], r[1][2] * scale[2], pos[1],
-        r[2][0] * scale[0], r[2][1] * scale[1], r[2][2] * scale[2], pos[2],
+        r[0][0] * scale[0],
+        r[0][1] * scale[1],
+        r[0][2] * scale[2],
+        pos[0],
+        r[1][0] * scale[0],
+        r[1][1] * scale[1],
+        r[1][2] * scale[2],
+        pos[1],
+        r[2][0] * scale[0],
+        r[2][1] * scale[1],
+        r[2][2] * scale[2],
+        pos[2],
     ]
 }
 
@@ -222,7 +284,8 @@ pub fn compose(a: &[f64; 12], b: &[f64; 12]) -> [f64; 12] {
         for j in 0..3 {
             out[4 * i + j] = a[4 * i] * b[j] + a[4 * i + 1] * b[4 + j] + a[4 * i + 2] * b[8 + j];
         }
-        out[4 * i + 3] = a[4 * i] * b[3] + a[4 * i + 1] * b[7] + a[4 * i + 2] * b[11] + a[4 * i + 3];
+        out[4 * i + 3] =
+            a[4 * i] * b[3] + a[4 * i + 1] * b[7] + a[4 * i + 2] * b[11] + a[4 * i + 3];
     }
     out
 }
@@ -245,7 +308,9 @@ pub fn light_info(root: &Element) -> Option<Value> {
             let (lo, hi) = (floats::<3>(b.get("Min"))?, floats::<3>(b.get("Max"))?);
             Some(json!({"kind": "lightbox", "box": [vec3(lo), vec3(hi)]}))
         }
-        Some("EnvironmentLight") => Some(json!({"kind": "envlight", "radius": fl_or(root, "Radius", 1.0)})),
+        Some("EnvironmentLight") => {
+            Some(json!({"kind": "envlight", "radius": fl_or(root, "Radius", 1.0)}))
+        }
         _ => None,
     }
 }
@@ -257,7 +322,9 @@ pub fn light_params(root: &Element, radius0: f64) -> Value {
     let mut out = json!({"kind": "light", "guid": root.get("EntityCryGUID"), "type": "None", "radius": radius0, "bulb": 0.0,
         "color": null, "temp": null, "intensity": 1.0, "fov": 90.0, "plane": [1.0, 1.0], "active": true, "flare": false,
         "fogm": 1.0, "att": 1.0, "obj": true, "fog": true, "spec": 1.0, "shadow": false, "shadowNear": 0.0, "shadowDist": 0.0});
-    let Some(comp) = find_desc(root, "EntityComponentLight") else { return out };
+    let Some(comp) = find_desc(root, "EntityComponentLight") else {
+        return out;
+    };
     out["type"] = json!(get_t(comp, "lightType").unwrap_or("None"));
     out["active"] = json!(comp.get("active") != Some("0"));
     out["obj"] = json!(comp.get("affectsObjects") != Some("0"));
@@ -265,7 +332,10 @@ pub fn light_params(root: &Element, radius0: f64) -> Value {
     if let Some(size) = comp.find("sizeParams") {
         out["radius"] = json!(fl_or(size, "lightRadius", radius0));
         out["bulb"] = json!(fl_or(size, "bulbRadius", 0.0));
-        out["plane"] = json!([fl_or(size, "planeWidth", 1.0), fl_or(size, "planeHeight", 1.0)]);
+        out["plane"] = json!([
+            fl_or(size, "planeWidth", 1.0),
+            fl_or(size, "planeHeight", 1.0)
+        ]);
     }
     if let Some(m) = comp.find("miscParams") {
         out["fogm"] = json!(fl_or(m, "fogMultiplier", 1.0));
@@ -285,30 +355,45 @@ pub fn light_params(root: &Element, radius0: f64) -> Value {
             out["temp"] = json!(fl(st, "temperature"));
         }
     }
-    let states: serde_json::Map<String, Value> = LIGHT_STATES.iter().filter_map(|(tag, name)| {
-        let st = comp.find(tag)?;
-        let mut v = json!({"i": fl_or(st, "intensity", 1.0), "st": fl_or(st, "lightStyle", 0.0)});
-        let temp = (comp.get("useTemperature") == Some("1")).then(|| get_t(st, "temperature")).flatten().is_some();
-        match st.find("color") {
-            _ if temp => v["k"] = json!(fl(st, "temperature")),
-            Some(c) => v["c"] = json!([fl_or(c, "r", 0.0), fl_or(c, "g", 0.0), fl_or(c, "b", 0.0)]),
-            None => {}
-        }
-        Some(((*name).to_string(), v))
-    }).collect();
+    let states: serde_json::Map<String, Value> = LIGHT_STATES
+        .iter()
+        .filter_map(|(tag, name)| {
+            let st = comp.find(tag)?;
+            let mut v =
+                json!({"i": fl_or(st, "intensity", 1.0), "st": fl_or(st, "lightStyle", 0.0)});
+            let temp = (comp.get("useTemperature") == Some("1"))
+                .then(|| get_t(st, "temperature"))
+                .flatten()
+                .is_some();
+            match st.find("color") {
+                _ if temp => v["k"] = json!(fl(st, "temperature")),
+                Some(c) => {
+                    v["c"] = json!([fl_or(c, "r", 0.0), fl_or(c, "g", 0.0), fl_or(c, "b", 0.0)])
+                }
+                None => {}
+            }
+            Some(((*name).to_string(), v))
+        })
+        .collect();
     if !states.is_empty() {
         out["states"] = Value::Object(states);
     }
     if let Some(pr) = comp.find("projectorParams") {
         out["fov"] = json!(fl_or(pr, "FOV", 90.0));
     }
-    out["flare"] = json!(comp.find("flareParams").is_some_and(|f| f.get("flareEnabled") == Some("1")));
+    out["flare"] = json!(comp
+        .find("flareParams")
+        .is_some_and(|f| f.get("flareEnabled") == Some("1")));
     out
 }
 
 /// The states a light of a group can be in besides its default, as (element of the light's data, name the manager of a loading
 /// platform gives the state).
-const LIGHT_STATES: [(&str, &str); 3] = [("auxiliaryState", "Auxiliary"), ("emergencyState", "Emergency"), ("cinematicState", "Cinematic")];
+const LIGHT_STATES: [(&str, &str); 3] = [
+    ("auxiliaryState", "Auxiliary"),
+    ("emergencyState", "Emergency"),
+    ("cinematicState", "Cinematic"),
+];
 
 /// The entity classes that hold baked-in lights. The second is hung on another entity (a loading platform) and moves with it.
 pub const LIGHT_GROUP_CLASS: &str = "LightGroup";
@@ -324,7 +409,12 @@ pub fn on_platform(entities: &[Entity], group: &Entity) -> Option<[f64; 12]> {
         return None;
     }
     let parent = &group.attach.as_ref()?.parent;
-    let platform = entities.iter().find(|e| e.cls.as_deref() == Some(LOADING_PLATFORM_CLASS) && e.guid.as_deref().is_some_and(|g| g.eq_ignore_ascii_case(parent)))?;
+    let platform = entities.iter().find(|e| {
+        e.cls.as_deref() == Some(LOADING_PLATFORM_CLASS)
+            && e.guid
+                .as_deref()
+                .is_some_and(|g| g.eq_ignore_ascii_case(parent))
+    })?;
     let mut matrix = group.matrix;
     matrix[11] = platform.matrix[11];
     Some(matrix)
@@ -336,13 +426,19 @@ pub fn on_platform(entities: &[Entity], group: &Entity) -> Option<[f64; 12]> {
 pub fn platform_lights_info(root: &Element) -> Option<Value> {
     let all = iter_all(root);
     let params = all.iter().find(|e| e.tag == "lightGroupParams")?;
-    let group = params.get("lightGroupEntityReference").filter(|g| g.chars().any(|c| c != '0' && c != '-'))?;
-    let refs = all.iter().find(|e| e.tag == "loadingPlatformEntityReferences")?;
+    let group = params
+        .get("lightGroupEntityReference")
+        .filter(|g| g.chars().any(|c| c != '0' && c != '-'))?;
+    let refs = all
+        .iter()
+        .find(|e| e.tag == "loadingPlatformEntityReferences")?;
     let platform = refs.get("loadingPlatform")?;
     let state = |attr: &str, record: &str| params.get(attr).unwrap_or(record).to_string();
-    Some(json!({"group": group.to_lowercase(), "platform": platform.to_lowercase(),
+    Some(
+        json!({"group": group.to_lowercase(), "platform": platform.to_lowercase(),
         "moving": state("platformInTransitLightState", "Auxiliary"), "up": state("platformIdleOpenLightState", "Emergency"),
-        "down": state("platformIdleClosedLightState", "Default")}))
+        "down": state("platformIdleClosedLightState", "Default")}),
+    )
 }
 
 /// The members of a LightGroup entity (`EntityComponentLightGroup/BakedInLights`): each a `Light` or `EnvironmentProbe` record with its own
@@ -351,25 +447,41 @@ pub fn platform_lights_info(root: &Element) -> Option<Value> {
 /// Returns (light JSON, member name, 3x4 matrix relative to the entity).
 pub fn group_lights(root: &Element) -> Vec<(Value, String, [f64; 12])> {
     let mut out = vec![];
-    if !matches!(root.get("EntityClass"), Some(LIGHT_GROUP_CLASS | ATTACHED_LIGHT_GROUP_CLASS)) {
+    if !matches!(
+        root.get("EntityClass"),
+        Some(LIGHT_GROUP_CLASS | ATTACHED_LIGHT_GROUP_CLASS)
+    ) {
         return out;
     }
-    let Some(baked) = iter_all(root).into_iter().find(|e| e.tag == "BakedInLights") else { return out };
+    let Some(baked) = iter_all(root)
+        .into_iter()
+        .find(|e| e.tag == "BakedInLights")
+    else {
+        return out;
+    };
     for m in &baked.children {
         if m.tag != "Light" && m.tag != "EnvironmentProbe" {
             continue;
         }
         let rel = m.find("RelativeXForm").map_or(IDENT, |x| {
-            quat_scale_pos_matrix(floats_or(x.get("rotation"), [1.0, 0.0, 0.0, 0.0]), [1.0; 3], floats_or(x.get("translation"), [0.0; 3]))
+            quat_scale_pos_matrix(
+                floats_or(x.get("rotation"), [1.0, 0.0, 0.0, 0.0]),
+                [1.0; 3],
+                floats_or(x.get("translation"), [0.0; 3]),
+            )
         });
         let name = m.get("Name").unwrap_or("").to_string();
         let v = if m.tag == "Light" {
             light_params(m, 1.0)
         } else {
-            let Some(comp) = find_desc(m, "EntityComponentEnvironmentLight") else { continue };
+            let Some(comp) = find_desc(m, "EntityComponentEnvironmentLight") else {
+                continue;
+            };
             let size = comp.find("sizeParams");
             let st = comp.find("defaultState");
-            let col = st.and_then(|s| s.find("color")).map_or([1.0; 3], |c| [fl_or(c, "r", 1.0), fl_or(c, "g", 1.0), fl_or(c, "b", 1.0)]);
+            let col = st.and_then(|s| s.find("color")).map_or([1.0; 3], |c| {
+                [fl_or(c, "r", 1.0), fl_or(c, "g", 1.0), fl_or(c, "b", 1.0)]
+            });
             json!({"kind": "envprobe", "active": comp.get("active") != Some("0"),
                 "size": [size.map_or(10.0, |s| fl_or(s, "sizeX", 10.0)), size.map_or(10.0, |s| fl_or(s, "sizeY", 10.0)), size.map_or(10.0, |s| fl_or(s, "sizeZ", 10.0))],
                 "global": size.is_some_and(|s| s.get("global") == Some("1")), "intensity": st.map_or(1.0, |s| fl_or(s, "intensity", 1.0)), "color": col,
@@ -391,7 +503,11 @@ fn transform_ls(s: &str) -> [f64; 12] {
         }
         let q = q.split(':').nth(1)?.trim();
         let t = t.split(':').nth(1)?.trim();
-        Some(quat_scale_pos_matrix(floats_or(Some(q), [1.0, 0.0, 0.0, 0.0]), [1.0; 3], floats_or(Some(t), [0.0; 3])))
+        Some(quat_scale_pos_matrix(
+            floats_or(Some(q), [1.0, 0.0, 0.0, 0.0]),
+            [1.0; 3],
+            floats_or(Some(t), [0.0; 3]),
+        ))
     };
     parse().unwrap_or(IDENT)
 }
@@ -430,18 +546,29 @@ pub fn volume_info(root: &Element) -> Option<Value> {
     let cls = root.get("EntityClass")?;
     match cls {
         "AreaBox" | "AreaShape" | "NavigationArea" => {
-            let comp = if cls == "AreaBox" { root.find("AreaBoxComponent") } else { root.find("AreaComponent") };
+            let comp = if cls == "AreaBox" {
+                root.find("AreaBoxComponent")
+            } else {
+                root.find("AreaComponent")
+            };
             let seg = comp?.find("Segment")?;
             let local = transform_ls(seg.get("transform_ls").unwrap_or(""));
             if cls == "AreaBox" && seg.get("Type") == Some("Box") {
-                let (lo, hi) = (floats::<3>(seg.get("BoxMin"))?, floats::<3>(seg.get("BoxMax"))?);
-                return Some(json!({"kind": "areabox", "box": [vec3(lo), vec3(hi)], "local": local}));
+                let (lo, hi) = (
+                    floats::<3>(seg.get("BoxMin"))?,
+                    floats::<3>(seg.get("BoxMax"))?,
+                );
+                return Some(
+                    json!({"kind": "areabox", "box": [vec3(lo), vec3(hi)], "local": local}),
+                );
             }
             if cls != "AreaBox" && seg.get("Type") == Some("Shape") {
                 let pts = points(seg.find("Points"), "Pos", None);
                 let height = get_t(seg, "Height").and_then(float_text).unwrap_or(0.0);
                 return if pts.len() >= 3 {
-                    Some(json!({"kind": if cls == "AreaShape" { "areashape" } else { "navarea" }, "pts": pts, "height": height, "local": local}))
+                    Some(
+                        json!({"kind": if cls == "AreaShape" { "areashape" } else { "navarea" }, "pts": pts, "height": height, "local": local}),
+                    )
                 } else {
                     None
                 };
@@ -454,12 +581,19 @@ pub fn volume_info(root: &Element) -> Option<Value> {
             let seg = root.find("AreaComponent")?.find("Segment")?;
             let local = transform_ls(seg.get("transform_ls").unwrap_or(""));
             if seg.get("Type") == Some("Box") {
-                let (lo, hi) = (floats::<3>(seg.get("BoxMin"))?, floats::<3>(seg.get("BoxMax"))?);
-                return Some(json!({"kind": "areabox", "box": [vec3(lo), vec3(hi)], "local": local}));
+                let (lo, hi) = (
+                    floats::<3>(seg.get("BoxMin"))?,
+                    floats::<3>(seg.get("BoxMax"))?,
+                );
+                return Some(
+                    json!({"kind": "areabox", "box": [vec3(lo), vec3(hi)], "local": local}),
+                );
             }
             let pts = points(seg.find("Points"), "Pos", None);
             if pts.len() >= 3 {
-                Some(json!({"kind": "areashape", "pts": pts, "height": fl(seg, "Height").unwrap_or(0.0), "local": local}))
+                Some(
+                    json!({"kind": "areashape", "pts": pts, "height": fl(seg, "Height").unwrap_or(0.0), "local": local}),
+                )
             } else {
                 None
             }
@@ -467,10 +601,14 @@ pub fn volume_info(root: &Element) -> Option<Value> {
         "LandingArea" | "HangarArea" => {
             // INFERRED: the component's dimensions are the FULL size of a box centred on the entity.
             if let Some(d) = find_desc_child(root, "LandingArea", "dimensions") {
-                return Some(json!({"kind": "sizedbox", "size": [fl_or(d, "x", 1.0), fl_or(d, "y", 1.0), fl_or(d, "z", 1.0)]}));
+                return Some(
+                    json!({"kind": "sizedbox", "size": [fl_or(d, "x", 1.0), fl_or(d, "y", 1.0), fl_or(d, "z", 1.0)]}),
+                );
             }
             let c = find_desc(root, "EntityComponentHangarArea")?;
-            Some(json!({"kind": "sizedbox", "size": [fl_or(c, "xDimension", 1.0), fl_or(c, "yDimension", 1.0), fl_or(c, "zDimension", 1.0)]}))
+            Some(
+                json!({"kind": "sizedbox", "size": [fl_or(c, "xDimension", 1.0), fl_or(c, "yDimension", 1.0), fl_or(c, "zDimension", 1.0)]}),
+            )
         }
         "NavSpline" | "LandingSpline" | "TransitNavSpline" => {
             // EMPIRICAL: <NavSpline><ControlPoint position="x,y,z" .../> in entity space; the control polygon is drawn.
@@ -481,15 +619,20 @@ pub fn volume_info(root: &Element) -> Option<Value> {
                 None
             }
         }
-        "Room" | "ActionArea" => Some(json!({"kind": if cls == "Room" { "room" } else { "actionarea" }, "radius": fl_or(root, "Radius", 0.0)})),
+        "Room" | "ActionArea" => Some(
+            json!({"kind": if cls == "Room" { "room" } else { "actionarea" }, "radius": fl_or(root, "Radius", 0.0)}),
+        ),
         "FogVolume" => {
             // EMPIRICAL: FogVolumeComponentParams/size is the FULL extent; volumeType is unknown, every fog volume is a box.
-            let size = find_desc_child(root, "FogVolume", "size").or_else(|| find_desc(root, "size"))?;
+            let size =
+                find_desc_child(root, "FogVolume", "size").or_else(|| find_desc(root, "size"))?;
             let fp = find_desc(root, "FogVolume").filter(|e| e.get("globalDensity").is_some());
             let g = |k: &str, d: f64| fp.map_or(d, |e| fl_or(e, k, d));
-            Some(json!({"kind": "fog", "size": [fl_or(size, "x", 1.0), fl_or(size, "y", 1.0), fl_or(size, "z", 1.0)],
+            Some(
+                json!({"kind": "fog", "size": [fl_or(size, "x", 1.0), fl_or(size, "y", 1.0), fl_or(size, "z", 1.0)],
                 "dens": g("globalDensity", 1.0), "rs": g("rampStart", 0.0), "re": g("rampEnd", 0.0), "ri": g("rampInfluence", 1.0),
-                "area": fp.is_some_and(|e| e.get("affectsThisAreaOnly") == Some("1"))}))
+                "area": fp.is_some_and(|e| e.get("affectsThisAreaOnly") == Some("1"))}),
+            )
         }
         "RoomConnector" => {
             // EMPIRICAL: defaultAreaBounds x/y/z is the FULL size of the connector box (the entity Radius is half its diagonal); a
@@ -499,20 +642,28 @@ pub fn volume_info(root: &Element) -> Option<Value> {
             let known: f64 = size.iter().flatten().map(|v| v * v).sum();
             let rad = fl_or(root, "Radius", 0.0);
             let miss = size.iter().filter(|v| v.is_none()).count();
-            let fill = if rad != 0.0 { (((2.0 * rad) * (2.0 * rad) - known).max(0.0) / miss.max(1) as f64).powf(0.5) } else { 1.0 };
+            let fill = if rad != 0.0 {
+                (((2.0 * rad) * (2.0 * rad) - known).max(0.0) / miss.max(1) as f64).powf(0.5)
+            } else {
+                1.0
+            };
             for v in size.iter_mut() {
                 if v.is_none() {
                     *v = Some(fill);
                 }
             }
-            let off = find_desc(root, "boundsOffset").map_or([0.0; 3], |o| [fl_or(o, "x", 0.0), fl_or(o, "y", 0.0), fl_or(o, "z", 0.0)]);
+            let off = find_desc(root, "boundsOffset").map_or([0.0; 3], |o| {
+                [fl_or(o, "x", 0.0), fl_or(o, "y", 0.0), fl_or(o, "z", 0.0)]
+            });
             Some(json!({"kind": "roomconnector", "size": size, "offset": off}))
         }
         "LedgeObject" => {
             let gv = root.find("GameVolumeComponent");
             let pts = points(gv, "Pos", Some("Point"));
             if pts.len() >= 2 {
-                Some(json!({"kind": "ledge", "pts": pts, "height": gv.map(|g| fl_or(g, "volumeHeight", 1.0))}))
+                Some(
+                    json!({"kind": "ledge", "pts": pts, "height": gv.map(|g| fl_or(g, "volumeHeight", 1.0))}),
+                )
             } else {
                 None
             }
@@ -540,11 +691,17 @@ pub fn volume_info(root: &Element) -> Option<Value> {
             if pts.len() < 3 {
                 return None;
             }
-            let material = get_t(c, "waterMaterialName").or_else(|| get_t(root, "Material")).unwrap_or("");
-            Some(json!({"kind": "water", "pts": pts, "depth": fl_or(c, "waterVolumeDepth", 0.0), "fog": floats_or(c.get("waterFogColor"), [0.0; 3]),
-                "density": fl_or(c, "waterFogDensity", 0.0), "material": material.replace('\\', "/")}))
+            let material = get_t(c, "waterMaterialName")
+                .or_else(|| get_t(root, "Material"))
+                .unwrap_or("");
+            Some(
+                json!({"kind": "water", "pts": pts, "depth": fl_or(c, "waterVolumeDepth", 0.0), "fog": floats_or(c.get("waterFogColor"), [0.0; 3]),
+                "density": fl_or(c, "waterFogDensity", 0.0), "material": material.replace('\\', "/")}),
+            )
         }
-        "ParticleEffect" | "HarvestableTagPoint" | "AudioTriggerSpot" | "TagPoint" => Some(json!({"kind": "marker", "cls": cls, "members": []})),
+        "ParticleEffect" | "HarvestableTagPoint" | "AudioTriggerSpot" | "TagPoint" => {
+            Some(json!({"kind": "marker", "cls": cls, "members": []}))
+        }
         "ColorGradient" | "SitOnFLoor" | "LightGroup" => {
             let members: Vec<&str> = iter_all(root)
                 .into_iter()
@@ -560,14 +717,23 @@ pub fn volume_info(root: &Element) -> Option<Value> {
 /// GUIDs an entity links to: `<EntityLinks><Link TargetCryGUID=...>`.  EMPIRICAL (Star_Runner base_int_body_main): a wall panel links to its
 /// door's proximity sensor and to the door itself; link names are all 'NewLink', so meaning is read from the class at the other end.
 pub fn entity_links(root: &Element) -> Vec<String> {
-    let Some(l) = root.find("EntityLinks") else { return vec![] };
-    l.children.iter().filter(|c| c.tag == "Link").filter_map(|c| get_t(c, "TargetCryGUID")).map(str::to_owned).collect()
+    let Some(l) = root.find("EntityLinks") else {
+        return vec![];
+    };
+    l.children
+        .iter()
+        .filter(|c| c.tag == "Link")
+        .filter_map(|c| get_t(c, "TargetCryGUID"))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Ladder parameters (`{'height', 'approach_top', 'box'}`) or None without a `LadderComponentParams` element.  EMPIRICAL (888 `Ladder`
 /// entities of 422 containers): only fields the designer changed are present; the entity's AreaComponent box is the trigger volume.
 pub fn ladder_info(root: &Element) -> Option<Value> {
-    let el = iter_all(root).into_iter().find(|e| e.get("__type") == Some("LadderComponentParams"))?;
+    let el = iter_all(root)
+        .into_iter()
+        .find(|e| e.get("__type") == Some("LadderComponentParams"))?;
     let seg = root.find("AreaComponent").and_then(|a| a.find("Segment"));
     let bx = match seg {
         Some(s) if get_t(s, "BoxMin").is_some() => {
@@ -589,9 +755,15 @@ pub struct Attach {
 }
 
 pub fn entity_attachment(root: &Element) -> Option<Attach> {
-    let (parent, target) = (get_t(root, "ParentEntityCryGUID")?, get_t(root, "AttachmentTarget")?);
+    let (parent, target) = (
+        get_t(root, "ParentEntityCryGUID")?,
+        get_t(root, "AttachmentTarget")?,
+    );
     if root.get("AttachmentType") == Some("CharacterBone") {
-        Some(Attach { parent: parent.to_lowercase(), target: target.to_string() })
+        Some(Attach {
+            parent: parent.to_lowercase(),
+            target: target.to_string(),
+        })
     } else {
         None
     }
@@ -674,14 +846,22 @@ fn is_record(g: &&str) -> bool {
 
 /// The screen style an entity element sets for itself (CONFIRMED on the shop containers of a station: the brand style of the shop).
 fn entity_ui_style(root: &Element) -> Option<String> {
-    iter_all(root).into_iter().filter(|e| e.tag == UI_COMPONENT).find_map(|e| e.get(UI_STYLE_ATTR)).filter(is_record).map(str::to_owned)
+    iter_all(root)
+        .into_iter()
+        .filter(|e| e.tag == UI_COMPONENT)
+        .find_map(|e| e.get(UI_STYLE_ATTR))
+        .filter(is_record)
+        .map(str::to_owned)
 }
 
 /// The canvas an entity element gives a view of its screen (CONFIRMED on placed fluff screens and consoles).  INFERRED: the
 /// first view that names one is the one shown.
 fn entity_ui_canvas(root: &Element) -> Option<String> {
     let components = iter_all(root).into_iter().filter(|e| e.tag == UI_COMPONENT);
-    components.flat_map(iter_all).find_map(|e| e.get(UI_CANVAS_ATTR).filter(is_record)).map(str::to_owned)
+    components
+        .flat_map(iter_all)
+        .find_map(|e| e.get(UI_CANVAS_ATTR).filter(is_record))
+        .map(str::to_owned)
 }
 
 fn entity_from_root(root: &Element, fallback_name: &str) -> Entity {
@@ -719,7 +899,8 @@ fn entity_from_root(root: &Element, fallback_name: &str) -> Entity {
         guid: root.get("EntityCryGUID").map(str::to_owned),
         links: entity_links(root),
         ladder: ladder_info(root),
-        transit: crate::transit::manager_info(root).or_else(|| crate::transit::destination_info(root)),
+        transit: crate::transit::manager_info(root)
+            .or_else(|| crate::transit::destination_info(root)),
         audio: entity_audio(root),
         ui_style: entity_ui_style(root),
         ui_canvas: entity_ui_canvas(root),
@@ -735,7 +916,9 @@ pub fn is_bare_reference(el: &Element) -> bool {
 
 /// Static entities: the .soc embeds one CryXmlB `<Entities>` document (found by its signature).  Returns (entities, errors).
 pub fn read_soc_static_entities(soc: &[u8]) -> (Vec<Entity>, Vec<String>) {
-    let Some(o) = soc.windows(7).position(|w| w == b"CryXmlB") else { return (vec![], vec![]) };
+    let Some(o) = soc.windows(7).position(|w| w == b"CryXmlB") else {
+        return (vec![], vec![]);
+    };
     match cryxml::parse(&soc[o..]) {
         Err(e) => (vec![], vec![format!("soc Entities: {}", e)]),
         Ok(root) => {
@@ -797,7 +980,12 @@ pub fn soc_chunks(soc: &[u8]) -> Result<Vec<Chunk<'_>>> {
         let off = u32_at(soc, o + 12)? as usize;
         let lo = off.min(soc.len());
         let hi = off.saturating_add(size).min(soc.len());
-        out.push(Chunk { ctype: u16_at(soc, o)?, version: u16_at(soc, o + 2)?, id: u32_at(soc, o + 4)?, data: &soc[lo..hi] });
+        out.push(Chunk {
+            ctype: u16_at(soc, o)?,
+            version: u16_at(soc, o + 2)?,
+            id: u32_at(soc, o + 4)?,
+            data: &soc[lo..hi],
+        });
     }
     Ok(out)
 }
@@ -847,7 +1035,9 @@ pub fn render_node_palettes(chunk: &[u8]) -> Vec<String> {
         let packed = u32_at(chunk, pos)? as usize;
         pos += 4 + 256 * (packed & 0xFFFF);
         // the header must be complete; the strings themselves are clamped slices
-        Ok((0..packed >> 16).map(|i| cstr(chunk, pos + 256 * i, 256)).collect())
+        Ok((0..packed >> 16)
+            .map(|i| cstr(chunk, pos + 256 * i, 256))
+            .collect())
     };
     f().unwrap_or_default()
 }
@@ -885,8 +1075,12 @@ pub fn read_render_nodes(chunk: &[u8]) -> (Vec<Entity>, Vec<String>) {
         pos += 256 * n2;
         let packed = u32_at(chunk, pos)? as usize;
         let (nmat, npal) = (packed & 0xFFFF, packed >> 16);
-        let mats: Vec<String> = (0..nmat).map(|i| cstr(chunk, pos + 4 + 256 * i, 256)).collect();
-        let pals: Vec<String> = (0..npal).map(|i| cstr(chunk, pos + 4 + 256 * (nmat + i), 256)).collect();
+        let mats: Vec<String> = (0..nmat)
+            .map(|i| cstr(chunk, pos + 4 + 256 * i, 256))
+            .collect();
+        let pals: Vec<String> = (0..npal)
+            .map(|i| cstr(chunk, pos + 4 + 256 * (nmat + i), 256))
+            .collect();
         pos += 4 + 256 * (nmat + npal);
         let version = u32_at(chunk, pos)?;
         let data_size = u32_at(chunk, pos + 28)? as usize;
@@ -900,8 +1094,17 @@ pub fn read_render_nodes(chunk: &[u8]) -> (Vec<Entity>, Vec<String>) {
                 break;
             };
             if ntype == NODE_DECAL {
-                let q = [f64_at(chunk, pos + 0x40)?, f64_at(chunk, pos + 0x48)?, f64_at(chunk, pos + 0x50)?, f64_at(chunk, pos + 0x58)?];
-                let p3 = [f64_at(chunk, pos + 0x60)?, f64_at(chunk, pos + 0x68)?, f64_at(chunk, pos + 0x70)?];
+                let q = [
+                    f64_at(chunk, pos + 0x40)?,
+                    f64_at(chunk, pos + 0x48)?,
+                    f64_at(chunk, pos + 0x50)?,
+                    f64_at(chunk, pos + 0x58)?,
+                ];
+                let p3 = [
+                    f64_at(chunk, pos + 0x60)?,
+                    f64_at(chunk, pos + 0x68)?,
+                    f64_at(chunk, pos + 0x70)?,
+                ];
                 let s = f64_at(chunk, pos + 0x78)?;
                 let mi = u16_at(chunk, pos + 0x80)? as usize;
                 if mi < mats.len() && s > 0.0 {
@@ -921,11 +1124,27 @@ pub fn read_render_nodes(chunk: &[u8]) -> (Vec<Entity>, Vec<String>) {
                 let gi = u16_at(chunk, pos + 0x3C)?;
                 if gi == NO_INDEX {
                 } else if gi as usize >= geoms.len() {
-                    notes.push(format!("render node geometry index {} out of range ({} paths)", gi, geoms.len()));
+                    notes.push(format!(
+                        "render node geometry index {} out of range ({} paths)",
+                        gi,
+                        geoms.len()
+                    ));
                 } else {
-                    let (mo, po) = if version >= 12 { (0xAA, 0xAC) } else { (0xA4, 0xA6) };
-                    let mi = if pos + po + 2 <= end { i16_at(chunk, pos + mo)? as i64 } else { -1 };
-                    let pi = if pos + po + 2 <= end { u16_at(chunk, pos + po)? as usize } else { 0xFFFF };
+                    let (mo, po) = if version >= 12 {
+                        (0xAA, 0xAC)
+                    } else {
+                        (0xA4, 0xA6)
+                    };
+                    let mi = if pos + po + 2 <= end {
+                        i16_at(chunk, pos + mo)? as i64
+                    } else {
+                        -1
+                    };
+                    let pi = if pos + po + 2 <= end {
+                        u16_at(chunk, pos + po)? as usize
+                    } else {
+                        0xFFFF
+                    };
                     let mut m = [0.0; 12];
                     for (k, v) in m.iter_mut().enumerate() {
                         *v = f64_at(chunk, pos + 0x40 + 8 * k)?;
@@ -934,8 +1153,19 @@ pub fn read_render_nodes(chunk: &[u8]) -> (Vec<Entity>, Vec<String>) {
                         name: "rendernode".into(),
                         matrix: m,
                         geometry: Some(geoms[gi as usize].replace('\\', "/").to_lowercase()),
-                        mtl: if mi >= 0 && (mi as usize) < mats.len() && !mats[mi as usize].is_empty() { Some(mats[mi as usize].replace('\\', "/")) } else { None },
-                        pal: if pi < pals.len() && !pals[pi].is_empty() { Some(pals[pi].replace('\\', "/")) } else { None },
+                        mtl: if mi >= 0
+                            && (mi as usize) < mats.len()
+                            && !mats[mi as usize].is_empty()
+                        {
+                            Some(mats[mi as usize].replace('\\', "/"))
+                        } else {
+                            None
+                        },
+                        pal: if pi < pals.len() && !pals[pi].is_empty() {
+                            Some(pals[pi].replace('\\', "/"))
+                        } else {
+                            None
+                        },
                         vdr: Some(u8_at(chunk, pos + 0x3E)?),
                         ..Default::default()
                     });
@@ -1007,17 +1237,30 @@ pub fn read_child_containers(z: &SocZip) -> Vec<Entity> {
             continue;
         }
         let Ok(data) = z.read(name) else { continue };
-        let Some(root) = parse_meta_xml(&data) else { continue };
-        let Some(kids) = root.find("ChildObjectContainers") else { continue };
+        let Some(root) = parse_meta_xml(&data) else {
+            continue;
+        };
+        let Some(kids) = root.find("ChildObjectContainers") else {
+            continue;
+        };
         for c in &kids.children {
-            let path = c.get("name").unwrap_or("").replace('\\', "/").to_lowercase();
-            if c.get("external") != Some("1") || !path.ends_with(".socpak") || c.get("pos").is_none() {
+            let path = c
+                .get("name")
+                .unwrap_or("")
+                .replace('\\', "/")
+                .to_lowercase();
+            if c.get("external") != Some("1")
+                || !path.ends_with(".socpak")
+                || c.get("pos").is_none()
+            {
                 continue;
             }
             let q = floats_or(c.get("rot"), [1.0, 0.0, 0.0, 0.0]);
             let pos = floats_or(c.get("pos"), [0.0; 3]);
             out.push(Entity {
-                name: get_t(c, "entityName").map(str::to_owned).unwrap_or_else(|| path.rsplit('/').next().unwrap().to_string()),
+                name: get_t(c, "entityName")
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| path.rsplit('/').next().unwrap().to_string()),
                 cls: c.get("class").map(str::to_owned),
                 matrix: quat_scale_pos_matrix(q, [1.0; 3], pos),
                 container: Some(path),
@@ -1044,8 +1287,12 @@ pub fn read_child_containers(z: &SocZip) -> Vec<Entity> {
 /// re-snap and these authored values are final (sc-45's `GetPositionOnTerrainInternal` 0x1426dd880 confirms the height-only re-snap path
 /// is the one that would move them, and it is not applied for this body).
 pub fn read_nested_structures(z: &SocZip, main: &str) -> Vec<Entity> {
-    let Ok(data) = z.read(main) else { return vec![] };
-    let Some(root) = parse_meta_xml(&data) else { return vec![] };
+    let Ok(data) = z.read(main) else {
+        return vec![];
+    };
+    let Some(root) = parse_meta_xml(&data) else {
+        return vec![];
+    };
     let mut out = vec![];
     if let Some(kids) = root.find("ChildObjectContainers") {
         walk_containers(&kids.children, &IDENT, &mut out);
@@ -1061,10 +1308,16 @@ fn walk_containers(kids: &[Element], parent: &[f64; 12], out: &mut Vec<Entity>) 
         let q = floats_or(c.get("rot"), [1.0, 0.0, 0.0, 0.0]);
         let pos = floats_or(c.get("pos"), [0.0; 3]);
         let world = compose(parent, &quat_scale_pos_matrix(q, [1.0; 3], pos));
-        let path = c.get("name").unwrap_or("").replace('\\', "/").to_lowercase();
+        let path = c
+            .get("name")
+            .unwrap_or("")
+            .replace('\\', "/")
+            .to_lowercase();
         if path.ends_with(".socpak") && c.get("pos").is_some() {
             out.push(Entity {
-                name: get_t(c, "entityName").map(str::to_owned).unwrap_or_else(|| path.rsplit('/').next().unwrap().to_string()),
+                name: get_t(c, "entityName")
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| path.rsplit('/').next().unwrap().to_string()),
                 cls: c.get("class").map(str::to_owned),
                 matrix: world,
                 container: Some(path),
@@ -1086,20 +1339,31 @@ fn walk_containers(kids: &[Element], parent: &[f64; 12], out: &mut Vec<Entity>) 
 /// `<ChildObjectContainers>`, while a few name a `.socpak` directly (crash sites, orbital clusters) and have no children.  The
 /// count uses the same rule as [`read_nested_structures`] (a `.socpak` with a `pos`), counting the entry itself when it names one.
 pub fn read_locations(z: &SocZip, main: &str) -> Vec<Value> {
-    let Ok(data) = z.read(main) else { return vec![] };
-    let Some(root) = parse_meta_xml(&data) else { return vec![] };
+    let Ok(data) = z.read(main) else {
+        return vec![];
+    };
+    let Some(root) = parse_meta_xml(&data) else {
+        return vec![];
+    };
     locations_from_root(&root)
 }
 
 pub fn locations_from_root(root: &Element) -> Vec<Value> {
-    let Some(kids) = root.find("ChildObjectContainers") else { return vec![] };
-    kids.children.iter()
+    let Some(kids) = root.find("ChildObjectContainers") else {
+        return vec![];
+    };
+    kids.children
+        .iter()
         .filter(|c| c.tag == "Child")
         .filter(|c| c.get("pos").is_some())
         .map(|c| {
             let q = floats_or(c.get("rot"), [1.0, 0.0, 0.0, 0.0]);
             let pos = floats_or(c.get("pos"), [0.0; 3]);
-            let path = c.get("name").unwrap_or("").replace('\\', "/").to_lowercase();
+            let path = c
+                .get("name")
+                .unwrap_or("")
+                .replace('\\', "/")
+                .to_lowercase();
             let self_structure = path.ends_with(".socpak");
             let mut structures = usize::from(self_structure);
             if let Some(nested) = c.find("ChildObjectContainers") {
@@ -1127,7 +1391,11 @@ fn structure_count(kids: &[Element]) -> usize {
     kids.iter()
         .filter(|c| c.tag == "Child")
         .map(|c| {
-            let path = c.get("name").unwrap_or("").replace('\\', "/").to_lowercase();
+            let path = c
+                .get("name")
+                .unwrap_or("")
+                .replace('\\', "/")
+                .to_lowercase();
             let mut n = usize::from(path.ends_with(".socpak") && c.get("pos").is_some());
             if let Some(nested) = c.find("ChildObjectContainers") {
                 n += structure_count(&nested.children);
@@ -1151,7 +1419,11 @@ pub fn list_socs(data: &[u8]) -> Result<Vec<Value>> {
     for name in names.iter().filter(|n| n.ends_with(".soc")) {
         let soc = z.read(name)?;
         let chunks = soc_chunks(&soc)?;
-        let nodes: usize = chunks.iter().filter(|c| c.ctype == RENDER_NODE_CHUNK && c.version == 1).map(|c| read_render_nodes(c.data).0.len()).sum();
+        let nodes: usize = chunks
+            .iter()
+            .filter(|c| c.ctype == RENDER_NODE_CHUNK && c.version == 1)
+            .map(|c| read_render_nodes(c.data).0.len())
+            .sum();
         out.push(json!({"name": name, "size": soc.len(),
             "chunks": chunks.iter().map(|c| json!([c.ctype, c.version, c.data.len()])).collect::<Vec<_>>(),
             "statics": read_soc_static_entities(&soc).0.len(), "nodes": nodes}));
@@ -1162,7 +1434,11 @@ pub fn list_socs(data: &[u8]) -> Result<Vec<Value>> {
 /// Parse a socpak payload.  Returns (entities, errors); `notes` collects known limits (render nodes that are not decoded).
 /// `only_soc`: name of one .soc inside the zip; then only that file's static entities and render nodes are returned (no .entxml entities,
 /// hence no nested containers).
-pub fn read_entities(data: &[u8], notes: Option<&mut Vec<String>>, only_soc: Option<&str>) -> Result<(Vec<Entity>, Vec<String>)> {
+pub fn read_entities(
+    data: &[u8],
+    notes: Option<&mut Vec<String>>,
+    only_soc: Option<&str>,
+) -> Result<(Vec<Entity>, Vec<String>)> {
     let z = SocZip::open(data)?;
     let (mut ents, mut errs) = (vec![], vec![]);
     let mut notes = notes;
@@ -1176,7 +1452,10 @@ pub fn read_entities(data: &[u8], notes: Option<&mut Vec<String>>, only_soc: Opt
             }
         }
     }
-    for name in names.iter().filter(|n| n.ends_with(".soc") && only_soc.is_none_or(|o| o == **n)) {
+    for name in names
+        .iter()
+        .filter(|n| n.ends_with(".soc") && only_soc.is_none_or(|o| o == **n))
+    {
         let soc = z.read(name)?;
         let (st, er) = read_soc_static_entities(&soc);
         ents.extend(st);
@@ -1188,7 +1467,13 @@ pub fn read_entities(data: &[u8], notes: Option<&mut Vec<String>>, only_soc: Opt
                 let pal = render_node_palettes(ch.data);
                 if !pal.is_empty() {
                     // not an entity: the palette names of this container (collect_instances counts them)
-                    ents.push(Entity { name: "palette-table".into(), cls: Some("PaletteTable".into()), matrix: IDENT, palettes: pal, ..Default::default() });
+                    ents.push(Entity {
+                        name: "palette-table".into(),
+                        cls: Some("PaletteTable".into()),
+                        matrix: IDENT,
+                        palettes: pal,
+                        ..Default::default()
+                    });
                 }
                 if let Some(n) = notes.as_deref_mut() {
                     n.extend(rn_notes);
@@ -1218,20 +1503,37 @@ pub fn read_entities(data: &[u8], notes: Option<&mut Vec<String>>, only_soc: Opt
 /// (rs_worker_p6-l1).  CONFIRMED against the engine (static): the Child pos/rot positions the container node.  INFERRED: that the entity transform is never used for the placement of these children.
 /// The entity's `Scale` (the declaration has none) is kept.
 pub fn merge_declared_children(ents: &mut Vec<Entity>, kids: Vec<Entity>) {
-    let key = |e: &Entity| (container_key(e.container.as_deref().unwrap_or("")), round2(e.matrix[3]), round2(e.matrix[7]), round2(e.matrix[11]));
+    let key = |e: &Entity| {
+        (
+            container_key(e.container.as_deref().unwrap_or("")),
+            round2(e.matrix[3]),
+            round2(e.matrix[7]),
+            round2(e.matrix[11]),
+        )
+    };
     let by_guid: std::collections::HashMap<String, usize> = ents
         .iter()
         .enumerate()
         .filter(|(_, e)| e.container.is_some())
-        .filter_map(|(i, e)| e.guid.as_deref().filter(|g| !g.is_empty()).map(|g| (g.to_lowercase(), i)))
+        .filter_map(|(i, e)| {
+            e.guid
+                .as_deref()
+                .filter(|g| !g.is_empty())
+                .map(|g| (g.to_lowercase(), i))
+        })
         .collect();
-    let have: HashSet<_> = ents.iter().filter(|e| e.container.is_some()).map(key).collect();
+    let have: HashSet<_> = ents
+        .iter()
+        .filter(|e| e.container.is_some())
+        .map(key)
+        .collect();
     for ch in kids {
         let g = ch.guid.as_deref().unwrap_or("").to_lowercase();
         if let Some(&i) = by_guid.get(&g) {
             let m = &mut ents[i].matrix;
             // column lengths of the entity matrix = its scale; the declared matrix is unscaled
-            let sc = [0, 1, 2].map(|c| (m[c] * m[c] + m[4 + c] * m[4 + c] + m[8 + c] * m[8 + c]).sqrt());
+            let sc =
+                [0, 1, 2].map(|c| (m[c] * m[c] + m[4 + c] * m[4 + c] + m[8 + c] * m[8 + c]).sqrt());
             for r in 0..3 {
                 for c in 0..3 {
                     m[4 * r + c] = ch.matrix[4 * r + c] * sc[c];
@@ -1255,7 +1557,14 @@ mod tests {
         assert_eq!(v["kind"], "water");
         assert_eq!(v["pts"].as_array().unwrap().len(), 3);
         assert_eq!(v["pts"][2], json!([-2.0, -3.0, 0.0]));
-        assert_eq!((v["depth"].as_f64(), v["density"].as_f64(), v["material"].as_str()), (Some(1.5), Some(15.0), Some("m/w")));
+        assert_eq!(
+            (
+                v["depth"].as_f64(),
+                v["density"].as_f64(),
+                v["material"].as_str()
+            ),
+            (Some(1.5), Some(15.0), Some("m/w"))
+        );
         assert_eq!(v["fog"], json!([0.5, 1.5, 0.25]));
         let flat = br#"<Entity EntityClass="WaterVolume"><EntityComponentWaterVolume><areaVertices><Vertex pos="0,0,0"/></areaVertices></EntityComponentWaterVolume></Entity>"#;
         assert!(volume_info(&plainxml::parse(flat).unwrap()).is_none());
@@ -1263,11 +1572,31 @@ mod tests {
 
     #[test]
     fn a_placed_entity_gives_its_screen_a_canvas_and_a_style_of_its_own() {
-        let ui = |style: &str, canvas: &str| format!(r#"<Entity EntityClass="Console"><EntityComponentUIBuildingBlocks defaultStyle="{style}"><view><component canvas="00000000-0000-0000-0000-000000000000"/></view><view><component canvas="{canvas}"/></view></EntityComponentUIBuildingBlocks></Entity>"#);
+        let ui = |style: &str, canvas: &str| {
+            format!(
+                r#"<Entity EntityClass="Console"><EntityComponentUIBuildingBlocks defaultStyle="{style}"><view><component canvas="00000000-0000-0000-0000-000000000000"/></view><view><component canvas="{canvas}"/></view></EntityComponentUIBuildingBlocks></Entity>"#
+            )
+        };
         let own = plainxml::parse(ui("ab-1", "cd-2").as_bytes()).unwrap();
-        assert_eq!((entity_ui_style(&own).as_deref(), entity_ui_canvas(&own).as_deref()), (Some("ab-1"), Some("cd-2")));
-        let none = plainxml::parse(ui("00000000-0000-0000-0000-000000000000", "00000000-0000-0000-0000-000000000000").as_bytes()).unwrap();
-        assert_eq!((entity_ui_style(&none), entity_ui_canvas(&none)), (None, None));
+        assert_eq!(
+            (
+                entity_ui_style(&own).as_deref(),
+                entity_ui_canvas(&own).as_deref()
+            ),
+            (Some("ab-1"), Some("cd-2"))
+        );
+        let none = plainxml::parse(
+            ui(
+                "00000000-0000-0000-0000-000000000000",
+                "00000000-0000-0000-0000-000000000000",
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(
+            (entity_ui_style(&none), entity_ui_canvas(&none)),
+            (None, None)
+        );
     }
 
     /// A synthetic chunk 0x10 with one decal node: the sortPriority (u32 at +0x84) and the depth byte (+0x83) are read next to the pose and the material.
@@ -1333,9 +1662,20 @@ mod tests {
 
     #[test]
     fn a_light_group_hung_on_a_platform_stands_at_its_height() {
-        let mut platform = Entity { cls: Some("LoadingPlatform".into()), guid: Some("AB-1".into()), ..Default::default() };
+        let mut platform = Entity {
+            cls: Some("LoadingPlatform".into()),
+            guid: Some("AB-1".into()),
+            ..Default::default()
+        };
         platform.matrix[11] = 6.5;
-        let mut group = Entity { cls: Some(ATTACHED_LIGHT_GROUP_CLASS.into()), attach: Some(Attach { parent: "ab-1".into(), target: "pad".into() }), ..Default::default() };
+        let mut group = Entity {
+            cls: Some(ATTACHED_LIGHT_GROUP_CLASS.into()),
+            attach: Some(Attach {
+                parent: "ab-1".into(),
+                target: "pad".into(),
+            }),
+            ..Default::default()
+        };
         (group.matrix[3], group.matrix[11]) = (2.0, 11.85);
         let at = on_platform(&[platform], &group).unwrap();
         assert_eq!((at[3], at[11]), (2.0, 6.5));
@@ -1349,11 +1689,19 @@ mod tests {
               <emergencyState intensity="5" lightStyle="4" temperature="1500"><color r="1" g="1" b="1"/></emergencyState></EntityComponentLight></Light>
             </BakedInLights></EntityComponentLightGroup></Entity>"#;
         let g = group_lights(&plainxml::parse(xml.as_bytes()).unwrap());
-        assert_eq!(g[0].0["states"]["Emergency"], json!({"i": 5.0, "st": 4.0, "k": 1500.0}));
+        assert_eq!(
+            g[0].0["states"]["Emergency"],
+            json!({"i": 5.0, "st": 4.0, "k": 1500.0})
+        );
         let manager = plainxml::parse(br#"<Entity><lightGroupParams lightGroupEntityReference="AB-1" platformInTransitLightState="Emergency"/>
             <loadingPlatformEntityReferences loadingPlatform="CD-2"/></Entity>"#)
         .unwrap();
-        assert_eq!(platform_lights_info(&manager), Some(json!({"group": "ab-1", "platform": "cd-2", "moving": "Emergency", "up": "Emergency", "down": "Default"})));
+        assert_eq!(
+            platform_lights_info(&manager),
+            Some(
+                json!({"group": "ab-1", "platform": "cd-2", "moving": "Emergency", "up": "Emergency", "down": "Default"})
+            )
+        );
         // a manager with no group switches nothing
         let none = plainxml::parse(br#"<Entity><lightGroupParams lightGroupEntityReference="00000000-0000"/><loadingPlatformEntityReferences loadingPlatform="CD-2"/></Entity>"#).unwrap();
         assert_eq!(platform_lights_info(&none), None);
@@ -1362,7 +1710,10 @@ mod tests {
     #[test]
     fn identity_quaternion() {
         let m = quat_scale_pos_matrix([1.0, 0.0, 0.0, 0.0], [1.0; 3], [1.0, 2.0, 3.0]);
-        assert_eq!(m, [1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 2.0, 0.0, 0.0, 1.0, 3.0]);
+        assert_eq!(
+            m,
+            [1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 2.0, 0.0, 0.0, 1.0, 3.0]
+        );
         assert_eq!(compose(&IDENT, &m), m);
     }
 
@@ -1382,30 +1733,61 @@ mod tests {
 
     #[test]
     fn bare_reference() {
-        let e = Element { tag: "Entity".into(), attrs: vec![("EntityCryGUID".into(), "x".into())], ..Default::default() };
+        let e = Element {
+            tag: "Entity".into(),
+            attrs: vec![("EntityCryGUID".into(), "x".into())],
+            ..Default::default()
+        };
         assert!(is_bare_reference(&e));
     }
 
     #[test]
     fn declared_child_wins_over_entity_transform() {
-        let ent = |guid: &str, m: [f64; 12]| Entity { name: "e".into(), container: Some("objectcontainers/a.socpak".into()), guid: Some(guid.into()), matrix: m, ..Default::default() };
+        let ent = |guid: &str, m: [f64; 12]| Entity {
+            name: "e".into(),
+            container: Some("objectcontainers/a.socpak".into()),
+            guid: Some(guid.into()),
+            matrix: m,
+            ..Default::default()
+        };
         // entity = declared + (-92, 802, 0) (the P2L4_ContestedZone pivot), scale 2 on the entity
-        let e = ent("AA", quat_scale_pos_matrix([1.0, 0.0, 0.0, 0.0], [2.0; 3], [14.0, 917.0, 0.0]));
-        let declared = ent("aa", quat_scale_pos_matrix([1.0, 0.0, 0.0, 0.0], [1.0; 3], [106.0, 115.0, 0.0]));
+        let e = ent(
+            "AA",
+            quat_scale_pos_matrix([1.0, 0.0, 0.0, 0.0], [2.0; 3], [14.0, 917.0, 0.0]),
+        );
+        let declared = ent(
+            "aa",
+            quat_scale_pos_matrix([1.0, 0.0, 0.0, 0.0], [1.0; 3], [106.0, 115.0, 0.0]),
+        );
         // a declared child with no entity is appended, one at an entity's path + position is dropped
-        let extra = Entity { guid: Some("bb".into()), ..ent("bb", quat_scale_pos_matrix([1.0, 0.0, 0.0, 0.0], [1.0; 3], [1.0, 2.0, 3.0])) };
+        let extra = Entity {
+            guid: Some("bb".into()),
+            ..ent(
+                "bb",
+                quat_scale_pos_matrix([1.0, 0.0, 0.0, 0.0], [1.0; 3], [1.0, 2.0, 3.0]),
+            )
+        };
         let mut v = vec![e];
         merge_declared_children(&mut v, vec![declared, extra]);
         assert_eq!(v.len(), 2);
-        assert_eq!([v[0].matrix[3], v[0].matrix[7], v[0].matrix[11]], [106.0, 115.0, 0.0]);
+        assert_eq!(
+            [v[0].matrix[3], v[0].matrix[7], v[0].matrix[11]],
+            [106.0, 115.0, 0.0]
+        );
         assert_eq!(v[0].matrix[0], 2.0, "entity scale kept");
         assert_eq!(v[1].matrix[3], 1.0);
     }
 
     #[test]
     fn container_keys() {
-        assert_eq!(container_key("Data\\ObjectContainers\\A.socpak"), "objectcontainers/a.socpak");
-        assert_eq!(container_key("/objectcontainers/a.socpak"), "objectcontainers/a.socpak");
+        assert_eq!(
+            container_key("Data\\ObjectContainers\\A.socpak"),
+            "objectcontainers/a.socpak"
+        );
+        assert_eq!(
+            container_key("/objectcontainers/a.socpak"),
+            "objectcontainers/a.socpak"
+        );
     }
 
     #[test]
@@ -1443,6 +1825,9 @@ mod tests {
         assert_eq!(v[0]["structures"], 3);
         assert_eq!(v[1]["name"], "wreck");
         assert_eq!(v[1]["path"], "data/wreck.socpak");
-        assert_eq!(v[1]["structures"], 1, "an entry that names a .socpak counts itself");
+        assert_eq!(
+            v[1]["structures"], 1,
+            "an entry that names a .socpak counts itself"
+        );
     }
 }

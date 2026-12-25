@@ -31,7 +31,14 @@ fn take<const N: usize>(b: &[u8], o: usize) -> Result<[u8; N]> {
     o.checked_add(N)
         .and_then(|e| b.get(o..e))
         .map(|s| s.try_into().unwrap())
-        .ok_or_else(|| Error::Msg(format!("unpack_from requires a buffer of at least {} bytes (offset {}, buffer {})", o.saturating_add(N), o, b.len())))
+        .ok_or_else(|| {
+            Error::Msg(format!(
+                "unpack_from requires a buffer of at least {} bytes (offset {}, buffer {})",
+                o.saturating_add(N),
+                o,
+                b.len()
+            ))
+        })
 }
 
 pub fn u8_at(b: &[u8], o: usize) -> Result<u8> {

@@ -16,8 +16,8 @@ use std::sync::Arc;
 
 use rayon::prelude::*;
 
-use p4k_formats::socpak::{self, compose, Entity, SocZip, ATTACHED_LIGHT_GROUP_CLASS, IDENT};
 use p4k::{Entry, P4k};
+use p4k_formats::socpak::{self, compose, Entity, SocZip, ATTACHED_LIGHT_GROUP_CLASS, IDENT};
 use serde_json::{json, Value};
 
 use crate::builder::{build_scene_named, GeoSource, Options};
@@ -158,12 +158,17 @@ pub struct Stats {
 impl Stats {
     /// The parsed entities of a container read earlier by `collect_instances`, keyed by (name, only_soc).
     pub fn cached_entities(&self, name: &str, only_soc: Option<&str>) -> Option<Arc<Vec<Entity>>> {
-        self.ent_cache.get(&(name.to_string(), only_soc.map(str::to_owned))).cloned()
+        self.ent_cache
+            .get(&(name.to_string(), only_soc.map(str::to_owned)))
+            .cloned()
     }
 
     /// Empty statistics with the instance limit `max` (`usize::MAX` = none); `Stats` has private fields, so build it here.
     pub fn with_max(max: usize) -> Stats {
-        Stats { max, ..Default::default() }
+        Stats {
+            max,
+            ..Default::default()
+        }
     }
 }
 
@@ -173,14 +178,27 @@ pub fn summarise(notes: &[String]) -> Vec<String> {
     for n in notes {
         *counts.entry(n).or_insert(0) += 1;
     }
-    counts.into_iter().map(|(n, c)| if c > 1 { format!("{} (x{})", n, c) } else { n.to_string() }).collect()
+    counts
+        .into_iter()
+        .map(|(n, c)| {
+            if c > 1 {
+                format!("{} (x{})", n, c)
+            } else {
+                n.to_string()
+            }
+        })
+        .collect()
 }
 
 /// Note for entities without a geometry path, naming the commonest classes (EMPIRICAL: in asd_layout_facility_001 about half are logic
 /// volumes, markers, lights, particles and audio, which have no mesh).
 pub fn no_geometry_note(stats: &Stats, top: usize) -> String {
     // sorted by descending count: a stable sort, ties keep the order of first appearance
-    let mut cls: Vec<(&String, &usize)> = stats.no_geometry_order.iter().map(|k| (k, &stats.no_geometry_cls[k])).collect();
+    let mut cls: Vec<(&String, &usize)> = stats
+        .no_geometry_order
+        .iter()
+        .map(|k| (k, &stats.no_geometry_cls[k]))
+        .collect();
     cls.sort_by(|a, b| b.1.cmp(a.1));
     format!(
         "{} entities have no model (logic, audio, comms, flowgraph ... entities: nothing to draw; shown as point markers under Volumes, off by default); most common: {}",
@@ -197,7 +215,12 @@ pub fn missing_geometry_note(stats: &Stats, show: usize) -> String {
     format!(
         "{} referenced geometry files are not in the archive: {}{}",
         names.len(),
-        names.iter().take(show).map(|n| n.rsplit('/').next().unwrap()).collect::<Vec<_>>().join(", "),
+        names
+            .iter()
+            .take(show)
+            .map(|n| n.rsplit('/').next().unwrap())
+            .collect::<Vec<_>>()
+            .join(", "),
         if names.len() > show { ", ..." } else { "" }
     )
 }
@@ -230,9 +253,15 @@ pub fn zip_geometry(p4k: &P4k, path: &str, stats: &mut Stats) -> Option<String> 
     }
     let data = p4k.read(owner).ok()?;
     let z = SocZip::open(&data).ok()?;
-    let stem_of = |n: &str| n.rsplit_once('.').map_or(n.to_string(), |x| x.0.to_string());
+    let stem_of = |n: &str| {
+        n.rsplit_once('.')
+            .map_or(n.to_string(), |x| x.0.to_string())
+    };
     let stem = stem_of(&member.to_lowercase());
-    let found: Vec<&str> = z.namelist().filter(|n| stem_of(&n.to_lowercase()) == stem).collect();
+    let found: Vec<&str> = z
+        .namelist()
+        .filter(|n| stem_of(&n.to_lowercase()) == stem)
+        .collect();
     let cgf = found.iter().find(|n| {
         let l = n.to_lowercase();
         l.ends_with(".cgf") || l.ends_with(".cga")
@@ -252,7 +281,9 @@ type Parsed = (Result<(Vec<Entity>, Vec<String>), String>, Vec<String>);
 
 fn read_container(p4k: &P4k, entry: &Entry, only_soc: Option<&str>) -> Parsed {
     let mut notes = vec![];
-    let r = p4k.read(entry).map_err(|e| e.to_string()).and_then(|d| socpak::read_entities(&d, Some(&mut notes), only_soc).map_err(|e| e.to_string()));
+    let r = p4k.read(entry).map_err(|e| e.to_string()).and_then(|d| {
+        socpak::read_entities(&d, Some(&mut notes), only_soc).map_err(|e| e.to_string())
+    });
     (r, notes)
 }
 
@@ -268,7 +299,10 @@ pub fn prefetch_containers(p4k: &P4k, roots: &[&Entry], only_soc: Option<&str>, 
     let mut queued: HashSet<(String, Option<String>)> = HashSet::new();
     for e in roots {
         let key = (e.name.to_string(), only_soc.map(str::to_owned));
-        if !stats.ent_cache.contains_key(&key) && !stats.pre.contains_key(&key) && queued.insert(key) {
+        if !stats.ent_cache.contains_key(&key)
+            && !stats.pre.contains_key(&key)
+            && queued.insert(key)
+        {
             level.push((e, only_soc));
         }
     }
@@ -276,19 +310,34 @@ pub fn prefetch_containers(p4k: &P4k, roots: &[&Entry], only_soc: Option<&str>, 
         if level.is_empty() {
             break;
         }
-        let parsed: Vec<Parsed> = level.par_iter().map(|(e, soc)| read_container(p4k, e, *soc)).collect();
+        let parsed: Vec<Parsed> = level
+            .par_iter()
+            .map(|(e, soc)| read_container(p4k, e, *soc))
+            .collect();
         let mut next: Vec<(&Entry, Option<&str>)> = vec![];
         for ((e, soc), p) in level.iter().zip(parsed) {
             if let Ok((ents, _)) = &p.0 {
                 for en in ents {
-                    let Some(child) = en.container.as_deref().filter(|c| !c.is_empty()).and_then(|c| p4k.find_path(&data_path(c), ".socpak")) else { continue };
+                    let Some(child) = en
+                        .container
+                        .as_deref()
+                        .filter(|c| !c.is_empty())
+                        .and_then(|c| p4k.find_path(&data_path(c), ".socpak"))
+                    else {
+                        continue;
+                    };
                     let key = (child.name.to_string(), None);
-                    if !stats.ent_cache.contains_key(&key) && !stats.pre.contains_key(&key) && queued.insert(key) {
+                    if !stats.ent_cache.contains_key(&key)
+                        && !stats.pre.contains_key(&key)
+                        && queued.insert(key)
+                    {
                         next.push((child, None)); // nested containers are read whole
                     }
                 }
             }
-            stats.pre.insert((e.name.to_string(), soc.map(str::to_owned)), p);
+            stats
+                .pre
+                .insert((e.name.to_string(), soc.map(str::to_owned)), p);
         }
         level = next;
     }
@@ -302,9 +351,16 @@ pub fn prefetched_classes(stats: &Stats) -> (Vec<String>, Vec<String>) {
     for (r, _) in stats.pre.values() {
         let Ok((ents, _)) = r else { continue };
         for en in ents {
-            let Some(c) = en.cls.as_deref().filter(|c| !c.is_empty()) else { continue };
+            let Some(c) = en.cls.as_deref().filter(|c| !c.is_empty()) else {
+                continue;
+            };
             // the entities the walk leaves before it looks at their class (same tests, same order, as `collect_instances_cat`)
-            if en.container.as_deref().is_some_and(|c| !c.is_empty()) || !en.palettes.is_empty() || en.light.is_some() || en.volume.is_some() || en.decal.is_some() {
+            if en.container.as_deref().is_some_and(|c| !c.is_empty())
+                || !en.palettes.is_empty()
+                || en.light.is_some()
+                || en.volume.is_some()
+                || en.decal.is_some()
+            {
                 continue;
             }
             desc.insert(c);
@@ -313,7 +369,10 @@ pub fn prefetched_classes(stats: &Stats) -> (Vec<String>, Vec<String>) {
             }
         }
     }
-    (desc.into_iter().map(str::to_owned).collect(), geo.into_iter().map(str::to_owned).collect())
+    (
+        desc.into_iter().map(str::to_owned).collect(),
+        geo.into_iter().map(str::to_owned).collect(),
+    )
 }
 
 /// Flatten a container (and nested ones) into `out`.  `world` is the container's matrix; `seen` holds the ancestors' entry names.
@@ -329,7 +388,9 @@ pub fn collect_instances(
     only_soc: Option<&str>,
     items: Option<&dyn ItemMaterialSource>,
 ) {
-    collect_instances_cat(p4k, entry, world, depth, out, stats, seen, only_soc, items, None)
+    collect_instances_cat(
+        p4k, entry, world, depth, out, stats, seen, only_soc, items, None,
+    )
 }
 
 /// How far apart (metres, on each axis) two placements of one container may be and still be the same one.
@@ -338,7 +399,9 @@ const SAME_PLACE_M: f64 = 0.5;
 impl Stats {
     /// Whether the walk has placed this container at this spot.
     pub fn has_container(&self, name: &str, at: [f64; 3]) -> bool {
-        self.containers.iter().any(|(n, p)| n == name && p.iter().zip(at).all(|(a, b)| (a - b).abs() <= SAME_PLACE_M))
+        self.containers
+            .iter()
+            .any(|(n, p)| n == name && p.iter().zip(at).all(|(a, b)| (a - b).abs() <= SAME_PLACE_M))
     }
 }
 
@@ -369,7 +432,9 @@ pub fn collect_instances_cat(
         let short = entry.name.rsplit('/').next().unwrap();
         let ents = match r {
             Ok((ents, errs)) => {
-                stats.errors.extend(errs.iter().take(3).map(|e| format!("{}: {}", short, e)));
+                stats
+                    .errors
+                    .extend(errs.iter().take(3).map(|e| format!("{}: {}", short, e)));
                 ents
             }
             Err(e) => {
@@ -381,7 +446,9 @@ pub fn collect_instances_cat(
         stats.ent_cache.insert(ckey.clone(), Arc::new(ents));
     }
     let ents = stats.ent_cache[&ckey].clone();
-    stats.containers.push((entry.name.to_string(), [world[3], world[7], world[11]]));
+    stats
+        .containers
+        .push((entry.name.to_string(), [world[3], world[7], world[11]]));
     stats.scopes += 1;
     let scope = stats.scopes;
     for en in ents.iter() {
@@ -392,13 +459,23 @@ pub fn collect_instances_cat(
             stats.links.insert((scope, g.to_string()), en.links.clone());
         }
         if let Some(info) = &en.transit {
-            stats.transit.push(TransitRec { info: info.clone(), m, scope, name: Some(en.name.clone()), guid: en.guid.clone() });
+            stats.transit.push(TransitRec {
+                info: info.clone(),
+                m,
+                scope,
+                name: Some(en.name.clone()),
+                guid: en.guid.clone(),
+            });
         }
         if let Some(c) = cls {
             if c == "TransitGateway" || c.starts_with("TransitInteractionUIPanel") {
-                stats.transit_ents.push((c.to_string(), [m[3], m[7], m[11]]));
+                stats
+                    .transit_ents
+                    .push((c.to_string(), [m[3], m[7], m[11]]));
             }
-            if c.starts_with("ElevatorDoor") && en.geometry.as_deref().is_some_and(|g| !g.is_empty()) {
+            if c.starts_with("ElevatorDoor")
+                && en.geometry.as_deref().is_some_and(|g| !g.is_empty())
+            {
                 stats.transit_doors.push(m);
             }
         }
@@ -411,7 +488,18 @@ pub fn collect_instances_cat(
                     } else {
                         let mut seen2 = seen.clone();
                         seen2.insert(entry.name.to_string());
-                        collect_instances_cat(p4k, child, &m, depth + 1, out, stats, &seen2, None, items, cat);
+                        collect_instances_cat(
+                            p4k,
+                            child,
+                            &m,
+                            depth + 1,
+                            out,
+                            stats,
+                            &seen2,
+                            None,
+                            items,
+                            cat,
+                        );
                     }
                 }
             }
@@ -438,7 +526,9 @@ pub fn collect_instances_cat(
                 // lights hung on another entity are only drawn when something says how they behave (`compile_lights`)
                 l["attached"] = json!(cls == Some(ATTACHED_LIGHT_GROUP_CLASS));
             }
-            stats.lights.push((l, name.clone(), compose(&group_at, rel)));
+            stats
+                .lights
+                .push((l, name.clone(), compose(&group_at, rel)));
         }
         if let Some(l) = &en.light {
             stats.lights.push((l.clone(), en.name.clone(), m));
@@ -449,13 +539,29 @@ pub fn collect_instances_cat(
             continue;
         }
         if let Some(mat) = &en.decal {
-            stats.decals.push((mat.clone(), m, en.decal_sort, en.decal_depth));
+            stats
+                .decals
+                .push((mat.clone(), m, en.decal_sort, en.decal_depth));
             continue;
         }
         if let (Some(lp), Some(cat), Some(c)) = (&en.ladder, cat, cls) {
             // a climbable ladder (its model, if any, is drawn like any other entity)
-            let d = cat.describe(c).unwrap_or_else(|| Arc::new(Desc { kind: "ladder", height: 8.0, back: true, ..Default::default() }));
-            stats.ladders.push(LadderRec { cls: c.to_string(), name: Some(en.name.clone()), m, params: lp.clone(), geo: en.geometry.clone(), d });
+            let d = cat.describe(c).unwrap_or_else(|| {
+                Arc::new(Desc {
+                    kind: "ladder",
+                    height: 8.0,
+                    back: true,
+                    ..Default::default()
+                })
+            });
+            stats.ladders.push(LadderRec {
+                cls: c.to_string(),
+                name: Some(en.name.clone()),
+                m,
+                params: lp.clone(),
+                geo: en.geometry.clone(),
+                d,
+            });
         }
         let mut geometry = en.geometry.clone().filter(|g| !g.is_empty());
         if geometry.is_none() {
@@ -477,7 +583,9 @@ pub fn collect_instances_cat(
             *n += 1;
             if let Some(c) = cls {
                 // shown as a point marker named after its class (volumes feed, off by default)
-                stats.volumes.push((json!({"kind": "marker", "cls": c, "members": []}), m));
+                stats
+                    .volumes
+                    .push((json!({"kind": "marker", "cls": c, "members": []}), m));
             }
             continue;
         };
@@ -502,23 +610,50 @@ pub fn collect_instances_cat(
         }
         if let Some(c) = cls {
             // the entity class of a model: the zone reads the authored wear of its record (`itemwear`); the first class wins
-            stats.geo_cls.entry(gname.clone()).or_insert((c.to_string(), gpath.clone()));
+            stats
+                .geo_cls
+                .entry(gname.clone())
+                .or_insert((c.to_string(), gpath.clone()));
         }
         let mut tag = None;
         if let (Some(cat), Some(c)) = (cat, cls) {
             // doors / seats / turrets: the zone compiler splits and indexes them (`interact`)
             if let Some(d) = cat.describe(c).filter(|d| d.kind != "ladder") {
-                tag = Some(Tag { cls: c.to_string(), name: Some(en.name.clone()), d, scope: Some(scope), guid: en.guid.clone(), links: en.links.clone(), uid: None, parent: None });
+                tag = Some(Tag {
+                    cls: c.to_string(),
+                    name: Some(en.name.clone()),
+                    d,
+                    scope: Some(scope),
+                    guid: en.guid.clone(),
+                    links: en.links.clone(),
+                    uid: None,
+                    parent: None,
+                });
             }
         }
         let ride = match (&en.attach, guid) {
-            (Some(att), Some(g)) => Some(Ride { uid: (scope, g.to_lowercase()), parent: (scope, att.parent.clone()), helper: att.target.clone() }),
+            (Some(att), Some(g)) => Some(Ride {
+                uid: (scope, g.to_lowercase()),
+                parent: (scope, att.parent.clone()),
+                helper: att.target.clone(),
+            }),
             _ => None,
         };
         // a placed entity can give the screen a canvas its class does not have
         let own = en.ui_canvas.as_deref();
-        let canvas = cat.zip(cls).and_then(|(c, cl)| c.canvas_class(cl).or_else(|| own.map(|_| cl.to_string()))).map(|key| crate::bbcanvas::screen_key(key, own, en.ui_style.as_deref()));
-        out.push(Instance { geometry: gname, matrix: m, mtl: en.mtl.clone(), pal: en.pal.clone(), ride, tag, canvas });
+        let canvas = cat
+            .zip(cls)
+            .and_then(|(c, cl)| c.canvas_class(cl).or_else(|| own.map(|_| cl.to_string())))
+            .map(|key| crate::bbcanvas::screen_key(key, own, en.ui_style.as_deref()));
+        out.push(Instance {
+            geometry: gname,
+            matrix: m,
+            mtl: en.mtl.clone(),
+            pal: en.pal.clone(),
+            ride,
+            tag,
+            canvas,
+        });
         if let (Some(c), Some(it)) = (cls, items.and_then(|i| i.item_records())) {
             place_loadout(p4k, it, cat, c, &m, out, stats);
         }
@@ -531,13 +666,26 @@ const DOOR_KIND: &str = "door";
 /// The default-loadout items of an entity class, drawn where the game hangs them: the console of a hospital bed, the stools of a bar
 /// table, the extinguisher of a cabinet.  The items are not entities of the container (the game spawns them when the entity streams
 /// in), so they are placed on the helper nodes of the entity's model, in the entity's frame.  Items whose port has no node are left out.
-fn place_loadout(p4k: &P4k, it: &crate::itemmaterials::ItemMaterials, cat: Option<&Catalog>, cls: &str, m: &[f64; 12], out: &mut Vec<Instance>, stats: &mut Stats) {
+fn place_loadout(
+    p4k: &P4k,
+    it: &crate::itemmaterials::ItemMaterials,
+    cat: Option<&Catalog>,
+    cls: &str,
+    m: &[f64; 12],
+    out: &mut Vec<Instance>,
+    stats: &mut Stats,
+) {
     if !stats.loadouts.contains_key(cls) {
         let mut unplaced = 0;
         let ships = Ships::new(it, p4k);
         let mut items = ships.loadout_items(cls, &mut unplaced, None, None);
         // a loadout named in a file of its own gives only its screens: its doors move, which is not followed here
-        items.extend(ships.xml_loadout_items(cls, |item| cat.is_some_and(|c| c.canvas_class(item).is_some() && c.describe(item).is_none_or(|d| d.kind != DOOR_KIND))));
+        items.extend(ships.xml_loadout_items(cls, |item| {
+            cat.is_some_and(|c| {
+                c.canvas_class(item).is_some()
+                    && c.describe(item).is_none_or(|d| d.kind != DOOR_KIND)
+            })
+        }));
         stats.loadouts.insert(cls.to_string(), Arc::new(items));
     }
     let items = stats.loadouts[cls].clone();
@@ -551,16 +699,32 @@ fn place_loadout(p4k: &P4k, it: &crate::itemmaterials::ItemMaterials, cat: Optio
             continue;
         }
         let flat = data_path(&geometry).replace("//", "/");
-        let Some(found) = p4k.find_path(&flat, ".cgf").or_else(|| p4k.find_path(&flat, ".cga")) else { continue };
+        let Some(found) = p4k
+            .find_path(&flat, ".cgf")
+            .or_else(|| p4k.find_path(&flat, ".cga"))
+        else {
+            continue;
+        };
         if out.len() >= stats.max {
             stats.truncated = true;
             return;
         }
         let gname = found.name.to_string();
-        stats.geo_cls.entry(gname.clone()).or_insert((x.cls.clone(), flat));
+        stats
+            .geo_cls
+            .entry(gname.clone())
+            .or_insert((x.cls.clone(), flat));
         // an item with a screen of its own (a bed's console) shows its canvas like any entity
         let canvas = cat.and_then(|c| c.canvas_class(&x.cls));
-        out.push(Instance { geometry: gname, matrix: compose(m, &x.matrix), mtl: None, pal: None, ride: None, tag: None, canvas });
+        out.push(Instance {
+            geometry: gname,
+            matrix: compose(m, &x.matrix),
+            mtl: None,
+            pal: None,
+            ride: None,
+            tag: None,
+            canvas,
+        });
         stats.loadout_drawn += 1;
     }
 }
@@ -573,11 +737,33 @@ pub struct Collected {
 
 /// Flatten `entry` (and its nested containers) with the page default of `max_instances`.  `only_soc`: show just that .soc file of the
 /// container (see `socpak::read_entities`).
-pub fn collect(p4k: &P4k, entry: &Entry, only_soc: Option<&str>, max_instances: usize, items: Option<&dyn ItemMaterialSource>) -> Collected {
+pub fn collect(
+    p4k: &P4k,
+    entry: &Entry,
+    only_soc: Option<&str>,
+    max_instances: usize,
+    items: Option<&dyn ItemMaterialSource>,
+) -> Collected {
     let mut out = vec![];
-    let mut stats = Stats { max: max_instances, ..Default::default() };
-    collect_instances(p4k, entry, &IDENT, 0, &mut out, &mut stats, &HashSet::new(), only_soc, items);
-    Collected { instances: out, stats }
+    let mut stats = Stats {
+        max: max_instances,
+        ..Default::default()
+    };
+    collect_instances(
+        p4k,
+        entry,
+        &IDENT,
+        0,
+        &mut out,
+        &mut stats,
+        &HashSet::new(),
+        only_soc,
+        items,
+    );
+    Collected {
+        instances: out,
+        stats,
+    }
 }
 
 /// Matrices per geometry, geometries in name order (the first half of `build_socpak_scene`).
@@ -603,7 +789,15 @@ pub struct SceneOptions {
 
 impl Default for SceneOptions {
     fn default() -> Self {
-        SceneOptions { with_render: true, with_collision: true, max_render_tris: 60000, max_tex: 128, with_textures: true, only_soc: None, max_instances: MAX_INSTANCES }
+        SceneOptions {
+            with_render: true,
+            with_collision: true,
+            max_render_tris: 60000,
+            max_tex: 128,
+            with_textures: true,
+            only_soc: None,
+            max_instances: MAX_INSTANCES,
+        }
     }
 }
 
@@ -611,17 +805,31 @@ impl Default for SceneOptions {
 /// geometry file is built once (`builder::build_scene_named`, through one `MatRegistry`) and drawn once per entity by the viewer through
 /// its list of 3x4 matrices.  A geometry that fails to build is reported in `info.errors` and skipped (one unreadable geometry must not
 /// blank the scene); the error text is the Rust error's.
-pub fn build_socpak_scene(p4k: &P4k, entry: &Entry, o: &SceneOptions, items: Option<&dyn ItemMaterialSource>) -> Value {
-    let Collected { instances: out, stats } = collect(p4k, entry, o.only_soc.as_deref(), o.max_instances, None); // stats carry no items here, only the registry
+pub fn build_socpak_scene(
+    p4k: &P4k,
+    entry: &Entry,
+    o: &SceneOptions,
+    items: Option<&dyn ItemMaterialSource>,
+) -> Value {
+    let Collected {
+        instances: out,
+        stats,
+    } = collect(p4k, entry, o.only_soc.as_deref(), o.max_instances, None); // stats carry no items here, only the registry
     let by_geom = group_by_geometry(&out);
     let mut registry = MatRegistry::with_options(p4k, o.max_tex, o.with_textures, false);
     registry.items = items;
     let src = GeoSource::with_overlay(p4k, &stats.overlay);
     let tail = |n: &str| n.rsplit('/').next().unwrap().to_string();
-    let (mut parts, mut geoms, mut errors): (Vec<Value>, Vec<Value>, Vec<String>) = (vec![], vec![], stats.errors.clone());
+    let (mut parts, mut geoms, mut errors): (Vec<Value>, Vec<Value>, Vec<String>) =
+        (vec![], vec![], stats.errors.clone());
     let (mut counts, mut render_tris): (BTreeMap<String, usize>, usize) = (BTreeMap::new(), 0);
     let (mut mn, mut mx) = ([1e30f64; 3], [-1e30f64; 3]);
-    let opts = Options { with_render: o.with_render, with_collision: o.with_collision, max_render_tris: Some(o.max_render_tris), ..Options::default() };
+    let opts = Options {
+        with_render: o.with_render,
+        with_collision: o.with_collision,
+        max_render_tris: Some(o.max_render_tris),
+        ..Options::default()
+    };
     for (gname, mats) in &by_geom {
         let (info, gparts) = match build_scene_named(&src, gname, &opts, &mut registry) {
             Ok(x) => x,
@@ -641,12 +849,27 @@ pub fn build_socpak_scene(p4k: &P4k, entry: &Entry, o: &SceneOptions, items: Opt
             *counts.entry(k.clone()).or_insert(0) += v * n;
         }
         render_tris += info.render_tris.unwrap_or(0) * n;
-        errors.extend(info.errors.iter().take(2).map(|e| format!("{}: {}", tail(gname), e)));
-        let f = |v: &Value| v.as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect::<Vec<_>>();
+        errors.extend(
+            info.errors
+                .iter()
+                .take(2)
+                .map(|e| format!("{}: {}", tail(gname), e)),
+        );
+        let f = |v: &Value| {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x.as_f64().unwrap())
+                .collect::<Vec<_>>()
+        };
         let (lo, hi) = (f(&bbox[0]), f(&bbox[1]));
         for m in mats {
             for ci in 0..8 {
-                let c = [if ci & 1 == 0 { lo[0] } else { hi[0] }, if ci & 2 == 0 { lo[1] } else { hi[1] }, if ci & 4 == 0 { lo[2] } else { hi[2] }];
+                let c = [
+                    if ci & 1 == 0 { lo[0] } else { hi[0] },
+                    if ci & 2 == 0 { lo[1] } else { hi[1] },
+                    if ci & 4 == 0 { lo[2] } else { hi[2] },
+                ];
                 let w = p4k_formats::ivo::xform(m, c);
                 for k in 0..3 {
                     mn[k] = mn[k].min(w[k]);
@@ -656,14 +879,24 @@ pub fn build_socpak_scene(p4k: &P4k, entry: &Entry, o: &SceneOptions, items: Opt
         }
         geoms.push(json!({"name": gname, "mats": mats.iter().map(|m| m.iter().map(|v| rnd(*v, 6)).collect::<Vec<_>>()).collect::<Vec<_>>()}));
     }
-    let bbox = if mn[0] > mx[0] { json!([[-1, -1, -1], [1, 1, 1]]) } else { json!([mn, mx]) };
+    let bbox = if mn[0] > mx[0] {
+        json!([[-1, -1, -1], [1, 1, 1]])
+    } else {
+        json!([mn, mx])
+    };
     let mut notes = vec![
         format!("{} entities with geometry, {} distinct geometry files (each built once, instanced)", out.len(), by_geom.len()),
         format!("render meshes capped at {} tris per geometry, textures at {} px", o.max_render_tris, o.max_tex),
         "entity rotation read as w,x,y,z; Scale applied per axis; per-entity material overrides ignored".to_string(),
     ];
     if let Some(s) = &o.only_soc {
-        notes.insert(0, format!("showing only {} of this container (no .entxml entities, no nested containers)", s));
+        notes.insert(
+            0,
+            format!(
+                "showing only {} of this container (no .entxml entities, no nested containers)",
+                s
+            ),
+        );
     }
     if stats.no_geometry > 0 {
         notes.push(no_geometry_note(&stats, 6));
@@ -678,7 +911,10 @@ pub fn build_socpak_scene(p4k: &P4k, entry: &Entry, o: &SceneOptions, items: Opt
         notes.push(missing_geometry_note(&stats, 3));
     }
     if stats.truncated {
-        notes.push(format!("truncated at {} instances (pass ?max=N to the URL for more)", stats.max));
+        notes.push(format!(
+            "truncated at {} instances (pass ?max=N to the URL for more)",
+            stats.max
+        ));
     }
     notes.extend(summarise(&stats.notes));
     notes.extend(registry.notes.iter().cloned());
@@ -695,10 +931,15 @@ mod tests {
     /// Real archive (skipped without `$P4K_PATH`): a walk that finds its containers read ahead records what a plain walk records.
     #[test]
     fn walk_after_prefetch_equals_the_plain_walk() {
-        let Ok(path) = std::env::var("P4K_PATH") else { return };
+        let Ok(path) = std::env::var("P4K_PATH") else {
+            return;
+        };
         let Ok(p4k) = P4k::open(&path) else { return };
         let (mut nested, mut classes) = (0, 0);
-        for name in ["Data/ObjectContainers/EA/TheGoodDr/outpostlarge.socpak", "Data/ObjectContainers/PU/Wreckage/Space/spacewreck03.socpak"] {
+        for name in [
+            "Data/ObjectContainers/EA/TheGoodDr/outpostlarge.socpak",
+            "Data/ObjectContainers/PU/Wreckage/Space/spacewreck03.socpak",
+        ] {
             let Some(entry) = p4k.get(name) else { continue };
             let mut ahead_n = 0;
             let mut run = |ahead: bool| {
@@ -709,37 +950,96 @@ mod tests {
                     classes += prefetched_classes(&stats).0.len();
                 }
                 let mut out = vec![];
-                collect_instances(&p4k, entry, &IDENT, 0, &mut out, &mut stats, &HashSet::new(), None, None);
-                assert!(!ahead || stats.pre.is_empty(), "every container read ahead was used");
-                (format!("{:?}", out), stats.errors, stats.notes, stats.lights.len(), stats.volumes.len(), stats.decals.len(), stats.palette_order, stats.scopes)
+                collect_instances(
+                    &p4k,
+                    entry,
+                    &IDENT,
+                    0,
+                    &mut out,
+                    &mut stats,
+                    &HashSet::new(),
+                    None,
+                    None,
+                );
+                assert!(
+                    !ahead || stats.pre.is_empty(),
+                    "every container read ahead was used"
+                );
+                (
+                    format!("{:?}", out),
+                    stats.errors,
+                    stats.notes,
+                    stats.lights.len(),
+                    stats.volumes.len(),
+                    stats.decals.len(),
+                    stats.palette_order,
+                    stats.scopes,
+                )
             };
             let (plain, ahead) = (run(false), run(true));
             assert!(plain.0.len() > 10_000, "{}", name);
             assert!(plain == ahead, "{}", name);
             nested += ahead_n - 1;
         }
-        assert!(nested > 0 && classes > 0, "{} nested containers, {} classes among the samples", nested, classes);
+        assert!(
+            nested > 0 && classes > 0,
+            "{} nested containers, {} classes among the samples",
+            nested,
+            classes
+        );
     }
 
     /// Real archive (skipped without `$P4K_PATH`): a hospital bed carries its console in its default loadout, a plain prop carries nothing.
     #[test]
     fn an_entitys_default_loadout_is_placed_beside_it() {
-        let Ok(path) = std::env::var("P4K_PATH") else { return };
+        let Ok(path) = std::env::var("P4K_PATH") else {
+            return;
+        };
         let Ok(p4k) = P4k::open(&path) else { return };
         let items = crate::itemmaterials::ItemMaterials::load(&p4k).unwrap();
         let (mut out, mut stats) = (vec![], Stats::with_max(100));
-        place_loadout(&p4k, &items, None, "bed_hospital_2_a", &IDENT, &mut out, &mut stats);
-        assert!(out.iter().any(|i| i.geometry.contains("console_medical")), "{:?}", out.iter().map(|i| &i.geometry).collect::<Vec<_>>());
-        assert_eq!((stats.loadout_entities, stats.loadout_drawn), (1, out.len()));
+        place_loadout(
+            &p4k,
+            &items,
+            None,
+            "bed_hospital_2_a",
+            &IDENT,
+            &mut out,
+            &mut stats,
+        );
+        assert!(
+            out.iter().any(|i| i.geometry.contains("console_medical")),
+            "{:?}",
+            out.iter().map(|i| &i.geometry).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            (stats.loadout_entities, stats.loadout_drawn),
+            (1, out.len())
+        );
         let before = out.len();
-        place_loadout(&p4k, &items, None, "no_such_class_for_the_test", &IDENT, &mut out, &mut stats);
+        place_loadout(
+            &p4k,
+            &items,
+            None,
+            "no_such_class_for_the_test",
+            &IDENT,
+            &mut out,
+            &mut stats,
+        );
         assert_eq!((out.len(), stats.loadout_entities), (before, 1));
     }
 
     #[test]
     fn data_prefix() {
-        assert!(is_vis_hull("objects/planets/cave/rock01/ent/ent_001/ent_001_vis.cgf") && is_vis_hull("Data/Objects/X/Room_VIS.CGF"));
-        assert!(!is_vis_hull("objects/planets/cave/rock01/ent/ent_001/ent_001.cgf") && !is_vis_hull("objects/a/visor.cgf") && !is_vis_hull("objects/a_vis/b.cgf"));
+        assert!(
+            is_vis_hull("objects/planets/cave/rock01/ent/ent_001/ent_001_vis.cgf")
+                && is_vis_hull("Data/Objects/X/Room_VIS.CGF")
+        );
+        assert!(
+            !is_vis_hull("objects/planets/cave/rock01/ent/ent_001/ent_001.cgf")
+                && !is_vis_hull("objects/a/visor.cgf")
+                && !is_vis_hull("objects/a_vis/b.cgf")
+        );
         assert_eq!(data_path("objects/a.cgf"), "data/objects/a.cgf");
         assert_eq!(data_path("data/objects/a.cgf"), "data/objects/a.cgf");
     }
@@ -752,7 +1052,15 @@ mod tests {
 
     #[test]
     fn groups_sorted() {
-        let mk = |g: &str| Instance { geometry: g.into(), matrix: IDENT, mtl: None, pal: None, ride: None, tag: None, canvas: None };
+        let mk = |g: &str| Instance {
+            geometry: g.into(),
+            matrix: IDENT,
+            mtl: None,
+            pal: None,
+            ride: None,
+            tag: None,
+            canvas: None,
+        };
         let v = vec![mk("b"), mk("a"), mk("b")];
         let g = group_by_geometry(&v);
         assert_eq!(g.keys().copied().collect::<Vec<_>>(), ["a", "b"]);

@@ -31,7 +31,12 @@ pub struct Format {
 }
 
 const fn fmt(name: &'static str, block: usize, bytes: usize, srgb: bool) -> Option<Format> {
-    Some(Format { name, block, bytes, srgb })
+    Some(Format {
+        name,
+        block,
+        bytes,
+        srgb,
+    })
 }
 
 /// Format(name, block, bytes, srgb) for a DXGI code, or None when the format is not known here.
@@ -70,22 +75,44 @@ pub fn format_info(dxgi: u32) -> Option<Format> {
     }
 }
 
-pub const DECODABLE: [&str; 19] = ["bc1", "bc2", "bc3", "bc7", "bc6h", "bc6hs", "a8", "rg8", "bgrx8", "r16", "rg16", "bgr8", "bc4", "bc4s", "bc5", "bc5s", "rgba8", "bgra8", "r8"];
+pub const DECODABLE: [&str; 19] = [
+    "bc1", "bc2", "bc3", "bc7", "bc6h", "bc6hs", "a8", "rg8", "bgrx8", "r16", "rg16", "bgr8",
+    "bc4", "bc4s", "bc5", "bc5s", "rgba8", "bgra8", "r8",
+];
 
 fn c565(c: u16) -> [u8; 3] {
     let (r, g, b) = ((c >> 11) & 31, (c >> 5) & 63, c & 31);
-    [((r << 3) | (r >> 2)) as u8, ((g << 2) | (g >> 4)) as u8, ((b << 3) | (b >> 2)) as u8]
+    [
+        ((r << 3) | (r >> 2)) as u8,
+        ((g << 2) | (g >> 4)) as u8,
+        ((b << 3) | (b >> 2)) as u8,
+    ]
 }
 
 fn bc1_colors(c0: u16, c1: u16, punch_through: bool) -> [[u8; 4]; 4] {
     let (a, b) = (c565(c0), c565(c1));
     let mix = |wa: u32, wb: u32, d: u32| -> [u8; 4] {
-        [((wa * a[0] as u32 + wb * b[0] as u32) / d) as u8, ((wa * a[1] as u32 + wb * b[1] as u32) / d) as u8, ((wa * a[2] as u32 + wb * b[2] as u32) / d) as u8, 255]
+        [
+            ((wa * a[0] as u32 + wb * b[0] as u32) / d) as u8,
+            ((wa * a[1] as u32 + wb * b[1] as u32) / d) as u8,
+            ((wa * a[2] as u32 + wb * b[2] as u32) / d) as u8,
+            255,
+        ]
     };
     if c0 > c1 || !punch_through {
-        [[a[0], a[1], a[2], 255], [b[0], b[1], b[2], 255], mix(2, 1, 3), mix(1, 2, 3)]
+        [
+            [a[0], a[1], a[2], 255],
+            [b[0], b[1], b[2], 255],
+            mix(2, 1, 3),
+            mix(1, 2, 3),
+        ]
     } else {
-        [[a[0], a[1], a[2], 255], [b[0], b[1], b[2], 255], mix(1, 1, 2), [0, 0, 0, 0]]
+        [
+            [a[0], a[1], a[2], 255],
+            [b[0], b[1], b[2], 255],
+            mix(1, 1, 2),
+            [0, 0, 0, 0],
+        ]
     }
 }
 
@@ -149,7 +176,14 @@ fn bc4s_values(blk: &[u8]) -> [f64; 16] {
 }
 
 /// Decode a block format row by row: `block_fn(blk, px)` fills the 16 RGBA texels of one block (row-major 4x4).
-fn decode_blocks(data: &[u8], w: usize, h: usize, bs: usize, alpha_opaque: bool, block_fn: impl Fn(&[u8], &mut [[u8; 4]; 16]) + Sync) -> Vec<u8> {
+fn decode_blocks(
+    data: &[u8],
+    w: usize,
+    h: usize,
+    bs: usize,
+    alpha_opaque: bool,
+    block_fn: impl Fn(&[u8], &mut [[u8; 4]; 16]) + Sync,
+) -> Vec<u8> {
     let (bw, bh) = (w.div_ceil(4).max(1), h.div_ceil(4).max(1));
     let mut out = vec![0u8; w * h * 4];
     if alpha_opaque {
@@ -158,25 +192,29 @@ fn decode_blocks(data: &[u8], w: usize, h: usize, bs: usize, alpha_opaque: bool,
     if w == 0 || h == 0 {
         return out;
     }
-    out.par_chunks_mut(w * 4 * 4).enumerate().for_each(|(by, rows)| {
-        if by >= bh {
-            return;
-        }
-        let nrows = rows.len() / (w * 4);
-        let mut px = [[0u8; 4]; 16];
-        for bx in 0..bw {
-            let pos = (by * bw + bx) * bs;
-            let Some(blk) = data.get(pos..pos + bs) else { return };
-            block_fn(blk, &mut px);
-            for (i, texel) in px.iter().enumerate() {
-                let (x, y) = (bx * 4 + (i & 3), i >> 2);
-                if x >= w || y >= nrows {
-                    continue;
-                }
-                rows[(y * w + x) * 4..(y * w + x) * 4 + 4].copy_from_slice(texel);
+    out.par_chunks_mut(w * 4 * 4)
+        .enumerate()
+        .for_each(|(by, rows)| {
+            if by >= bh {
+                return;
             }
-        }
-    });
+            let nrows = rows.len() / (w * 4);
+            let mut px = [[0u8; 4]; 16];
+            for bx in 0..bw {
+                let pos = (by * bw + bx) * bs;
+                let Some(blk) = data.get(pos..pos + bs) else {
+                    return;
+                };
+                block_fn(blk, &mut px);
+                for (i, texel) in px.iter().enumerate() {
+                    let (x, y) = (bx * 4 + (i & 3), i >> 2);
+                    if x >= w || y >= nrows {
+                        continue;
+                    }
+                    rows[(y * w + x) * 4..(y * w + x) * 4 + 4].copy_from_slice(texel);
+                }
+            }
+        });
     out
 }
 
@@ -184,7 +222,11 @@ fn decode_blocks(data: &[u8], w: usize, h: usize, bs: usize, alpha_opaque: bool,
 pub fn decode_bc(fmt: &str, data: &[u8], w: usize, h: usize) -> Vec<u8> {
     match fmt {
         "bc1" => decode_blocks(data, w, h, 8, false, |blk, px| {
-            let cols = bc1_colors(u16::from_le_bytes([blk[0], blk[1]]), u16::from_le_bytes([blk[2], blk[3]]), true);
+            let cols = bc1_colors(
+                u16::from_le_bytes([blk[0], blk[1]]),
+                u16::from_le_bytes([blk[2], blk[3]]),
+                true,
+            );
             let bits = u32::from_le_bytes([blk[4], blk[5], blk[6], blk[7]]);
             for i in 0..16 {
                 px[i] = cols[((bits >> (2 * i)) & 3) as usize];
@@ -193,7 +235,11 @@ pub fn decode_bc(fmt: &str, data: &[u8], w: usize, h: usize) -> Vec<u8> {
         "bc2" | "bc3" => {
             let bc2 = fmt == "bc2";
             decode_blocks(data, w, h, 16, false, move |blk, px| {
-                let cols = bc1_colors(u16::from_le_bytes([blk[8], blk[9]]), u16::from_le_bytes([blk[10], blk[11]]), false);
+                let cols = bc1_colors(
+                    u16::from_le_bytes([blk[8], blk[9]]),
+                    u16::from_le_bytes([blk[10], blk[11]]),
+                    false,
+                );
                 let bits = u32::from_le_bytes([blk[12], blk[13], blk[14], blk[15]]);
                 let mut alpha = [0u8; 16];
                 if bc2 {
@@ -214,7 +260,9 @@ pub fn decode_bc(fmt: &str, data: &[u8], w: usize, h: usize) -> Vec<u8> {
         "bc7" => decode_blocks(data, w, h, 16, false, crate::bc7::decode_block),
         "bc6h" | "bc6hs" => {
             let signed = fmt == "bc6hs";
-            decode_blocks(data, w, h, 16, true, move |blk, px| crate::bc6h::decode_block_ldr(blk, signed, px))
+            decode_blocks(data, w, h, 16, true, move |blk, px| {
+                crate::bc6h::decode_block_ldr(blk, signed, px)
+            })
         }
         _ => panic!("decode_bc: {}", fmt),
     }
@@ -232,16 +280,27 @@ pub fn decode(fmt: &str, data: &[u8], w: usize, h: usize) -> Result<Vec<u8>> {
             let m = n.min(data.len());
             out[..m].copy_from_slice(&data[..m]);
             if fmt == "bgra8" {
-                out.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
+                out.as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .for_each(|p| p.swap(0, 2));
             }
             Ok(out)
         }
         // four half floats, tone mapped like BC6H
         "rgba16f" => {
             let mut out = vec![0u8; w * h * 4];
-            for (px, src) in out.as_chunks_mut::<4>().0.iter_mut().zip(data.as_chunks::<8>().0) {
+            for (px, src) in out
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(data.as_chunks::<8>().0)
+            {
                 for c in 0..3 {
-                    px[c] = crate::bc6h::tonemap(crate::bc6h::half_to_f32(u16::from_le_bytes([src[2 * c], src[2 * c + 1]])));
+                    px[c] = crate::bc6h::tonemap(crate::bc6h::half_to_f32(u16::from_le_bytes([
+                        src[2 * c],
+                        src[2 * c + 1],
+                    ])));
                 }
                 px[3] = 255;
             }
@@ -276,31 +335,45 @@ pub fn decode(fmt: &str, data: &[u8], w: usize, h: usize) -> Result<Vec<u8>> {
         }
         "bc4s" | "bc5s" => {
             let bc5 = fmt == "bc5s";
-            Ok(decode_blocks(data, w, h, if bc5 { 16 } else { 8 }, true, move |blk, px| {
-                let xs = bc4s_values(&blk[..8]);
-                let ys = if bc5 { bc4s_values(&blk[8..]) } else { xs };
-                for i in 0..16 {
-                    let (x, y) = (xs[i], ys[i]);
-                    let q = |v: f64| round_dp((v * 0.5 + 0.5) * 255.0) as u8;
-                    px[i] = if bc5 {
-                        let z = f64::max(0.0, 1.0 - x * x - y * y).powf(0.5);
-                        [q(x), q(y), q(z), 255]
-                    } else {
-                        let g = q(x);
-                        [g, g, g, 255]
-                    };
-                }
-            }))
+            Ok(decode_blocks(
+                data,
+                w,
+                h,
+                if bc5 { 16 } else { 8 },
+                true,
+                move |blk, px| {
+                    let xs = bc4s_values(&blk[..8]);
+                    let ys = if bc5 { bc4s_values(&blk[8..]) } else { xs };
+                    for i in 0..16 {
+                        let (x, y) = (xs[i], ys[i]);
+                        let q = |v: f64| round_dp((v * 0.5 + 0.5) * 255.0) as u8;
+                        px[i] = if bc5 {
+                            let z = f64::max(0.0, 1.0 - x * x - y * y).powf(0.5);
+                            [q(x), q(y), q(z), 255]
+                        } else {
+                            let g = q(x);
+                            [g, g, g, 255]
+                        };
+                    }
+                },
+            ))
         }
         "bc4" | "bc5" => {
             let bc5 = fmt == "bc5";
-            Ok(decode_blocks(data, w, h, if bc5 { 16 } else { 8 }, true, move |blk, px| {
-                let red = bc4_values(&blk[..8]);
-                let green = if bc5 { bc4_values(&blk[8..]) } else { red };
-                for i in 0..16 {
-                    px[i] = [red[i], green[i], if bc5 { 0 } else { red[i] }, 255];
-                }
-            }))
+            Ok(decode_blocks(
+                data,
+                w,
+                h,
+                if bc5 { 16 } else { 8 },
+                true,
+                move |blk, px| {
+                    let red = bc4_values(&blk[..8]);
+                    let green = if bc5 { bc4_values(&blk[8..]) } else { red };
+                    for i in 0..16 {
+                        px[i] = [red[i], green[i], if bc5 { 0 } else { red[i] }, 255];
+                    }
+                },
+            ))
         }
         _ => Err(Error::msg(format!("cannot decode {} here", fmt))),
     }
@@ -327,7 +400,11 @@ fn legacy_pixel(d: &[u8]) -> Option<u32> {
     }
     let flags = u32_at(d, 80).ok()?;
     let bits = u32_at(d, 88).ok()?;
-    let (r, g, b) = (u32_at(d, 92).ok()?, u32_at(d, 96).ok()?, u32_at(d, 100).ok()?);
+    let (r, g, b) = (
+        u32_at(d, 92).ok()?,
+        u32_at(d, 96).ok()?,
+        u32_at(d, 100).ok()?,
+    );
     if flags & 0x20000 != 0 && bits == 8 {
         return Some(61);
     }
@@ -383,7 +460,13 @@ pub fn parse_header(d: &[u8]) -> Option<Header> {
         }
         (dx, 128)
     };
-    Some(Header { width, height, mips: mips.max(1), dxgi, header_size: hdr })
+    Some(Header {
+        width,
+        height,
+        mips: mips.max(1),
+        dxgi,
+        header_size: hdr,
+    })
 }
 
 /// Number of depth slices of the base level: > 1 for a volume (3D) texture, else 1.  A volume has the DDSD_DEPTH flag (0x800000)
@@ -417,7 +500,10 @@ const DX10_DIMENSION_2D: u32 = 3;
 /// header of 512 x 512 B8G8R8X8, array size 3, whose side file of each mip holds all three layers one after another and whose base file
 /// holds the remaining small mips layer by layer, as for a cube map's faces).
 fn dx10_array_size(d: &[u8]) -> usize {
-    if d.len() < 148 || &d[84..88] != b"DX10" || u32_at(d, DX10_DIMENSION_AT).unwrap_or(0) != DX10_DIMENSION_2D {
+    if d.len() < 148
+        || &d[84..88] != b"DX10"
+        || u32_at(d, DX10_DIMENSION_AT).unwrap_or(0) != DX10_DIMENSION_2D
+    {
         return 1;
     }
     (u32_at(d, DX10_ARRAY_SIZE_AT).unwrap_or(1) as usize).max(1)
@@ -459,8 +545,16 @@ pub fn block_format(dxgi: u32) -> Option<(&'static str, usize)> {
 
 /// ([(w, h)], [byte size]) per mip, largest first, for a Format; a volume texture (depth > 1) has max(1, depth >> level) slices
 /// per mip, all in the size.
-pub fn mip_sizes(w: usize, h: usize, mips: usize, fi: &Format, depth: usize) -> (Vec<(usize, usize)>, Vec<usize>) {
-    let dims: Vec<(usize, usize)> = (0..mips).map(|i| ((w >> i).max(1), (h >> i).max(1))).collect();
+pub fn mip_sizes(
+    w: usize,
+    h: usize,
+    mips: usize,
+    fi: &Format,
+    depth: usize,
+) -> (Vec<(usize, usize)>, Vec<usize>) {
+    let dims: Vec<(usize, usize)> = (0..mips)
+        .map(|i| ((w >> i).max(1), (h >> i).max(1)))
+        .collect();
     let sizes = dims
         .iter()
         .enumerate()
@@ -504,7 +598,9 @@ pub fn bc2_bc3_alpha_coverage(fmt: &str, data: &[u8], w: usize, h: usize, cut: f
     let (mut hit, mut total, mut pos) = (0u64, 0u64, 0usize);
     for by in 0..bh {
         for bx in 0..bw {
-            let Some(blk) = data.get(pos..pos + 16) else { return coverage(hit as f64, total) };
+            let Some(blk) = data.get(pos..pos + 16) else {
+                return coverage(hit as f64, total);
+            };
             pos += 16;
             let alpha: [u8; 16] = if fmt == "bc2" {
                 let a64 = u64::from_le_bytes(blk[..8].try_into().unwrap());
@@ -537,7 +633,9 @@ pub fn bc1_alpha_coverage(data: &[u8], w: usize, h: usize, cut: f64) -> Option<f
     let (mut hit, mut total, mut pos) = (0u64, 0u64, 0usize);
     for by in 0..bh {
         for bx in 0..bw {
-            let Some(blk) = data.get(pos..pos + 8) else { return coverage(hit as f64, total) };
+            let Some(blk) = data.get(pos..pos + 8) else {
+                return coverage(hit as f64, total);
+            };
             pos += 8;
             let c0 = blk[0] as u32 | (blk[1] as u32) << 8;
             let c1 = blk[2] as u32 | (blk[3] as u32) << 8;
@@ -585,7 +683,9 @@ pub fn bc7_alpha_coverage(data: &[u8], w: usize, h: usize, cut: f64) -> Option<f
     let (mut hit, mut total, mut pos) = (0.0f64, 0u64, 0usize);
     for by in 0..bh {
         for bx in 0..bw {
-            let Some(blk) = data.get(pos..pos + 16) else { return coverage(hit, total) };
+            let Some(blk) = data.get(pos..pos + 16) else {
+                return coverage(hit, total);
+            };
             pos += 16;
             let v = u128::from_le_bytes(blk.try_into().unwrap());
             let b0 = blk[0];
@@ -602,7 +702,14 @@ pub fn bc7_alpha_coverage(data: &[u8], w: usize, h: usize, cut: f64) -> Option<f
                     })
                     .collect();
                 let (mn, mx) = (*al.iter().min().unwrap(), *al.iter().max().unwrap());
-                hit += n as f64 * if mn >= thr { 1.0 } else if mx < thr { 0.0 } else { 0.5 };
+                hit += n as f64
+                    * if mn >= thr {
+                        1.0
+                    } else if mx < thr {
+                        0.0
+                    } else {
+                        0.5
+                    };
             } else {
                 let (a0, a1, idx, wt): (i64, i64, [usize; 16], &[i64]);
                 if mode == 6 {
@@ -619,7 +726,12 @@ pub fn bc7_alpha_coverage(data: &[u8], w: usize, h: usize, cut: f64) -> Option<f
                     if mode == 5 {
                         rot = ((v >> 6) & 3) as usize;
                         (e0, e1) = (((v >> 50) & 255) as i64, ((v >> 58) & 255) as i64);
-                        (ci, cw, ai, aw) = (bc7_indices(v, 66, 2), &BC7_W2, bc7_indices(v, 97, 2), &BC7_W2);
+                        (ci, cw, ai, aw) = (
+                            bc7_indices(v, 66, 2),
+                            &BC7_W2,
+                            bc7_indices(v, 97, 2),
+                            &BC7_W2,
+                        );
                         (offs, bits) = ([8, 15, 22, 29, 36, 43], 7);
                     } else {
                         rot = ((v >> 5) & 3) as usize;
@@ -677,7 +789,18 @@ mod tests {
     fn legacy_header(flags: u32, bits: u32, masks: [u32; 4], caps2: u32) -> Vec<u8> {
         let mut d = vec![0u8; 128];
         d[..4].copy_from_slice(b"DDS ");
-        for (o, v) in [(12, 4u32), (16, 4), (28, 1), (80, flags), (88, bits), (92, masks[0]), (96, masks[1]), (100, masks[2]), (104, masks[3]), (112, caps2)] {
+        for (o, v) in [
+            (12, 4u32),
+            (16, 4),
+            (28, 1),
+            (80, flags),
+            (88, bits),
+            (92, masks[0]),
+            (96, masks[1]),
+            (100, masks[2]),
+            (104, masks[3]),
+            (112, caps2),
+        ] {
             d[o..o + 4].copy_from_slice(&v.to_le_bytes());
         }
         d
@@ -687,19 +810,40 @@ mod tests {
     fn legacy_pixel_formats_and_decode() {
         let h = |f, b, m| parse_header(&legacy_header(f, b, m, 0)).unwrap().dxgi;
         assert_eq!(h(0x41, 32, [0xff0000, 0xff00, 0xff, 0xff000000]), Some(87));
-        assert_eq!(h(0x40, 24, [0xff0000, 0xff00, 0xff, 0]), Some(DXGI_PRIVATE_BGR8));
+        assert_eq!(
+            h(0x40, 24, [0xff0000, 0xff00, 0xff, 0]),
+            Some(DXGI_PRIVATE_BGR8)
+        );
         assert_eq!(h(0x40, 16, [0xffff, 0, 0, 0]), Some(56));
         assert_eq!(h(0x40, 32, [0xffff, 0xffff0000, 0, 0]), Some(35));
         assert_eq!(h(0x2, 8, [0, 0, 0, 0xff]), Some(65));
         assert_eq!(h(0x20000, 8, [0xff, 0, 0, 0]), Some(61));
         assert_eq!(h(0x80000, 32, [0xffff, 0xffff0000, 0, 0]), None);
         // decoders (2 x 1 pixels)
-        assert_eq!(decode("bgr8", &[1, 2, 3, 4, 5, 6], 2, 1).unwrap(), [3, 2, 1, 255, 6, 5, 4, 255]);
-        assert_eq!(decode("bgrx8", &[1, 2, 3, 0, 4, 5, 6, 0], 2, 1).unwrap(), [3, 2, 1, 255, 6, 5, 4, 255]);
-        assert_eq!(decode("rg8", &[10, 20, 30, 40], 2, 1).unwrap(), [10, 20, 0, 255, 30, 40, 0, 255]);
-        assert_eq!(decode("r16", &[0x34, 0x12, 0xff, 0xff], 2, 1).unwrap(), [0x12, 0x12, 0x12, 255, 255, 255, 255, 255]);
-        assert_eq!(decode("rg16", &[0, 1, 0, 2], 2, 1).unwrap()[..4], [1, 2, 0, 255]);
-        assert_eq!(decode("a8", &[7, 9], 2, 1).unwrap(), [7, 7, 7, 255, 9, 9, 9, 255]);
+        assert_eq!(
+            decode("bgr8", &[1, 2, 3, 4, 5, 6], 2, 1).unwrap(),
+            [3, 2, 1, 255, 6, 5, 4, 255]
+        );
+        assert_eq!(
+            decode("bgrx8", &[1, 2, 3, 0, 4, 5, 6, 0], 2, 1).unwrap(),
+            [3, 2, 1, 255, 6, 5, 4, 255]
+        );
+        assert_eq!(
+            decode("rg8", &[10, 20, 30, 40], 2, 1).unwrap(),
+            [10, 20, 0, 255, 30, 40, 0, 255]
+        );
+        assert_eq!(
+            decode("r16", &[0x34, 0x12, 0xff, 0xff], 2, 1).unwrap(),
+            [0x12, 0x12, 0x12, 255, 255, 255, 255, 255]
+        );
+        assert_eq!(
+            decode("rg16", &[0, 1, 0, 2], 2, 1).unwrap()[..4],
+            [1, 2, 0, 255]
+        );
+        assert_eq!(
+            decode("a8", &[7, 9], 2, 1).unwrap(),
+            [7, 7, 7, 255, 9, 9, 9, 255]
+        );
         for n in ["a8", "rg8", "bgrx8", "r16", "rg16", "bgr8", "bc6h", "bc6hs"] {
             assert!(DECODABLE.contains(&n), "{}", n);
         }
@@ -721,8 +865,24 @@ mod tests {
     fn cube_map_faces() {
         let plain = legacy_header(0x40, 32, [0xff0000, 0xff00, 0xff, 0], 0);
         assert_eq!(parse_faces(&plain), 1);
-        assert_eq!(parse_faces(&legacy_header(0x40, 32, [0xff0000, 0xff00, 0xff, 0], 0x200 | 0xFC00)), 6);
-        assert_eq!(parse_faces(&legacy_header(0x40, 32, [0xff0000, 0xff00, 0xff, 0], 0x200 | 0x400 | 0x800)), 2);
+        assert_eq!(
+            parse_faces(&legacy_header(
+                0x40,
+                32,
+                [0xff0000, 0xff00, 0xff, 0],
+                0x200 | 0xFC00
+            )),
+            6
+        );
+        assert_eq!(
+            parse_faces(&legacy_header(
+                0x40,
+                32,
+                [0xff0000, 0xff00, 0xff, 0],
+                0x200 | 0x400 | 0x800
+            )),
+            2
+        );
         // DX10 header with the TEXTURECUBE misc flag
         let mut d = legacy_header(0x4, 0, [0; 4], 0);
         d[84..88].copy_from_slice(b"DX10");
@@ -756,9 +916,14 @@ mod tests {
         for (f, e) in [("bc6h", 0x3ffu128), ("bc6hs", 0x1ff)] {
             let v: u128 = 0b00011 | (0..6).fold(0u128, |a, i| a | (e << (5 + 10 * i)));
             let px = decode(f, &v.to_le_bytes(), 4, 4).unwrap();
-            assert!(px.as_chunks::<4>().0.iter().all(|p| *p == [255; 4]), "{}", f);
+            assert!(
+                px.as_chunks::<4>().0.iter().all(|p| *p == [255; 4]),
+                "{}",
+                f
+            );
         }
-        let blk = (0b00011u128 | (0..6).fold(0u128, |a, i| a | (0x3ffu128 << (5 + 10 * i)))).to_le_bytes();
+        let blk = (0b00011u128 | (0..6).fold(0u128, |a, i| a | (0x3ffu128 << (5 + 10 * i))))
+            .to_le_bytes();
         // a 2 x 2 image only uses the top-left corner of the block
         assert_eq!(decode("bc6h", &blk, 2, 2).unwrap().len(), 16);
     }
@@ -841,7 +1006,10 @@ mod tests {
         let z: u128 = 1 << 6;
         assert_eq!(bc7_alpha_coverage(&z.to_le_bytes(), 4, 4, 0.5), Some(0.0));
         // modes 0-3 carry no alpha: opaque
-        assert_eq!(bc7_alpha_coverage(&1u128.to_le_bytes(), 4, 4, 0.5), Some(1.0));
+        assert_eq!(
+            bc7_alpha_coverage(&1u128.to_le_bytes(), 4, 4, 0.5),
+            Some(1.0)
+        );
         // mode 7 with mixed endpoints counts half: alpha endpoints 0, 0, 31<<..: build 4 endpoints (5 bits) = 0,0,31,31
         let mut m7: u128 = 1 << 7;
         m7 |= 31u128 << (74 + 10);

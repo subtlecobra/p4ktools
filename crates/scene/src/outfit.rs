@@ -31,16 +31,28 @@ type Best = Option<((i64, usize, String), String, Vec<Value>)>;
 pub type CompleteSet = (BTreeMap<String, String>, bool, Option<String>);
 
 pub const CACHE_VERSION: i64 = 1;
-pub const CARRY_FLAGS: [&str; 4] = ["heldentity", "attach_helmet", "inventoryinternalonly", "invisible"];
+pub const CARRY_FLAGS: [&str; 4] = [
+    "heldentity",
+    "attach_helmet",
+    "inventoryinternalonly",
+    "invisible",
+];
 pub const HEAD_TYPE: &str = "Char_Head";
 pub const BODY_TYPE: &str = "Char_Body";
 pub const FOLDER: &str = "/scitem/characters/";
 pub const SEXES: [&str; 2] = ["male", "female"];
-pub const REGIONS: [&str; 6] = ["Head", "Torso", "LeftArm", "RightArm", "LeftLeg", "RightLeg"];
+pub const REGIONS: [&str; 6] = [
+    "Head", "Torso", "LeftArm", "RightArm", "LeftLeg", "RightLeg",
+];
 
 /// JSON row of a port keeping only the `Char_*` types: {name, types: [[type, [sub types]]], min, max, flags}.
 pub fn port_row(port: &Port) -> Value {
-    let types: Vec<Value> = port.types.iter().filter(|(t, _)| t.starts_with("Char_")).map(|(t, subs)| json!([t, subs.iter().collect::<Vec<_>>()])).collect();
+    let types: Vec<Value> = port
+        .types
+        .iter()
+        .filter(|(t, _)| t.starts_with("Char_"))
+        .map(|(t, subs)| json!([t, subs.iter().collect::<Vec<_>>()]))
+        .collect();
     json!({"name": port.name, "types": types, "min": port.min, "max": port.max, "flags": port.flags.iter().collect::<Vec<_>>()})
 }
 
@@ -49,7 +61,11 @@ pub fn char_ports(stats: &ItemStats, cls: &str) -> Vec<Value> {
     swaps::item_ports(stats, cls)
         .iter()
         .map(|(_, p)| port_row(p))
-        .filter(|r| !arr(&r["types"]).is_empty() && !s(&r["name"]).is_empty() && !s(&r["name"]).to_lowercase().starts_with("weapon_attach"))
+        .filter(|r| {
+            !arr(&r["types"]).is_empty()
+                && !s(&r["name"]).is_empty()
+                && !s(&r["name"]).to_lowercase().starts_with("weapon_attach")
+        })
         .collect()
 }
 
@@ -67,14 +83,37 @@ pub fn item_row(stats: &ItemStats, entry: &Value) -> Value {
     let data = stats.record(cls, 14).unwrap_or(Value::Null);
     let cl = comp(&data, "SCItemClothingParams");
     let arm = comp(&data, "SCItemSuitArmorParams");
-    let parts: Vec<Option<Value>> = arr(g(arm, "protectedBodyParts")).iter().map(|p| stats.rref(p, 4)).collect();
-    let hides: BTreeSet<String> = arr(g(cl, "HiddenParts")).iter().filter(|h| truthy(h) && truthy(g(h, "PortName"))).map(|h| s(g(h, "PortName")).to_lowercase()).collect();
-    let covers: BTreeSet<String> = parts.iter().flatten().filter(|p| truthy(g(p, "jointName"))).map(|p| s(g(p, "jointName")).to_string()).collect();
-    let zones: BTreeSet<String> = arr(g(cl, "Chunks")).iter().filter(|c| truthy(c) && truthy(g(c, "MeshChunk"))).map(|c| s(g(c, "MeshChunk")).to_string()).collect();
+    let parts: Vec<Option<Value>> = arr(g(arm, "protectedBodyParts"))
+        .iter()
+        .map(|p| stats.rref(p, 4))
+        .collect();
+    let hides: BTreeSet<String> = arr(g(cl, "HiddenParts"))
+        .iter()
+        .filter(|h| truthy(h) && truthy(g(h, "PortName")))
+        .map(|h| s(g(h, "PortName")).to_lowercase())
+        .collect();
+    let covers: BTreeSet<String> = parts
+        .iter()
+        .flatten()
+        .filter(|p| truthy(g(p, "jointName")))
+        .map(|p| s(g(p, "jointName")).to_string())
+        .collect();
+    let zones: BTreeSet<String> = arr(g(cl, "Chunks"))
+        .iter()
+        .filter(|c| truthy(c) && truthy(g(c, "MeshChunk")))
+        .map(|c| s(g(c, "MeshChunk")).to_string())
+        .collect();
     let sig: Vec<Value> = arr(g(arm, "signatureParams"))
         .iter()
         .filter(|x| truthy(x))
-        .map(|x| json!([g(x, "signatureType"), or_zero(g(x, "signatureEmission")), or_zero(g(x, "signatureReductionWeighted")), or_zero(g(x, "signatureReductionAbsolute"))]))
+        .map(|x| {
+            json!([
+                g(x, "signatureType"),
+                or_zero(g(x, "signatureEmission")),
+                or_zero(g(x, "signatureReductionWeighted")),
+                or_zero(g(x, "signatureReductionAbsolute"))
+            ])
+        })
         .collect();
     json!({"cls": cls, "type": g(entry, "type"), "subtype": s(g(entry, "subtype")).to_lowercase(), "size": g(entry, "size"), "ports": char_ports(stats, cls),
         "hides": hides, "covers": covers, "zones": zones, "sig": sig})
@@ -82,19 +121,36 @@ pub fn item_row(stats: &ItemStats, entry: &Value) -> Value {
 
 /// {"male": host, "female": host, "head": host} with host = {cls, ports}: the body records and the head record with the most wearable ports.
 pub fn find_hosts(items: &ItemMaterials, stats: &ItemStats) -> Value {
-    let Some(d) = items.datacore() else { return json!({}) };
+    let Some(d) = items.datacore() else {
+        return json!({});
+    };
     let (mut bodies, mut heads): (Vec<String>, Vec<String>) = (vec![], vec![]);
     for (k, i) in ordered_names(items, RECORD) {
-        if !d.record_file(i).map(|f| f.to_lowercase().contains(FOLDER)).unwrap_or(false) {
+        if !d
+            .record_file(i)
+            .map(|f| f.to_lowercase().contains(FOLDER))
+            .unwrap_or(false)
+        {
             continue;
         }
         let Ok(rec) = d.record(i) else { continue };
-        let Ok(data) = d.record_data(&rec, 4) else { continue };
+        let Ok(data) = d.record_data(&rec, 4) else {
+            continue;
+        };
         let data = data.to_json();
-        let att = arr(g(&data, "Components")).iter().find(|c| truthy(c) && struct_of(c) == "SAttachableComponentParams").map(|c| g(c, "AttachDef").clone()).unwrap_or(Value::Null);
+        let att = arr(g(&data, "Components"))
+            .iter()
+            .find(|c| truthy(c) && struct_of(c) == "SAttachableComponentParams")
+            .map(|c| g(c, "AttachDef").clone())
+            .unwrap_or(Value::Null);
         let t = s(g(&att, "Type"));
         if t == BODY_TYPE || (t == HEAD_TYPE && s(g(&att, "SubType")) != "Medical") {
-            (if t == BODY_TYPE { &mut bodies } else { &mut heads }).push(k[RECORD.len()..].to_string());
+            (if t == BODY_TYPE {
+                &mut bodies
+            } else {
+                &mut heads
+            })
+            .push(k[RECORD.len()..].to_string());
         }
     }
     let mut out = Map::new();
@@ -102,7 +158,11 @@ pub fn find_hosts(items: &ItemMaterials, stats: &ItemStats) -> Value {
         let mut best: Best = None;
         for cls in &bodies {
             let ports = char_ports(stats, cls);
-            let head = ports.iter().any(|p| arr(&p["types"]).iter().any(|t| s(&t[0]) == HEAD_TYPE && arr(&t[1]).iter().any(|x| s(x) == sex)));
+            let head = ports.iter().any(|p| {
+                arr(&p["types"])
+                    .iter()
+                    .any(|t| s(&t[0]) == HEAD_TYPE && arr(&t[1]).iter().any(|x| s(x) == sex))
+            });
             if head && !ports.is_empty() {
                 let key = (-(ports.len() as i64), cls.chars().count(), cls.clone());
                 if best.as_ref().is_none_or(|b| key < b.0) {
@@ -117,7 +177,14 @@ pub fn find_hosts(items: &ItemMaterials, stats: &ItemStats) -> Value {
     let mut best: Best = None;
     for cls in &heads {
         let ports = char_ports(stats, cls);
-        let n = ports.iter().filter(|p| arr(&p["types"]).iter().any(|t| s(&t[0]) == "Char_Clothing_Hat" || s(&t[0]) == "Char_Accessory_Eyes")).count();
+        let n = ports
+            .iter()
+            .filter(|p| {
+                arr(&p["types"])
+                    .iter()
+                    .any(|t| s(&t[0]) == "Char_Clothing_Hat" || s(&t[0]) == "Char_Accessory_Eyes")
+            })
+            .count();
         let key = (-(n as i64), cls.chars().count(), cls.clone());
         if n > 0 && best.as_ref().is_none_or(|b| key < b.0) {
             best = Some((key, cls.clone(), ports));
@@ -141,7 +208,14 @@ pub fn build_rules(items: &ItemMaterials, stats: &ItemStats, entries: &[&Value])
 // ---------------------------------------------------------------------------------------------------------------- the rule
 /// The ports of a host row that hold worn items: all but the carry ports.
 pub fn worn_ports(host: &Value) -> Vec<&Value> {
-    arr(g(host, "ports")).iter().filter(|p| !arr(g(p, "flags")).iter().any(|f| CARRY_FLAGS.contains(&s(f)))).collect()
+    arr(g(host, "ports"))
+        .iter()
+        .filter(|p| {
+            !arr(g(p, "flags"))
+                .iter()
+                .any(|f| CARRY_FLAGS.contains(&s(f)))
+        })
+        .collect()
 }
 
 /// True when `port` takes `item` ({type, subtype, size}): type listed (and its sub-type when the type lists some), size inside MinSize..MaxSize.
@@ -155,14 +229,20 @@ pub fn type_ok(port: &Value, item: &Value) -> bool {
     let sub = s(g(item, "subtype")).to_lowercase();
     arr(g(port, "types")).iter().any(|t| {
         let subs = arr(&t[1]);
-        s(&t[0]) == s(g(item, "type")) && (subs.is_empty() || subs.iter().any(|x| s(x) == sub) || sub.is_empty() || sub == "undefined")
+        s(&t[0]) == s(g(item, "type"))
+            && (subs.is_empty()
+                || subs.iter().any(|x| s(x) == sub)
+                || sub.is_empty()
+                || sub == "undefined")
     })
 }
 
 pub fn size_ok(port: &Value, item: &Value) -> bool {
     let size = g(item, "size").as_i64();
     let max = g(port, "max").as_i64().unwrap_or(0);
-    max <= 0 || size.is_none() || (g(port, "min").as_i64().unwrap_or(0) <= size.unwrap() && size.unwrap() <= max)
+    max <= 0
+        || size.is_none()
+        || (g(port, "min").as_i64().unwrap_or(0) <= size.unwrap() && size.unwrap() <= max)
 }
 
 pub fn slot_order() -> Vec<&'static str> {
@@ -173,12 +253,34 @@ pub fn slot_order() -> Vec<&'static str> {
 ///
 /// Returns {placed: {slot: {host: "body" | "head" | slot of the carrier, port}}, blocked: {slot: {kind, ...}}, hidden: {slot: [slots that hide it]}}.
 /// A blocked reason is {kind: "size", host, port, accepts: [min, max]}, {kind: "taken", host, port} or {kind: "port"}.
-pub fn resolve(selection: &HashMap<String, String>, catalog: &Map<String, Value>, hosts: &Value, sex: &str) -> Value {
-    let mut todo: Vec<&str> = slot_order().into_iter().filter(|sl| selection.get(*sl).is_some_and(|c| catalog.contains_key(c))).collect();
+pub fn resolve(
+    selection: &HashMap<String, String>,
+    catalog: &Map<String, Value>,
+    hosts: &Value,
+    sex: &str,
+) -> Value {
+    let mut todo: Vec<&str> = slot_order()
+        .into_iter()
+        .filter(|sl| selection.get(*sl).is_some_and(|c| catalog.contains_key(c)))
+        .collect();
     let empty = json!({"ports": []});
     let mut hostmap: Vec<(String, Value)> = vec![
-        ("body".into(), if truthy(g(hosts, sex)) { g(hosts, sex).clone() } else { empty.clone() }),
-        ("head".into(), if truthy(g(hosts, "head")) { g(hosts, "head").clone() } else { empty.clone() }),
+        (
+            "body".into(),
+            if truthy(g(hosts, sex)) {
+                g(hosts, sex).clone()
+            } else {
+                empty.clone()
+            },
+        ),
+        (
+            "head".into(),
+            if truthy(g(hosts, "head")) {
+                g(hosts, "head").clone()
+            } else {
+                empty.clone()
+            },
+        ),
     ];
     let mut placed: Vec<(String, Value)> = vec![];
     let mut used: HashSet<(String, String)> = HashSet::new();
@@ -190,7 +292,9 @@ pub fn resolve(selection: &HashMap<String, String>, catalog: &Map<String, Value>
             let mut spot: Option<(String, Value)> = None;
             'outer: for (hk, host) in &hostmap {
                 for p in worn_ports(host) {
-                    if !used.contains(&(hk.clone(), s(g(p, "name")).to_lowercase())) && accepts(p, it) {
+                    if !used.contains(&(hk.clone(), s(g(p, "name")).to_lowercase()))
+                        && accepts(p, it)
+                    {
                         spot = Some((hk.clone(), p.clone()));
                         break 'outer;
                     }
@@ -199,7 +303,10 @@ pub fn resolve(selection: &HashMap<String, String>, catalog: &Map<String, Value>
             if let Some((hk, p)) = spot {
                 used.insert((hk.clone(), s(g(&p, "name")).to_lowercase()));
                 placed.push((slot.to_string(), json!({"host": hk, "port": g(&p, "name")})));
-                hostmap.push((slot.to_string(), json!({"ports": g(it, "ports"), "cls": g(it, "cls")})));
+                hostmap.push((
+                    slot.to_string(),
+                    json!({"ports": g(it, "ports"), "cls": g(it, "cls")}),
+                ));
                 todo.retain(|x| *x != slot);
                 progress = true;
             }
@@ -214,7 +321,9 @@ pub fn resolve(selection: &HashMap<String, String>, catalog: &Map<String, Value>
                 if type_ok(p, it) {
                     if !size_ok(p, it) {
                         reason = json!({"kind": "size", "host": hk, "port": g(p, "name"), "accepts": [g(p, "min"), g(p, "max")]});
-                    } else if used.contains(&(hk.clone(), s(g(p, "name")).to_lowercase())) && s(&reason["kind"]) == "port" {
+                    } else if used.contains(&(hk.clone(), s(g(p, "name")).to_lowercase()))
+                        && s(&reason["kind"]) == "port"
+                    {
                         reason = json!({"kind": "taken", "host": hk, "port": g(p, "name")});
                     }
                 }
@@ -226,8 +335,17 @@ pub fn resolve(selection: &HashMap<String, String>, catalog: &Map<String, Value>
     for (slot, at) in &placed {
         let port = s(g(at, "port")).to_lowercase();
         for (other, _) in &placed {
-            if other != slot && arr(g(&catalog[&selection[other]], "hides")).iter().any(|h| s(h) == port) {
-                hidden.entry(slot.clone()).or_insert_with(|| json!([])).as_array_mut().unwrap().push(json!(other));
+            if other != slot
+                && arr(g(&catalog[&selection[other]], "hides"))
+                    .iter()
+                    .any(|h| s(h) == port)
+            {
+                hidden
+                    .entry(slot.clone())
+                    .or_insert_with(|| json!([]))
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!(other));
             }
         }
     }
@@ -242,7 +360,10 @@ pub fn resolve(selection: &HashMap<String, String>, catalog: &Map<String, Value>
 pub fn providers(catalog: &Map<String, Value>, item_type: &str) -> BTreeMap<String, usize> {
     let mut out = BTreeMap::new();
     for it in catalog.values() {
-        if worn_ports(it).iter().any(|p| type_ok(p, &json!({"type": item_type}))) {
+        if worn_ports(it)
+            .iter()
+            .any(|p| type_ok(p, &json!({"type": item_type})))
+        {
             *out.entry(s(g(it, "slot")).to_string()).or_insert(0) += 1;
         }
     }
@@ -251,7 +372,15 @@ pub fn providers(catalog: &Map<String, Value>, item_type: &str) -> BTreeMap<Stri
 
 /// What the rule looks at in an item: type, sub-type, size, worn ports and hidden ports (as a string key).
 pub fn signature(it: &Value) -> String {
-    format!("{}|{}|{}|{}|{}|{}", s(g(it, "slot")), s(g(it, "type")), g(it, "subtype"), g(it, "size"), g(it, "ports"), g(it, "hides"))
+    format!(
+        "{}|{}|{}|{}|{}|{}",
+        s(g(it, "slot")),
+        s(g(it, "type")),
+        g(it, "subtype"),
+        g(it, "size"),
+        g(it, "ports"),
+        g(it, "hides")
+    )
 }
 
 /// {slot: [class]}: one item per distinct `signature`.
@@ -263,19 +392,35 @@ pub fn representatives(catalog: &Map<String, Value>) -> BTreeMap<String, Vec<Str
     for cls in keys {
         let it = &catalog[cls];
         if seen.insert(signature(it)) {
-            out.entry(s(g(it, "slot")).to_string()).or_default().push(cls.clone());
+            out.entry(s(g(it, "slot")).to_string())
+                .or_default()
+                .push(cls.clone());
         }
     }
     out
 }
 
 /// {(slot a, slot b): {free, hosted, never, hides, total}} over the signature groups of the two slots.
-pub fn compat_matrix(catalog: &Map<String, Value>, hosts: &Value, sex: &str) -> Vec<((String, String), Value)> {
+pub fn compat_matrix(
+    catalog: &Map<String, Value>,
+    hosts: &Value,
+    sex: &str,
+) -> Vec<((String, String), Value)> {
     let reps = representatives(catalog);
     let order = slot_order();
     let mut slots: Vec<&String> = reps.keys().collect();
     slots.sort_by_key(|x| order.iter().position(|o| o == x).unwrap_or(99));
-    let carriers: BTreeMap<&String, Vec<&String>> = reps.iter().map(|(sl, cs)| (sl, cs.iter().filter(|c| !worn_ports(&catalog[*c]).is_empty()).collect())).collect();
+    let carriers: BTreeMap<&String, Vec<&String>> = reps
+        .iter()
+        .map(|(sl, cs)| {
+            (
+                sl,
+                cs.iter()
+                    .filter(|c| !worn_ports(&catalog[*c]).is_empty())
+                    .collect(),
+            )
+        })
+        .collect();
     let mut out = vec![];
     for (i, a) in slots.iter().enumerate() {
         for b in &slots[i + 1..] {
@@ -333,7 +478,12 @@ pub fn compat_matrix(catalog: &Map<String, Value>, hosts: &Value, sex: &str) -> 
                     }
                     if let Some(r) = &found {
                         let ab = [a.as_str(), b.as_str()];
-                        if r["hidden"].as_object().is_some_and(|h| h.iter().any(|(k, hs)| ab.contains(&k.as_str()) && arr(hs).iter().any(|x| ab.contains(&s(x))))) {
+                        if r["hidden"].as_object().is_some_and(|h| {
+                            h.iter().any(|(k, hs)| {
+                                ab.contains(&k.as_str())
+                                    && arr(hs).iter().any(|x| ab.contains(&s(x)))
+                            })
+                        }) {
                             hides += 1;
                         }
                     }
@@ -351,7 +501,11 @@ fn arr_empty_obj(v: &Value) -> bool {
 
 /// The catalog the page works on: {class: row} for every listed base entry, joining the gear numbers with the port rules.  `craftable` =
 /// {class: true} or None while crafting data builds.
-pub fn catalog_rows(gear_entries: &[&Value], rules: &Value, craftable: Option<&HashSet<String>>) -> Map<String, Value> {
+pub fn catalog_rows(
+    gear_entries: &[&Value],
+    rules: &Value,
+    craftable: Option<&HashSet<String>>,
+) -> Map<String, Value> {
     let mut out = Map::new();
     for e in gear_entries {
         let cls = s(g(e, "cls"));
@@ -361,13 +515,35 @@ pub fn catalog_rows(gear_entries: &[&Value], rules: &Value, craftable: Option<&H
         }
         let f = g(e, "facts");
         let mut row = r.as_object().cloned().unwrap_or_default();
-        let res = if truthy(g(f, "res")) { g(f, "res").clone() } else { json!({}) };
+        let res = if truthy(g(f, "res")) {
+            g(f, "res").clone()
+        } else {
+            json!({})
+        };
         for (k, v) in [
-            ("slot", g(e, "slot").clone()), ("kind", g(e, "kind").clone()), ("name", g(e, "name").clone()), ("manufacturer", g(e, "manufacturer").clone()),
-            ("weight", g(e, "subtype").clone()), ("skins", g(e, "skins").clone()), ("set", g(e, "set").clone()), ("set_name", g(e, "set_name").clone()),
-            ("res", res), ("impact", g(f, "impact").clone()), ("tmin", g(f, "tmin").clone()), ("tmax", g(f, "tmax").clone()), ("rad", g(f, "rad").clone()),
-            ("radrate", g(f, "radrate").clone()), ("cap", g(f, "cap").clone()), ("mass", g(f, "mass").clone()),
-            ("craftable", match craftable { None => Value::Null, Some(c) => json!(c.contains(cls)) }),
+            ("slot", g(e, "slot").clone()),
+            ("kind", g(e, "kind").clone()),
+            ("name", g(e, "name").clone()),
+            ("manufacturer", g(e, "manufacturer").clone()),
+            ("weight", g(e, "subtype").clone()),
+            ("skins", g(e, "skins").clone()),
+            ("set", g(e, "set").clone()),
+            ("set_name", g(e, "set_name").clone()),
+            ("res", res),
+            ("impact", g(f, "impact").clone()),
+            ("tmin", g(f, "tmin").clone()),
+            ("tmax", g(f, "tmax").clone()),
+            ("rad", g(f, "rad").clone()),
+            ("radrate", g(f, "radrate").clone()),
+            ("cap", g(f, "cap").clone()),
+            ("mass", g(f, "mass").clone()),
+            (
+                "craftable",
+                match craftable {
+                    None => Value::Null,
+                    Some(c) => json!(c.contains(cls)),
+                },
+            ),
         ] {
             row.insert(k.into(), v);
         }
@@ -377,18 +553,34 @@ pub fn catalog_rows(gear_entries: &[&Value], rules: &Value, craftable: Option<&H
 }
 
 /// For the survey: {set key: (members by slot, assemblable?, undersuit used)} over the armor sets of the index.
-pub fn complete_sets(entries: &[&Value], catalog: &Map<String, Value>, hosts: &Value, sex: &str) -> BTreeMap<String, CompleteSet> {
+pub fn complete_sets(
+    entries: &[&Value],
+    catalog: &Map<String, Value>,
+    hosts: &Value,
+    sex: &str,
+) -> BTreeMap<String, CompleteSet> {
     let mut sets: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     for e in entries {
         if truthy(g(e, "set")) && catalog.contains_key(s(g(e, "cls"))) {
-            sets.entry(s(g(e, "set")).to_string()).or_default().entry(s(g(e, "slot")).to_string()).or_insert_with(|| s(g(e, "cls")).to_string());
+            sets.entry(s(g(e, "set")).to_string())
+                .or_default()
+                .entry(s(g(e, "slot")).to_string())
+                .or_insert_with(|| s(g(e, "cls")).to_string());
         }
     }
-    let unders: Vec<&String> = catalog.iter().filter(|(_, it)| s(g(it, "slot")) == "undersuit").map(|(c, _)| c).collect();
+    let unders: Vec<&String> = catalog
+        .iter()
+        .filter(|(_, it)| s(g(it, "slot")) == "undersuit")
+        .map(|(c, _)| c)
+        .collect();
     let mut out = BTreeMap::new();
     for (key, members) in sets {
         let (mut ok, mut used) = (false, None);
-        let cands: Vec<Option<&String>> = if members.contains_key("undersuit") { vec![None] } else { unders.iter().map(|u| Some(*u)).collect() };
+        let cands: Vec<Option<&String>> = if members.contains_key("undersuit") {
+            vec![None]
+        } else {
+            unders.iter().map(|u| Some(*u)).collect()
+        };
         for u in cands {
             let mut sel: HashMap<String, String> = members.clone().into_iter().collect();
             if let Some(u) = u {

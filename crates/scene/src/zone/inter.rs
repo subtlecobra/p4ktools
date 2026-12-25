@@ -131,7 +131,11 @@ fn dist3(a: V3, b: V3) -> f64 {
 
 fn p_of(v: &Value) -> V3 {
     let a = v.as_array().map(Vec::as_slice).unwrap_or(&[]);
-    [a.first().and_then(Value::as_f64).unwrap_or(0.0), a.get(1).and_then(Value::as_f64).unwrap_or(0.0), a.get(2).and_then(Value::as_f64).unwrap_or(0.0)]
+    [
+        a.first().and_then(Value::as_f64).unwrap_or(0.0),
+        a.get(1).and_then(Value::as_f64).unwrap_or(0.0),
+        a.get(2).and_then(Value::as_f64).unwrap_or(0.0),
+    ]
 }
 
 /// `json.dumps(x, sort_keys=True)` as a comparison key.
@@ -140,7 +144,13 @@ fn canon(v: &Value) -> String {
         Value::Object(o) => {
             let mut keys: Vec<&String> = o.keys().collect();
             keys.sort();
-            format!("{{{}}}", keys.iter().map(|k| format!("{}:{}", serde_json::to_string(k).unwrap(), canon(&o[*k]))).collect::<Vec<_>>().join(","))
+            format!(
+                "{{{}}}",
+                keys.iter()
+                    .map(|k| format!("{}:{}", serde_json::to_string(k).unwrap(), canon(&o[*k])))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
         }
         Value::Array(a) => format!("[{}]", a.iter().map(canon).collect::<Vec<_>>().join(",")),
         _ => v.to_string(),
@@ -163,8 +173,23 @@ pub(super) struct Ctx<'c, 'a> {
 /// The tag of a dashboard whose model moves (`Catalog::dash_groups`): a `dash` item of the feed, named after the model.
 pub(super) fn dash_tag(geo: &str) -> Tag {
     let file = geo.rsplit('/').next().unwrap_or(geo);
-    let cls = file.rsplit_once('.').map_or(file, |(stem, _)| stem).to_string();
-    Tag { cls, name: None, d: Arc::new(Desc { kind: "dash", ..Default::default() }), scope: None, guid: None, links: vec![], uid: None, parent: None }
+    let cls = file
+        .rsplit_once('.')
+        .map_or(file, |(stem, _)| stem)
+        .to_string();
+    Tag {
+        cls,
+        name: None,
+        d: Arc::new(Desc {
+            kind: "dash",
+            ..Default::default()
+        }),
+        scope: None,
+        guid: None,
+        links: vec![],
+        uid: None,
+        parent: None,
+    }
 }
 
 /// The `models[]` entry (joints and groups, shared by every instance of a door / seat / turret model) of a split model.
@@ -172,18 +197,32 @@ pub(super) fn dash_tag(geo: &str) -> Tag {
 fn pose_json(m: &Mat) -> Value {
     let mut rotation = *m;
     for column in 0..3 {
-        let length = (0..3).map(|row| m[row * 4 + column].powi(2)).sum::<f64>().sqrt();
+        let length = (0..3)
+            .map(|row| m[row * 4 + column].powi(2))
+            .sum::<f64>()
+            .sqrt();
         for row in 0..3 {
             rotation[row * 4 + column] /= length.max(f64::MIN_POSITIVE);
         }
     }
     let q = mat_to_quat(&rotation);
-    json!([r(m[3], 4), r(m[7], 4), r(m[11], 4), r(q[0], 4), r(q[1], 4), r(q[2], 4), r(q[3], 4)])
+    json!([
+        r(m[3], 4),
+        r(m[7], 4),
+        r(m[11], 4),
+        r(q[0], 4),
+        r(q[1], 4),
+        r(q[2], 4),
+        r(q[3], 4)
+    ])
 }
 
 /// The hand targets of a model placed by `m`: [x, y, z, qx, qy, qz, qw] each, left and right, null for one it has not.
 pub(super) fn hand_poses(m: &Mat, hands: &[Option<Mat>; 2]) -> Vec<Value> {
-    hands.iter().map(|hand| hand.map_or(Value::Null, |h| pose_json(&compose(m, &h)))).collect()
+    hands
+        .iter()
+        .map(|hand| hand.map_or(Value::Null, |h| pose_json(&compose(m, &h))))
+        .collect()
 }
 
 fn model_of_dg(dg: &Dg) -> Value {
@@ -205,7 +244,14 @@ fn turret_entry(tid: usize, ent: &Tagged, d: &Desc, dg: &Dg, model: usize, item:
 /// Add the station fields to a seat / turret feed item: `sub` (sub kind), `modes` (operator modes), `ctl`, `bt` (names of the seat
 /// console's buttons) and `os` = index into `opsets` (the seat's own commands plus the ship's controller commands) with `grp` = the
 /// command groups its operator modes make relevant (`station`).
-fn station_fields(item: &mut Map<String, Value>, d: &Desc, ship_cmds: &[Value], opsets: &mut Vec<Value>, opset_of: &mut HashMap<String, usize>, tag: &Tag) {
+fn station_fields(
+    item: &mut Map<String, Value>,
+    d: &Desc,
+    ship_cmds: &[Value],
+    opsets: &mut Vec<Value>,
+    opset_of: &mut HashMap<String, usize>,
+    tag: &Tag,
+) {
     if !d.subkind.is_empty() {
         item.insert("sub".into(), json!(d.subkind));
     }
@@ -216,15 +262,26 @@ fn station_fields(item: &mut Map<String, Value>, d: &Desc, ship_cmds: &[Value], 
         item.insert("ctl".into(), json!(d.ctl));
     }
     if !d.btns.is_empty() {
-        item.insert("bt".into(), Value::Array(d.btns.iter().map(|b| b["id"].clone()).collect()));
+        item.insert(
+            "bt".into(),
+            Value::Array(d.btns.iter().map(|b| b["id"].clone()).collect()),
+        );
     }
     if !d.seat_type.is_empty() {
         item.insert("st".into(), json!(d.seat_type));
     }
     let mut cmds: Vec<Value> = d.cmds.clone();
     let have: HashSet<String> = cmds.iter().map(|c| c["id"].to_string()).collect();
-    cmds.extend(ship_cmds.iter().filter(|c| !have.contains(&c["id"].to_string())).cloned());
-    item.insert("grp".into(), json!(station::groups_for(d.modes.as_ref(), d.subkind)));
+    cmds.extend(
+        ship_cmds
+            .iter()
+            .filter(|c| !have.contains(&c["id"].to_string()))
+            .cloned(),
+    );
+    item.insert(
+        "grp".into(),
+        json!(station::groups_for(d.modes.as_ref(), d.subkind)),
+    );
     if !cmds.is_empty() {
         let key = canon(&Value::Array(cmds.clone()));
         let idx = *opset_of.entry(key).or_insert_with(|| {
@@ -241,20 +298,34 @@ fn station_fields(item: &mut Map<String, Value>, d: &Desc, ship_cmds: &[Value], 
 /// turret whose loadout port is named like the seat's port minus '_seat' ('name'), else the nearest remote turret not yet taken
 /// ('nearest', INFERRED).
 fn link_remote_seats(items: &mut [Value], turrets: &[Value]) {
-    let remote: Vec<&Value> = turrets.iter().filter(|t| t["item"].as_i64().unwrap_or(-1) < 0).collect();
+    let remote: Vec<&Value> = turrets
+        .iter()
+        .filter(|t| t["item"].as_i64().unwrap_or(-1) < 0)
+        .collect();
     if remote.is_empty() {
         return;
     }
     let bm_pos = |t: &Value| -> V3 {
         let b = t["bm"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-        [b[3].as_f64().unwrap_or(0.0), b[7].as_f64().unwrap_or(0.0), b[11].as_f64().unwrap_or(0.0)]
+        [
+            b[3].as_f64().unwrap_or(0.0),
+            b[7].as_f64().unwrap_or(0.0),
+            b[11].as_f64().unwrap_or(0.0),
+        ]
     };
     let mut taken: HashSet<i64> = HashSet::new();
-    let seats: Vec<usize> = items.iter().enumerate().filter(|(_, it)| it["sub"] == "remote_turret").map(|(i, _)| i).collect();
+    let seats: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, it)| it["sub"] == "remote_turret")
+        .map(|(i, _)| i)
+        .collect();
     for &si in &seats {
         let port = items[si]["port"].as_str().unwrap_or("").to_string();
         let want = port.strip_suffix("_seat").map(str::to_string);
-        let pick = remote.iter().find(|t| want.as_deref().is_some_and(|w| t["port"] == w));
+        let pick = remote
+            .iter()
+            .find(|t| want.as_deref().is_some_and(|w| t["port"] == w));
         if let Some(t) = pick {
             items[si]["rtl"] = json!("name");
             taken.insert(t["id"].as_i64().unwrap());
@@ -266,8 +337,15 @@ fn link_remote_seats(items: &mut [Value], turrets: &[Value]) {
             continue;
         }
         let p = p_of(&items[si]["p"]);
-        let free: Vec<&&Value> = remote.iter().filter(|t| !taken.contains(&t["id"].as_i64().unwrap())).collect();
-        let pool: Vec<&Value> = if free.is_empty() { remote.clone() } else { free.into_iter().copied().collect() };
+        let free: Vec<&&Value> = remote
+            .iter()
+            .filter(|t| !taken.contains(&t["id"].as_i64().unwrap()))
+            .collect();
+        let pool: Vec<&Value> = if free.is_empty() {
+            remote.clone()
+        } else {
+            free.into_iter().copied().collect()
+        };
         let mut best = pool[0];
         for t in &pool[1..] {
             if dist3(bm_pos(t), p) < dist3(bm_pos(best), p) {
@@ -281,7 +359,11 @@ fn link_remote_seats(items: &mut [Value], turrets: &[Value]) {
     for &si in &seats {
         let p = p_of(&items[si]["p"]);
         let mut sorted: Vec<&Value> = remote.clone();
-        sorted.sort_by(|a, b| dist3(bm_pos(a), p).partial_cmp(&dist3(bm_pos(b), p)).unwrap());
+        sorted.sort_by(|a, b| {
+            dist3(bm_pos(a), p)
+                .partial_cmp(&dist3(bm_pos(b), p))
+                .unwrap()
+        });
         items[si]["rt"] = Value::Array(sorted.iter().map(|t| t["id"].clone()).collect());
     }
 }
@@ -296,15 +378,33 @@ fn panel_display(ctx: &mut Ctx, geo: &str) -> bool {
 
 /// `panel_display` on its parts, with the answers kept in `known` (by `mfd::geo_key`): shared with the split of the zone, which asks
 /// the same of the model of every entity that shows a canvas of its own.
-pub(super) fn has_screen(src: &GeoSource, registry: &mut MatRegistry, own: &OwnMaterial, geo: &str, known: &mut HashMap<String, bool>) -> bool {
+pub(super) fn has_screen(
+    src: &GeoSource,
+    registry: &mut MatRegistry,
+    own: &OwnMaterial,
+    geo: &str,
+    known: &mut HashMap<String, bool>,
+) -> bool {
     let key = mfd::geo_key(geo);
     if let Some(&h) = known.get(&key) {
         return h;
     }
-    let opts = Options { max_render_tris: Some(super::ZONE_RENDER_TRIS), mtl_override: own.get(geo), with_frames: false, ..Options::default() };
+    let opts = Options {
+        max_render_tris: Some(super::ZONE_RENDER_TRIS),
+        mtl_override: own.get(geo),
+        with_frames: false,
+        ..Options::default()
+    };
     let has = match build_scene_named(src, geo, &opts, registry) {
         Ok((_info, parts)) => parts.iter().any(|pt| {
-            pt.kind == "render" && pt.mat.is_some_and(|m| m >= 0 && registry.materials[m as usize].get("rtt").and_then(Value::as_str) == Some("screen"))
+            pt.kind == "render"
+                && pt.mat.is_some_and(|m| {
+                    m >= 0
+                        && registry.materials[m as usize]
+                            .get("rtt")
+                            .and_then(Value::as_str)
+                            == Some("screen")
+                })
         }),
         Err(_) => false,
     };
@@ -327,7 +427,15 @@ pub(super) struct InterOut {
 
 /// Build the `k=inter` feed from the tagged entities collected by the compile (see `interact.rs` for the data and approximations) and
 /// return the notes for the info panel.
-pub(super) fn compile_interactables(ctx: &mut Ctx, tagged: &[Tagged], ladders_in: &[LadderRec], links: &HashMap<(usize, String), Vec<String>>, static_doors: usize, static_guids: &HashSet<(usize, String)>, grips: &[Value]) -> InterOut {
+pub(super) fn compile_interactables(
+    ctx: &mut Ctx,
+    tagged: &[Tagged],
+    ladders_in: &[LadderRec],
+    links: &HashMap<(usize, String), Vec<String>>,
+    static_doors: usize,
+    static_guids: &HashSet<(usize, String)>,
+    grips: &[Value],
+) -> InterOut {
     let mut items: Vec<Value> = vec![];
     let mut counts: HashMap<&'static str, usize> = HashMap::new();
     let mut ladders: Vec<Value> = vec![];
@@ -346,7 +454,17 @@ pub(super) fn compile_interactables(ctx: &mut Ctx, tagged: &[Tagged], ladders_in
         if d.kind == "aim" {
             // a remote-controlled turret (no seat): only its joints matter, it is driven from a remote station
             if let Some(dg) = ent.dg.as_ref().filter(|dg| dg.turret.is_some()) {
-                let mkey = format!("aim|{}|{}", ent.geo, dg.turret.as_ref().unwrap().iter().map(|j| j.j.n.clone()).collect::<Vec<_>>().join("\u{1}"));
+                let mkey = format!(
+                    "aim|{}|{}",
+                    ent.geo,
+                    dg.turret
+                        .as_ref()
+                        .unwrap()
+                        .iter()
+                        .map(|j| j.j.n.clone())
+                        .collect::<Vec<_>>()
+                        .join("\u{1}")
+                );
                 let mi = *model_of.entry(mkey).or_insert_with(|| {
                     models.push(model_of_dg(dg));
                     models.len() - 1
@@ -359,10 +477,12 @@ pub(super) fn compile_interactables(ctx: &mut Ctx, tagged: &[Tagged], ladders_in
         }
         if d.kind == "dash" {
             let Some(dg) = ent.dg.as_ref() else { continue };
-            let mi = *model_of.entry(format!("dash|{}", ent.geo)).or_insert_with(|| {
-                models.push(model_of_dg(dg));
-                models.len() - 1
-            });
+            let mi = *model_of
+                .entry(format!("dash|{}", ent.geo))
+                .or_insert_with(|| {
+                    models.push(model_of_dg(dg));
+                    models.len() - 1
+                });
             *counts.entry("dash").or_insert(0) += 1;
             // Where the pilot's hands go with the dashboard deployed.
             let hands = hand_poses(m, &dg.hands);
@@ -445,7 +565,14 @@ pub(super) fn compile_interactables(ctx: &mut Ctx, tagged: &[Tagged], ladders_in
                 ent.geo,
                 d.adb,
                 d.mtag,
-                dg.turret.as_ref().map(|t| t.iter().map(|j| j.j.n.clone()).collect::<Vec<_>>().join("\u{1}")).unwrap_or_default()
+                dg.turret
+                    .as_ref()
+                    .map(|t| t
+                        .iter()
+                        .map(|j| j.j.n.clone())
+                        .collect::<Vec<_>>()
+                        .join("\u{1}"))
+                    .unwrap_or_default()
             );
             let mi = *model_of.entry(mkey).or_insert_with(|| {
                 models.push(model_of_dg(dg));
@@ -454,7 +581,10 @@ pub(super) fn compile_interactables(ctx: &mut Ctx, tagged: &[Tagged], ladders_in
             it.insert("m".into(), json!(mi));
             it.insert("t".into(), r(dg.seconds, 3));
             it.insert("tc".into(), r(dg.seconds_close, 3));
-            it.insert("leaves".into(), Value::Array(ent.leaves.iter().map(Leaf::json).collect()));
+            it.insert(
+                "leaves".into(),
+                Value::Array(ent.leaves.iter().map(Leaf::json).collect()),
+            );
             if d.kind == "seat" && dg.turret.is_none() {
                 // where the pilot sits, and where their hands go, once the chair has moved to the controls
                 if dist3(sp.seated, sp.pos) > SEAT_MOVED_M {
@@ -467,7 +597,10 @@ pub(super) fn compile_interactables(ctx: &mut Ctx, tagged: &[Tagged], ladders_in
             *counts.entry("seat_anim").or_insert(0) += 1;
             if !ent.riders.is_empty() && dg.turret.is_none() {
                 // (a turret's riders travel in its turrets[] entry)
-                it.insert("rd".into(), Value::Array(ent.riders.iter().map(Leaf::json).collect()));
+                it.insert(
+                    "rd".into(),
+                    Value::Array(ent.riders.iter().map(Leaf::json).collect()),
+                );
             }
             if dg.turret.is_some() {
                 // a manned turret: the seat item carries the animated parts, the turret entry the joints (limits, speed, riders)
@@ -493,7 +626,14 @@ pub(super) fn compile_interactables(ctx: &mut Ctx, tagged: &[Tagged], ladders_in
             let mut o = Map::new();
             o.insert("id".into(), json!(ladders.len()));
             o.insert("cls".into(), json!(ld.cls));
-            o.insert("label".into(), json!(ld.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| "Ladder".into())));
+            o.insert(
+                "label".into(),
+                json!(ld
+                    .name
+                    .clone()
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| "Ladder".into())),
+            );
             o.insert("geo".into(), json!(ge.unwrap_or_default()));
             for (k, v) in li {
                 o.insert(k, v);
@@ -506,7 +646,10 @@ pub(super) fn compile_interactables(ctx: &mut Ctx, tagged: &[Tagged], ladders_in
     counts.insert("panel", n_panels);
     let lifts: Vec<i64> = {
         let mut v: Vec<i64> = vec![];
-        for it in items.iter().filter(|it| it["k"] == "panel" && it["sub"] == "elevator") {
+        for it in items
+            .iter()
+            .filter(|it| it["k"] == "panel" && it["sub"] == "elevator")
+        {
             for d in it["doors"].as_array().unwrap() {
                 v.push(d.as_i64().unwrap());
             }
@@ -525,7 +668,10 @@ pub(super) fn compile_interactables(ctx: &mut Ctx, tagged: &[Tagged], ladders_in
     let c = |k: &str| counts.get(k).copied().unwrap_or(0);
     let mut notes = vec![];
     if c("panel") > 0 {
-        let near = items.iter().filter(|it| it["k"] == "panel" && it["link"] == "nearest").count();
+        let near = items
+            .iter()
+            .filter(|it| it["k"] == "panel" && it["link"] == "nearest")
+            .count();
         notes.push(format!(
             "{} wall panels (door / light / elevator controls) get an HTML panel instead of the game's Scaleform screen{}",
             c("panel"),
@@ -555,7 +701,12 @@ pub(super) fn compile_interactables(ctx: &mut Ctx, tagged: &[Tagged], ladders_in
             c("seat_anim")
         ));
     }
-    InterOut { json, items, door_of, notes }
+    InterOut {
+        json,
+        items,
+        door_of,
+        notes,
+    }
 }
 
 /// Append the wall panels (kind 'panel', see `Catalog::describe`) to the feed; returns how many.  A door panel gets `doors` = ids of the
@@ -564,8 +715,25 @@ pub(super) fn compile_interactables(ctx: &mut Ctx, tagged: &[Tagged], ladders_in
 /// data).  Elevator panels follow the same links: on ships the lift is an `SCItemDoor` entity that the panel links to; without a link
 /// they may take the nearest door whose class names a lift (LIFT_DOOR, INFERRED).  A panel that is a loadout item (no EntityLinks at
 /// all) belongs to the item port it hangs on: its parent item, when that is a door / lift (EMPIRICAL, AEGS Hammerhead family).
-fn compile_panels(ctx: &mut Ctx, panels: &[&Tagged], items: &mut Vec<Value>, door_of: &HashMap<(usize, String), usize>, links: &HashMap<(usize, String), Vec<String>>, stat: &HashSet<(usize, String)>) -> usize {
-    let doors: Vec<(usize, String, V3)> = items.iter().filter(|it| it["k"] == "door").map(|it| (it["id"].as_u64().unwrap() as usize, it["cls"].as_str().unwrap_or("").to_string(), p_of(&it["p"]))).collect();
+fn compile_panels(
+    ctx: &mut Ctx,
+    panels: &[&Tagged],
+    items: &mut Vec<Value>,
+    door_of: &HashMap<(usize, String), usize>,
+    links: &HashMap<(usize, String), Vec<String>>,
+    stat: &HashSet<(usize, String)>,
+) -> usize {
+    let doors: Vec<(usize, String, V3)> = items
+        .iter()
+        .filter(|it| it["k"] == "door")
+        .map(|it| {
+            (
+                it["id"].as_u64().unwrap() as usize,
+                it["cls"].as_str().unwrap_or("").to_string(),
+                p_of(&it["p"]),
+            )
+        })
+        .collect();
     let mut n = 0;
     let src = ctx.src;
     for ent in panels {
@@ -586,10 +754,25 @@ fn compile_panels(ctx: &mut Ctx, panels: &[&Tagged], items: &mut Vec<Value>, doo
         if LINK_SUBS.contains(&d.sub) {
             let (ds, ns) = if let Some(uid) = tag.uid {
                 // a loadout item has no EntityLinks: the item it hangs on is what it belongs to (see door_key)
-                let first: Vec<String> = tag.parent.map(|p| vec![p.to_string()]).unwrap_or_default();
-                linked_doors(LOADOUT_SCOPE, &uid.to_string(), &first, door_of, stat, &HashMap::new())
+                let first: Vec<String> =
+                    tag.parent.map(|p| vec![p.to_string()]).unwrap_or_default();
+                linked_doors(
+                    LOADOUT_SCOPE,
+                    &uid.to_string(),
+                    &first,
+                    door_of,
+                    stat,
+                    &HashMap::new(),
+                )
             } else {
-                linked_doors(tag.scope.unwrap_or(usize::MAX - 1), tag.guid.as_deref().unwrap_or(""), &tag.links, door_of, stat, links)
+                linked_doors(
+                    tag.scope.unwrap_or(usize::MAX - 1),
+                    tag.guid.as_deref().unwrap_or(""),
+                    &tag.links,
+                    door_of,
+                    stat,
+                    links,
+                )
             };
             item.insert("doors".into(), json!(ds));
             if ns > 0 {
@@ -601,13 +784,22 @@ fn compile_panels(ctx: &mut Ctx, panels: &[&Tagged], items: &mut Vec<Value>, doo
                 // no links, or links that reach no door of the feed (EMPIRICAL Tiburon: a link ends at an entity that is no door); an
                 // elevator panel only guesses among doors whose class names a lift, a door panel among all
                 let mut near: Option<&(usize, String, V3)> = None;
-                for dd in doors.iter().filter(|dd| d.sub == "door" || lift_door().is_match(&dd.1)) {
+                for dd in doors
+                    .iter()
+                    .filter(|dd| d.sub == "door" || lift_door().is_match(&dd.1))
+                {
                     if near.is_none_or(|b| dist3(dd.2, p) < dist3(b.2, p)) {
                         near = Some(dd);
                     }
                 }
                 if let Some(nr) = near {
-                    if dist3(nr.2, p) <= if d.sub == "door" { PANEL_NEAREST } else { LIFT_NEAREST } {
+                    if dist3(nr.2, p)
+                        <= if d.sub == "door" {
+                            PANEL_NEAREST
+                        } else {
+                            LIFT_NEAREST
+                        }
+                    {
                         item.insert("doors".into(), json!([nr.0]));
                         item.insert("link".into(), json!("nearest"));
                     }
@@ -615,7 +807,12 @@ fn compile_panels(ctx: &mut Ctx, panels: &[&Tagged], items: &mut Vec<Value>, doo
             }
         }
         // manufacturer (and accent colour from the game's UI assets) of the panel: its own model path, else the ship's hull / name
-        let (mfr, acc) = ctx.panel_style.of(&[&tag.cls, &ent.geo, ctx.hull.unwrap_or(""), ctx.title.unwrap_or("")]);
+        let (mfr, acc) = ctx.panel_style.of(&[
+            &tag.cls,
+            &ent.geo,
+            ctx.hull.unwrap_or(""),
+            ctx.title.unwrap_or(""),
+        ]);
         item.insert("mfr".into(), json!(mfr));
         item.insert("acc".into(), json!(acc));
         if LINK_SUBS.contains(&d.sub) {
@@ -630,7 +827,11 @@ fn compile_panels(ctx: &mut Ctx, panels: &[&Tagged], items: &mut Vec<Value>, doo
 }
 
 /// Build the `k=elev` feed once the instance indices are known; returns the document and the info notes.
-pub(super) fn compile_elevators(items: &[Value], tagged: &[Tagged], cars: &[Car]) -> (Option<Vec<u8>>, Vec<String>) {
+pub(super) fn compile_elevators(
+    items: &[Value],
+    tagged: &[Tagged],
+    cars: &[Car],
+) -> (Option<Vec<u8>>, Vec<String>) {
     if cars.is_empty() {
         return (None, vec![]);
     }
@@ -638,7 +839,10 @@ pub(super) fn compile_elevators(items: &[Value], tagged: &[Tagged], cars: &[Car]
     let mut door_leaves: HashMap<usize, HashSet<usize>> = HashMap::new();
     for ent in tagged {
         if let Some(c) = ent.car {
-            door_leaves.entry(c).or_default().extend(ent.leaves.iter().map(|l| l.i));
+            door_leaves
+                .entry(c)
+                .or_default()
+                .extend(ent.leaves.iter().map(|l| l.i));
         }
     }
     let (mut feed, mut approx) = (vec![], 0usize);
@@ -652,7 +856,12 @@ pub(super) fn compile_elevators(items: &[Value], tagged: &[Tagged], cars: &[Car]
         leaves.dedup();
         let doors: Vec<Value> = door_items
             .iter()
-            .filter(|it| it["leaves"].as_array().is_some_and(|ls| ls.iter().any(|lf| mine.contains(&(lf["i"].as_u64().unwrap() as usize)))))
+            .filter(|it| {
+                it["leaves"].as_array().is_some_and(|ls| {
+                    ls.iter()
+                        .any(|lf| mine.contains(&(lf["i"].as_u64().unwrap() as usize)))
+                })
+            })
             .map(|it| it["id"].clone())
             .collect();
         feed.push(json!({"id": car.id, "name": pl.name, "cab": pl.cab.rsplit('/').next().unwrap(), "source": pl.source, "at": pl.at,
@@ -678,13 +887,22 @@ mod tests {
     fn a_hand_target_is_placed_with_its_model_and_without_its_scale() {
         let placed = [2.0, 0.0, 0.0, 1.0, 0.0, 2.0, 0.0, 2.0, 0.0, 0.0, 2.0, 3.0];
         let hand = [1.0, 0.0, 0.0, 0.5, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
-        assert_eq!(super::hand_poses(&placed, &[Some(hand), None]), [serde_json::json!([2.0, 2.0, 3.0, 0.0, 0.0, 0.0, 1.0]), serde_json::Value::Null]);
+        assert_eq!(
+            super::hand_poses(&placed, &[Some(hand), None]),
+            [
+                serde_json::json!([2.0, 2.0, 3.0, 0.0, 0.0, 0.0, 1.0]),
+                serde_json::Value::Null
+            ]
+        );
     }
 
     #[test]
     fn a_dashboard_is_named_after_its_model() {
         let tag = dash_tag("Objects/Ships/invented/invented_dashboard_pilot.cga");
-        assert_eq!((tag.cls.as_str(), tag.d.kind), ("invented_dashboard_pilot", "dash"));
+        assert_eq!(
+            (tag.cls.as_str(), tag.d.kind),
+            ("invented_dashboard_pilot", "dash")
+        );
         assert!(tag.guid.is_none() && tag.links.is_empty());
     }
 }

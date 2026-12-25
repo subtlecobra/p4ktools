@@ -34,7 +34,10 @@ pub struct Track {
 
 impl Track {
     pub fn sample(&self, frame: f64) -> (Option<[f64; 4]>, Option<[f64; 3]>) {
-        (self.rot.as_ref().map(|(t, v)| sample_rot(t, v, frame)), self.pos.as_ref().map(|(t, v)| sample_pos(t, v, frame)))
+        (
+            self.rot.as_ref().map(|(t, v)| sample_rot(t, v, frame)),
+            self.pos.as_ref().map(|(t, v)| sample_pos(t, v, frame)),
+        )
     }
 }
 
@@ -85,7 +88,14 @@ impl Clip {
         })
     }
     fn built(name: String, frames: u32, bones: Vec<u32>, tracks: Tracks) -> Clip {
-        let c = Clip { seconds: frames as f64 / FPS, name, frames, bones, src: None, tracks: OnceLock::new() };
+        let c = Clip {
+            seconds: frames as f64 / FPS,
+            name,
+            frames,
+            bones,
+            src: None,
+            tracks: OnceLock::new(),
+        };
         let _ = c.tracks.set(tracks);
         c
     }
@@ -100,9 +110,25 @@ pub fn reverse_clip(c: &Clip) -> Clip {
     let mut out = Tracks::default();
     for &b in &c.tracks().order {
         let t = &c.tracks().map[&b];
-        let flip_r: RotKeys = t.rot.as_ref().map(|(ts, vs)| (ts.iter().rev().map(|x| f - x).collect(), vs.iter().rev().cloned().collect()));
-        let flip_p: PosKeys = t.pos.as_ref().map(|(ts, vs)| (ts.iter().rev().map(|x| f - x).collect(), vs.iter().rev().cloned().collect()));
-        out.put(b, Track { rot: flip_r, pos: flip_p });
+        let flip_r: RotKeys = t.rot.as_ref().map(|(ts, vs)| {
+            (
+                ts.iter().rev().map(|x| f - x).collect(),
+                vs.iter().rev().cloned().collect(),
+            )
+        });
+        let flip_p: PosKeys = t.pos.as_ref().map(|(ts, vs)| {
+            (
+                ts.iter().rev().map(|x| f - x).collect(),
+                vs.iter().rev().cloned().collect(),
+            )
+        });
+        out.put(
+            b,
+            Track {
+                rot: flip_r,
+                pos: flip_p,
+            },
+        );
     }
     Clip::built(c.name.clone(), c.frames, c.bones.clone(), out)
 }
@@ -149,7 +175,11 @@ pub fn crc32(data: &[u8]) -> u32 {
         for (i, e) in t.iter_mut().enumerate() {
             let mut c = i as u32;
             for _ in 0..8 {
-                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+                c = if c & 1 != 0 {
+                    0xEDB8_8320 ^ (c >> 1)
+                } else {
+                    c >> 1
+                };
             }
             *e = c;
         }
@@ -177,7 +207,9 @@ pub fn bone_id(name: &str, ids: &std::collections::HashSet<u32>) -> Option<u32> 
 fn times(blob: &[u8], at: usize, n: usize, fmt: u8) -> Result<Vec<f64>> {
     match fmt {
         0x40 => (0..n).map(|i| Ok(u8_at(blob, at + i)? as f64)).collect(),
-        0x41 => (0..n).map(|i| Ok(u16_at(blob, at + 2 * i)? as f64)).collect(),
+        0x41 => (0..n)
+            .map(|i| Ok(u16_at(blob, at + 2 * i)? as f64))
+            .collect(),
         0x42 => {
             let first = u16_at(blob, at)? as usize;
             let last = u16_at(blob, at + 2)? as usize;
@@ -185,10 +217,19 @@ fn times(blob: &[u8], at: usize, n: usize, fmt: u8) -> Result<Vec<f64>> {
                 return Err(Error::msg("bad time bit set"));
             }
             let words = (last - first) / 16 + 1;
-            let bits: Vec<u16> = (0..words).map(|i| u16_at(blob, at + 4 + 2 * i)).collect::<Result<_>>()?;
-            let out: Vec<f64> = (0..=(last - first)).filter(|i| bits[i >> 4] >> (i & 15) & 1 != 0).map(|i| (first + i) as f64).collect();
+            let bits: Vec<u16> = (0..words)
+                .map(|i| u16_at(blob, at + 4 + 2 * i))
+                .collect::<Result<_>>()?;
+            let out: Vec<f64> = (0..=(last - first))
+                .filter(|i| bits[i >> 4] >> (i & 15) & 1 != 0)
+                .map(|i| (first + i) as f64)
+                .collect();
             if out.len() != n {
-                return Err(Error::msg(format!("time bit set has {} keys, header says {}", out.len(), n)));
+                return Err(Error::msg(format!(
+                    "time bit set has {} keys, header says {}",
+                    out.len(),
+                    n
+                )));
             }
             Ok(out)
         }
@@ -203,7 +244,8 @@ fn smallest_three(raw: u64, widths: [u32; 3], bits: u32) -> [f64; 4] {
     let mut comps = [0.0f64; 3];
     for (k, w) in widths.iter().enumerate() {
         let mask = (1u64 << w) - 1;
-        comps[k] = ((raw >> shift) & mask) as f64 / mask as f64 * std::f64::consts::SQRT_2 - SQRT_HALF;
+        comps[k] =
+            ((raw >> shift) & mask) as f64 / mask as f64 * std::f64::consts::SQRT_2 - SQRT_HALF;
         shift += w;
     }
     let idx = ((raw >> (bits - 2)) & 3) as usize;
@@ -211,14 +253,23 @@ fn smallest_three(raw: u64, widths: [u32; 3], bits: u32) -> [f64; 4] {
     for (slot, v) in SLOTS[idx].iter().zip(comps.iter()) {
         q[*slot] = *v;
     }
-    q[idx] = (1.0 - comps.iter().map(|v| v * v).sum::<f64>()).max(0.0).sqrt();
+    q[idx] = (1.0 - comps.iter().map(|v| v * v).sum::<f64>())
+        .max(0.0)
+        .sqrt();
     q
 }
 
 fn rotations(blob: &[u8], at: usize, n: usize, fmt: u8) -> Result<Vec<[f64; 4]>> {
     match fmt {
         0x80 => (0..n)
-            .map(|i| Ok([f32_at(blob, at + 16 * i)?, f32_at(blob, at + 16 * i + 4)?, f32_at(blob, at + 16 * i + 8)?, f32_at(blob, at + 16 * i + 12)?]))
+            .map(|i| {
+                Ok([
+                    f32_at(blob, at + 16 * i)?,
+                    f32_at(blob, at + 16 * i + 4)?,
+                    f32_at(blob, at + 16 * i + 8)?,
+                    f32_at(blob, at + 16 * i + 12)?,
+                ])
+            })
             .collect(),
         0x81..=0x83 => {
             let (widths, size): ([u32; 3], usize) = match fmt {
@@ -228,7 +279,9 @@ fn rotations(blob: &[u8], at: usize, n: usize, fmt: u8) -> Result<Vec<[f64; 4]>>
             };
             (0..n)
                 .map(|i| {
-                    let s = blob.get(at + size * i..at + size * i + size).ok_or_else(|| Error::msg("rotation data out of range"))?;
+                    let s = blob
+                        .get(at + size * i..at + size * i + size)
+                        .ok_or_else(|| Error::msg("rotation data out of range"))?;
                     let mut raw = 0u64;
                     for (k, b) in s.iter().enumerate() {
                         raw |= (*b as u64) << (8 * k);
@@ -243,10 +296,26 @@ fn rotations(blob: &[u8], at: usize, n: usize, fmt: u8) -> Result<Vec<[f64; 4]>>
 
 fn positions(blob: &[u8], at: usize, n: usize, fmt: u8) -> Result<Vec<[f64; 3]>> {
     match fmt {
-        0xC0 => (0..n).map(|i| Ok([f32_at(blob, at + 12 * i)?, f32_at(blob, at + 12 * i + 4)?, f32_at(blob, at + 12 * i + 8)?])).collect(),
+        0xC0 => (0..n)
+            .map(|i| {
+                Ok([
+                    f32_at(blob, at + 12 * i)?,
+                    f32_at(blob, at + 12 * i + 4)?,
+                    f32_at(blob, at + 12 * i + 8)?,
+                ])
+            })
+            .collect(),
         0xC1 | 0xC2 => {
-            let sc = [f32_at(blob, at)?, f32_at(blob, at + 4)?, f32_at(blob, at + 8)?];
-            let off = [f32_at(blob, at + 12)?, f32_at(blob, at + 16)?, f32_at(blob, at + 20)?];
+            let sc = [
+                f32_at(blob, at)?,
+                f32_at(blob, at + 4)?,
+                f32_at(blob, at + 8)?,
+            ];
+            let off = [
+                f32_at(blob, at + 12)?,
+                f32_at(blob, at + 16)?,
+                f32_at(blob, at + 20)?,
+            ];
             let mut at = at + 24;
             if fmt == 0xC1 {
                 return (0..n)
@@ -264,12 +333,16 @@ fn positions(blob: &[u8], at: usize, n: usize, fmt: u8) -> Result<Vec<[f64; 3]>>
                 if sc[c] >= FLT_MAX * 0.99 {
                     chans.push(vec![off[c]; n]);
                 } else {
-                    let v: Vec<f64> = (0..n).map(|i| Ok(u16_at(blob, at + 2 * i)? as f64 * sc[c] + off[c])).collect::<Result<_>>()?;
+                    let v: Vec<f64> = (0..n)
+                        .map(|i| Ok(u16_at(blob, at + 2 * i)? as f64 * sc[c] + off[c]))
+                        .collect::<Result<_>>()?;
                     at += 2 * n;
                     chans.push(v);
                 }
             }
-            Ok((0..n).map(|i| [chans[0][i], chans[1][i], chans[2][i]]).collect())
+            Ok((0..n)
+                .map(|i| [chans[0][i], chans[1][i], chans[2][i]])
+                .collect())
         }
         f => Err(Error::msg(format!("unknown position format 0x{:x}", f))),
     }
@@ -277,7 +350,9 @@ fn positions(blob: &[u8], at: usize, n: usize, fmt: u8) -> Result<Vec<[f64; 3]>>
 
 /// {joint CRC32: Track} of the '#dba' / '#caf' block starting at blob[at].
 pub fn decode_block(blob: &[u8], at: usize) -> Result<Tracks> {
-    let magic = blob.get(at..at + 4).ok_or_else(|| Error::msg("no '#dba' block"))?;
+    let magic = blob
+        .get(at..at + 4)
+        .ok_or_else(|| Error::msg("no '#dba' block"))?;
     if magic != b"#dba" && magic != b"#caf" {
         return Err(Error::msg("no '#dba' block"));
     }
@@ -334,7 +409,11 @@ pub fn sample_pos(times: &[f64], vals: &[[f64; 3]], f: f64) -> [f64; 3] {
         return vals[i];
     }
     let (a, b) = (vals[i], vals[i + 1]);
-    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+    ]
 }
 
 /// nlerp along the shorter arc.
@@ -376,13 +455,18 @@ fn chunks_of(data: &[u8]) -> Result<HashMap<u32, usize>> {
 
 fn split_names(data: &[u8], at: usize, n: usize) -> Vec<String> {
     let rest = data.get(at..).unwrap_or(&[]);
-    rest.splitn(n + 1, |&c| c == 0).take(n).map(|s| String::from_utf8_lossy(s).to_lowercase()).collect()
+    rest.splitn(n + 1, |&c| c == 0)
+        .take(n)
+        .map(|s| String::from_utf8_lossy(s).to_lowercase())
+        .collect()
 }
 
 /// The lower-case clip paths of a .dba without decoding its key data.
 pub fn dba_names(data: &[u8]) -> Result<Vec<String>> {
     let chunks = chunks_of(data)?;
-    let co = *chunks.get(&CH_NAMES).ok_or_else(|| Error::msg("no DBA name chunk"))?;
+    let co = *chunks
+        .get(&CH_NAMES)
+        .ok_or_else(|| Error::msg("no DBA name chunk"))?;
     let n = u32_at(data, co)? as usize;
     let names_off = u32_at(data, co + 4)? as usize;
     Ok(split_names(data, co + 8 + n * HEADER + names_off, n))
@@ -418,7 +502,11 @@ pub fn parse_dba(data: &[u8]) -> Result<Dba> {
     };
     let size = u32_at(data, cd)? as usize;
     let start = cd + 4;
-    let blob: Arc<Vec<u8>> = Arc::new(data.get(start..(start + size).min(data.len())).unwrap_or(&[]).to_vec());
+    let blob: Arc<Vec<u8>> = Arc::new(
+        data.get(start..(start + size).min(data.len()))
+            .unwrap_or(&[])
+            .to_vec(),
+    );
     let n_anim = u32_at(data, cn)? as usize;
     let names_off = u32_at(data, cn + 4)? as usize;
     let heads = cn + 8;
@@ -426,13 +514,25 @@ pub fn parse_dba(data: &[u8]) -> Result<Dba> {
     let (mut out, mut order, mut pos) = (HashMap::new(), vec![], 0usize);
     for i in 0..n_anim {
         if blob.get(pos..pos + 4) != Some(b"#dba") {
-            return Err(Error::msg(format!("animation {}: no '#dba' block at {}", i, pos)));
+            return Err(Error::msg(format!(
+                "animation {}: no '#dba' block at {}",
+                i, pos
+            )));
         }
         let n = u16_at(&blob, pos + 4)? as usize;
-        let bones: Vec<u32> = (0..n).map(|k| u32_at(&blob, pos + 12 + 4 * k)).collect::<Result<_>>()?;
+        let bones: Vec<u32> = (0..n)
+            .map(|k| u32_at(&blob, pos + 12 + 4 * k))
+            .collect::<Result<_>>()?;
         let frames = u32_at(data, heads + i * HEADER + 0x10)?;
         let name = names.get(i).cloned().unwrap_or_default();
-        let c = Clip { seconds: frames as f64 / FPS, name: name.clone(), frames, bones, src: Some((blob.clone(), pos)), tracks: OnceLock::new() };
+        let c = Clip {
+            seconds: frames as f64 / FPS,
+            name: name.clone(),
+            frames,
+            bones,
+            src: Some((blob.clone(), pos)),
+            tracks: OnceLock::new(),
+        };
         if out.insert(name.clone(), Arc::new(c)).is_none() {
             order.push(name);
         }
@@ -452,9 +552,18 @@ pub fn parse_caf(data: &[u8], name: &str) -> Result<Clip> {
         return Err(Error::msg("no '#caf' block"));
     }
     let n = u16_at(data, cb + 4)? as usize;
-    let bones: Vec<u32> = (0..n).map(|k| u32_at(data, cb + 12 + 4 * k)).collect::<Result<_>>()?;
+    let bones: Vec<u32> = (0..n)
+        .map(|k| u32_at(data, cb + 12 + 4 * k))
+        .collect::<Result<_>>()?;
     let frames = u32_at(data, ch + 0x10)?;
-    Ok(Clip { seconds: frames as f64 / FPS, name: name.to_lowercase(), frames, bones, src: Some((Arc::new(data.to_vec()), cb)), tracks: OnceLock::new() })
+    Ok(Clip {
+        seconds: frames as f64 / FPS,
+        name: name.to_lowercase(),
+        frames,
+        bones,
+        src: Some((Arc::new(data.to_vec()), cb)),
+        tracks: OnceLock::new(),
+    })
 }
 
 /// `.chrparams`: tracks = dba paths, path = base folder, anims = {animation name (lower): file name} in file order.
@@ -467,12 +576,19 @@ pub struct ChrParams {
 
 impl ChrParams {
     pub fn anim(&self, name: &str) -> Option<&str> {
-        self.anims.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+        self.anims
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
     }
 }
 
 pub fn parse_chrparams(data: &[u8]) -> Result<ChrParams> {
-    let root = if cryxml::is_cryxmlb(data) { cryxml::parse(data)? } else { plainxml::parse(data)? };
+    let root = if cryxml::is_cryxmlb(data) {
+        cryxml::parse(data)?
+    } else {
+        plainxml::parse(data)?
+    };
     let mut out = ChrParams::default();
     let mut all = vec![];
     root.iter("Animation", &mut all);
@@ -500,7 +616,12 @@ pub fn clip_for(info: &ChrParams, dbas: &[Arc<Dba>], anim: &str) -> Option<Arc<C
     if f.is_empty() {
         return None;
     }
-    let full = if f.contains('/') { f.to_string() } else { format!("{}/{}", info.path.trim_end_matches('/'), f) }.to_lowercase();
+    let full = if f.contains('/') {
+        f.to_string()
+    } else {
+        format!("{}/{}", info.path.trim_end_matches('/'), f)
+    }
+    .to_lowercase();
     dbas.iter().find_map(|d| d.get(&full).cloned())
 }
 

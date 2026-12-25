@@ -29,12 +29,22 @@ pub fn exit_default() -> Skip {
 }
 
 pub fn parse_adb(data: &[u8]) -> Result<Vec<AdbOption>> {
-    let root = if cryxml::is_cryxmlb(data) { cryxml::parse(data)? } else { plainxml::parse(data).map_err(|e| Error::msg(format!("bad adb: {}", e)))? };
+    let root = if cryxml::is_cryxmlb(data) {
+        cryxml::parse(data)?
+    } else {
+        plainxml::parse(data).map_err(|e| Error::msg(format!("bad adb: {}", e)))?
+    };
     let mut frags = vec![];
     root.iter("Fragment", &mut frags);
     let mut out = vec![];
     for frag in frags {
-        let tags: Vec<String> = frag.get("Tags").unwrap_or("").split('+').filter(|t| !t.is_empty()).map(str::to_owned).collect();
+        let tags: Vec<String> = frag
+            .get("Tags")
+            .unwrap_or("")
+            .split('+')
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned)
+            .collect();
         let mut ans = vec![];
         frag.iter("Animation", &mut ans);
         for an in ans {
@@ -46,7 +56,12 @@ pub fn parse_adb(data: &[u8]) -> Result<Vec<AdbOption>> {
                     None | Some("") => 1.0,
                     Some(s) => s.trim().parse::<f64>().unwrap_or(1.0),
                 };
-                out.push(AdbOption { tags: tags.clone(), frag: frag.get("FragTags").unwrap_or("").to_string(), anim: name.to_lowercase(), speed });
+                out.push(AdbOption {
+                    tags: tags.clone(),
+                    frag: frag.get("FragTags").unwrap_or("").to_string(),
+                    anim: name.to_lowercase(),
+                    speed,
+                });
             }
         }
     }
@@ -72,18 +87,34 @@ pub fn sequences_json(seqs: &(Vec<StateOption>, Vec<StateOption>)) -> serde_json
 }
 
 fn lset(s: &str) -> HashSet<String> {
-    s.split('+').filter(|t| !t.is_empty()).map(|t| t.to_lowercase()).collect()
+    s.split('+')
+        .filter(|t| !t.is_empty())
+        .map(|t| t.to_lowercase())
+        .collect()
 }
 
 /// The best matching option of fragment `state` for a seat with mannequin class tag `class_tag`.
-pub fn state_option(options: &[AdbOption], class_tag: &str, state: &str, request: &[String], loose: bool) -> Option<StateOption> {
+pub fn state_option(
+    options: &[AdbOption],
+    class_tag: &str,
+    state: &str,
+    request: &[String],
+    loose: bool,
+) -> Option<StateOption> {
     let ct = class_tag.to_lowercase();
     let st = state.to_lowercase();
-    let req: HashSet<String> = request.iter().filter(|r| !r.is_empty()).map(|r| r.to_lowercase()).collect();
+    let req: HashSet<String> = request
+        .iter()
+        .filter(|r| !r.is_empty())
+        .map(|r| r.to_lowercase())
+        .collect();
     let stricts: &[bool] = if loose { &[true, false] } else { &[true] };
     for &strict in stricts {
         let sets: [(HashSet<String>, bool); 3] = [
-            ([ct.clone(), "player".to_string()].into_iter().collect(), true),
+            (
+                [ct.clone(), "player".to_string()].into_iter().collect(),
+                true,
+            ),
             ([ct.clone(), "ai".to_string()].into_iter().collect(), true),
             (["player".to_string()].into_iter().collect(), false),
         ];
@@ -93,8 +124,16 @@ pub fn state_option(options: &[AdbOption], class_tag: &str, state: &str, request
                 let ft = lset(&o.frag);
                 let tags: HashSet<String> = o.tags.iter().map(|t| t.to_lowercase()).collect();
                 let extra_ok = ft.iter().filter(|t| **t != st).all(|t| req.contains(t));
-                if ft.contains(&st) && (extra_ok || !strict) && tags.is_subset(allowed) && (tags.contains(&ct) || !*specific) {
-                    let second = if strict { ft.intersection(&req).count() as i64 } else { -(ft.len() as i64) };
+                if ft.contains(&st)
+                    && (extra_ok || !strict)
+                    && tags.is_subset(allowed)
+                    && (tags.contains(&ct) || !*specific)
+                {
+                    let second = if strict {
+                        ft.intersection(&req).count() as i64
+                    } else {
+                        -(ft.len() as i64)
+                    };
                     let key = (tags.len(), second);
                     // the first of equal keys wins
                     if best.is_none_or(|(k, _)| key > k) {
@@ -103,7 +142,11 @@ pub fn state_option(options: &[AdbOption], class_tag: &str, state: &str, request
                 }
             }
             if let Some((_, o)) = best {
-                return Some(StateOption { anim: o.anim.clone(), speed: o.speed, state: state.to_string() });
+                return Some(StateOption {
+                    anim: o.anim.clone(),
+                    speed: o.speed,
+                    state: state.to_string(),
+                });
             }
         }
     }
@@ -111,7 +154,14 @@ pub fn state_option(options: &[AdbOption], class_tag: &str, state: &str, request
 }
 
 /// (sit, stand): the clips the engine plays, in order, when somebody sits down / stands up.
-pub fn seat_sequences(options: &[AdbOption], class_tag: &str, templates: &[String], enter: &Skip, exit: &Skip, loose: bool) -> (Vec<StateOption>, Vec<StateOption>) {
+pub fn seat_sequences(
+    options: &[AdbOption],
+    class_tag: &str,
+    templates: &[String],
+    enter: &Skip,
+    exit: &Skip,
+    loose: bool,
+) -> (Vec<StateOption>, Vec<StateOption>) {
     let mut res: Vec<Vec<StateOption>> = vec![];
     for (states, ent) in [(&SIT_STATES, enter), (&STAND_STATES, exit)] {
         let dropped: &[&str] = match ent.0.to_lowercase().as_str() {
@@ -123,13 +173,30 @@ pub fn seat_sequences(options: &[AdbOption], class_tag: &str, templates: &[Strin
         let mut seq: Vec<StateOption> = vec![];
         for st in states.iter() {
             let mut req: Vec<String> = templates.to_vec();
-            req.extend(ent.1.split('+').filter(|t| !t.is_empty()).map(str::to_owned));
+            req.extend(
+                ent.1
+                    .split('+')
+                    .filter(|t| !t.is_empty())
+                    .map(str::to_owned),
+            );
             if *st == "Deploy" || *st == "Retract" {
-                req.extend(ent.2.split('+').filter(|t| !t.is_empty()).map(str::to_owned));
+                req.extend(
+                    ent.2
+                        .split('+')
+                        .filter(|t| !t.is_empty())
+                        .map(str::to_owned),
+                );
             }
-            let o = if dropped.contains(st) { None } else { state_option(options, class_tag, st, &req, loose) };
+            let o = if dropped.contains(st) {
+                None
+            } else {
+                state_option(options, class_tag, st, &req, loose)
+            };
             if let Some(o) = o {
-                if !seq.last().is_some_and(|l| l.anim == o.anim && l.speed == o.speed) {
+                if !seq
+                    .last()
+                    .is_some_and(|l| l.anim == o.anim && l.speed == o.speed)
+                {
                     seq.push(o);
                 }
             }
@@ -139,7 +206,12 @@ pub fn seat_sequences(options: &[AdbOption], class_tag: &str, templates: &[Strin
     let stand = res.pop().unwrap();
     let sit = res.pop().unwrap();
     if sit.is_empty() && stand.is_empty() {
-        let alt = |names: &[&str]| -> Vec<StateOption> { names.iter().filter_map(|st| state_option(options, class_tag, st, &[], false)).collect() };
+        let alt = |names: &[&str]| -> Vec<StateOption> {
+            names
+                .iter()
+                .filter_map(|st| state_option(options, class_tag, st, &[], false))
+                .collect()
+        };
         return (alt(&["Open"]), alt(&["Close"]));
     }
     (sit, stand)

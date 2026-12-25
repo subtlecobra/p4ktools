@@ -57,16 +57,28 @@ impl Aes {
         let (sbox, inv_sbox) = tables();
         let nk = key.len() / 4;
         let rounds = nk + 6;
-        let mut w: Vec<[u8; 4]> = (0..nk).map(|i| [key[4 * i], key[4 * i + 1], key[4 * i + 2], key[4 * i + 3]]).collect();
+        let mut w: Vec<[u8; 4]> = (0..nk)
+            .map(|i| [key[4 * i], key[4 * i + 1], key[4 * i + 2], key[4 * i + 3]])
+            .collect();
         let mut rcon = 1u8;
         for i in nk..4 * (rounds + 1) {
             let mut t = w[i - 1];
             if i % nk == 0 {
-                t = [sbox[t[1] as usize], sbox[t[2] as usize], sbox[t[3] as usize], sbox[t[0] as usize]];
+                t = [
+                    sbox[t[1] as usize],
+                    sbox[t[2] as usize],
+                    sbox[t[3] as usize],
+                    sbox[t[0] as usize],
+                ];
                 t[0] ^= rcon;
                 rcon = xtime(rcon);
             } else if nk > 6 && i % nk == 4 {
-                t = [sbox[t[0] as usize], sbox[t[1] as usize], sbox[t[2] as usize], sbox[t[3] as usize]];
+                t = [
+                    sbox[t[0] as usize],
+                    sbox[t[1] as usize],
+                    sbox[t[2] as usize],
+                    sbox[t[3] as usize],
+                ];
             }
             let p = w[i - nk];
             w.push([p[0] ^ t[0], p[1] ^ t[1], p[2] ^ t[2], p[3] ^ t[3]]);
@@ -80,7 +92,11 @@ impl Aes {
                 k
             })
             .collect();
-        Ok(Aes { sbox, inv_sbox, rks })
+        Ok(Aes {
+            sbox,
+            inv_sbox,
+            rks,
+        })
     }
 
     pub fn decrypt_block(&self, block: &[u8; 16]) -> [u8; 16] {
@@ -90,7 +106,10 @@ impl Aes {
             s[i] = block[i] ^ rks[rks.len() - 1][i];
         }
         for r in (0..rks.len() - 1).rev() {
-            let t = [s[0], s[13], s[10], s[7], s[4], s[1], s[14], s[11], s[8], s[5], s[2], s[15], s[12], s[9], s[6], s[3]];
+            let t = [
+                s[0], s[13], s[10], s[7], s[4], s[1], s[14], s[11], s[8], s[5], s[2], s[15], s[12],
+                s[9], s[6], s[3],
+            ];
             for i in 0..16 {
                 s[i] = self.inv_sbox[t[i] as usize] ^ rks[r][i];
             }
@@ -120,7 +139,10 @@ impl Aes {
             for i in 0..16 {
                 t[i] = self.sbox[s[i] as usize];
             }
-            let sh = [t[0], t[5], t[10], t[15], t[4], t[9], t[14], t[3], t[8], t[13], t[2], t[7], t[12], t[1], t[6], t[11]];
+            let sh = [
+                t[0], t[5], t[10], t[15], t[4], t[9], t[14], t[3], t[8], t[13], t[2], t[7], t[12],
+                t[1], t[6], t[11],
+            ];
             s = sh;
             if r < rks.len() - 1 {
                 let mut o = [0u8; 16];
@@ -161,7 +183,9 @@ mod tests {
     use super::*;
 
     fn hex(s: &str) -> Vec<u8> {
-        (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()).collect()
+        (0..s.len() / 2)
+            .map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap())
+            .collect()
     }
 
     /// FIPS-197 appendix C example vectors (128, 192, 256 bit keys), same plaintext.
@@ -169,9 +193,18 @@ mod tests {
     fn fips197_vectors() {
         let pt: [u8; 16] = hex("00112233445566778899aabbccddeeff").try_into().unwrap();
         for (key, ct) in [
-            ("000102030405060708090a0b0c0d0e0f", "69c4e0d86a7b0430d8cdb78070b4c55a"),
-            ("000102030405060708090a0b0c0d0e0f1011121314151617", "dda97ca4864cdfe06eaf70a0ec0d7191"),
-            ("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "8ea2b7ca516745bfeafc49904b496089"),
+            (
+                "000102030405060708090a0b0c0d0e0f",
+                "69c4e0d86a7b0430d8cdb78070b4c55a",
+            ),
+            (
+                "000102030405060708090a0b0c0d0e0f1011121314151617",
+                "dda97ca4864cdfe06eaf70a0ec0d7191",
+            ),
+            (
+                "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+                "8ea2b7ca516745bfeafc49904b496089",
+            ),
         ] {
             let a = Aes::new(&hex(key)).unwrap();
             let c: [u8; 16] = hex(ct).try_into().unwrap();

@@ -44,7 +44,11 @@ fn size(b: &Box3) -> f64 {
 
 /// The rank of every piece, from its box (`None`: a piece of unknown size, rank 0).
 pub fn ranks(boxes: &[Option<Box3>]) -> Vec<u8> {
-    let mut order: Vec<(f64, usize)> = boxes.iter().enumerate().filter_map(|(i, b)| b.as_ref().map(|b| (size(b), i))).collect();
+    let mut order: Vec<(f64, usize)> = boxes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, b)| b.as_ref().map(|b| (size(b), i)))
+        .collect();
     order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let mut rank = vec![0u8; boxes.len()];
     // the ranked boxes by the grid cells they cover, and those too large for the grid
@@ -57,7 +61,9 @@ pub fn ranks(boxes: &[Option<Box3>]) -> Vec<u8> {
         let Some(b) = &boxes[i] else { continue };
         let lo = b[0].map(|v| ((v - TOUCH_M) / CELL_M).floor() as i64);
         let hi = b[1].map(|v| ((v + TOUCH_M) / CELL_M).floor() as i64);
-        let cells = (0..3).fold(1i64, |n, k| n.saturating_mul(hi[k].saturating_sub(lo[k]).saturating_add(1)));
+        let cells = (0..3).fold(1i64, |n, k| {
+            n.saturating_mul(hi[k].saturating_sub(lo[k]).saturating_add(1))
+        });
         let mut used = [0u32; RANKS as usize];
         let mut look = |j: usize| {
             if seen[j] != i {
@@ -126,7 +132,12 @@ mod tests {
     #[test]
     fn a_box_is_placed_by_its_matrix() {
         // turned a quarter about z and moved
-        let m = [0.0, -1.0, 0.0, 10.0, 1.0, 0.0, 0.0, 20.0, 0.0, 0.0, 2.0, 30.0];
-        assert_eq!(placed_box(&m, [[0.0, 0.0, 0.0], [1.0, 2.0, 3.0]]), [[8.0, 20.0, 30.0], [10.0, 21.0, 36.0]]);
+        let m = [
+            0.0, -1.0, 0.0, 10.0, 1.0, 0.0, 0.0, 20.0, 0.0, 0.0, 2.0, 30.0,
+        ];
+        assert_eq!(
+            placed_box(&m, [[0.0, 0.0, 0.0], [1.0, 2.0, 3.0]]),
+            [[8.0, 20.0, 30.0], [10.0, 21.0, 36.0]]
+        );
     }
 }

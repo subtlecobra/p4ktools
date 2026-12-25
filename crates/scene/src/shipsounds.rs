@@ -23,9 +23,9 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
+use p4k::P4k;
 use p4k_formats::dcb::Value as Dv;
 use p4k_formats::socpak::{self, compose, quat_scale_pos_matrix};
-use p4k::P4k;
 use regex::Regex;
 use serde_json::{json, Map, Value};
 
@@ -71,21 +71,62 @@ const RULES: &[(&str, &str, &str)] = &[
 ];
 
 pub const ORDER: &[&str] = &[
-    "Ship power", "Flight modes", "Engines & thrusters", "Flight", "Quantum drive", "Landing gear", "Doors", "Elevators", "Seats & interaction", "Weapons",
-    "Turrets", "Ambience", "Damage & collision", "Docking & refuel", "Screens & media", "Lights", "Tools", "Items", "Other",
+    "Ship power",
+    "Flight modes",
+    "Engines & thrusters",
+    "Flight",
+    "Quantum drive",
+    "Landing gear",
+    "Doors",
+    "Elevators",
+    "Seats & interaction",
+    "Weapons",
+    "Turrets",
+    "Ambience",
+    "Damage & collision",
+    "Docking & refuel",
+    "Screens & media",
+    "Lights",
+    "Tools",
+    "Items",
+    "Other",
 ];
 
 /// EMPIRICAL (Cutlass, Javelin, Perseus, Freelancer, Polaris: all carry the same SEntityComponentEffects): game tags QDriveSpooling /
 /// QDriveTravelingEffect / QDriveInterdicting and triggers QDriveEntryFlash / QDriveExitFlash / Flight_System_Power_On / _Off.
 const CLASS_RULES: &[(&str, &str, &str)] = &[
-    ("q ?drive|qdrive|quantum|qtravel|interdict", "Quantum drive", "quantum drive stage (tag / trigger effect of the ship)"),
-    ("flight[ _]system[ _]power|control power", "Ship power", "ship systems powered on / off (trigger effect of the ship)"),
-    ("explosion|\\bdeath\\b", "Damage & collision", "ship destroyed (trigger effect)"),
-    ("elevator|lift|platform|cargolift", "Elevators", "lift ramps up / moves / stops"),
+    (
+        "q ?drive|qdrive|quantum|qtravel|interdict",
+        "Quantum drive",
+        "quantum drive stage (tag / trigger effect of the ship)",
+    ),
+    (
+        "flight[ _]system[ _]power|control power",
+        "Ship power",
+        "ship systems powered on / off (trigger effect of the ship)",
+    ),
+    (
+        "explosion|\\bdeath\\b",
+        "Damage & collision",
+        "ship destroyed (trigger effect)",
+    ),
+    (
+        "elevator|lift|platform|cargolift",
+        "Elevators",
+        "lift ramps up / moves / stops",
+    ),
     ("landing|gear", "Landing gear", "landing gear moves"),
-    ("door|hatch|ramp|airlock|gate", "Doors", "door / hatch / ramp / airlock state"),
+    (
+        "door|hatch|ramp|airlock|gate",
+        "Doors",
+        "door / hatch / ramp / airlock state",
+    ),
     ("seat|bed|chair", "Seats & interaction", "seat or bed used"),
-    ("locker|cabinet|drawer|storage|cargo", "Items", "storage opened / closed"),
+    (
+        "locker|cabinet|drawer|storage|cargo",
+        "Items",
+        "storage opened / closed",
+    ),
 ];
 
 struct Compiled {
@@ -98,7 +139,11 @@ struct Compiled {
 fn compiled() -> &'static Compiled {
     static C: std::sync::OnceLock<Compiled> = std::sync::OnceLock::new();
     C.get_or_init(|| {
-        let comp = |t: &[(&'static str, &'static str, &'static str)]| t.iter().map(|&(r, s, c)| (Regex::new(&format!("(?i){}", r)).unwrap(), s, c)).collect();
+        let comp = |t: &[(&'static str, &'static str, &'static str)]| {
+            t.iter()
+                .map(|&(r, s, c)| (Regex::new(&format!("(?i){}", r)).unwrap(), s, c))
+                .collect()
+        };
         Compiled {
             rules: comp(RULES),
             class_rules: comp(CLASS_RULES),
@@ -133,7 +178,11 @@ pub fn humanize(field: &str) -> String {
     let last = field.rsplit('.').next().unwrap_or(field);
     let last = last.split('[').next().unwrap_or(last);
     let f = c.humanize_tail.replace(last, "");
-    let f = c.humanize_camel.replace_all(&f, "${1} ${2}").replace('_', " ").to_lowercase();
+    let f = c
+        .humanize_camel
+        .replace_all(&f, "${1} ${2}")
+        .replace('_', " ")
+        .to_lowercase();
     let f = f.trim();
     if f.is_empty() {
         field.to_string()
@@ -184,7 +233,10 @@ fn truthy_str(v: Option<&Dv>) -> Option<&str> {
 }
 
 fn is_tuple(v: &Dv) -> bool {
-    matches!(v, Dv::Strong(..) | Dv::Weak(..) | Dv::Ref(..) | Dv::ClassRef(..))
+    matches!(
+        v,
+        Dv::Strong(..) | Dv::Weak(..) | Dv::Ref(..) | Dv::ClassRef(..)
+    )
 }
 
 /// Rounds to 3 decimals (correctly rounded, half to even on the exact binary value).
@@ -242,12 +294,25 @@ pub fn ship_containers(items: &ItemMaterials, cls: &str) -> Option<Vec<Container
     let rec = d.record(*ids.first()?).ok()?;
     let data = d.record_data(&rec, 8).ok()?;
     for comp in data.get("Components").and_then(Dv::as_list).unwrap_or(&[]) {
-        if comp.as_obj().is_some_and(|o| o.struct_name == "VehicleComponentParams") {
+        if comp
+            .as_obj()
+            .is_some_and(|o| o.struct_name == "VehicleComponentParams")
+        {
             let mut out = Vec::new();
-            for o in comp.get("objectContainers").and_then(Dv::as_list).unwrap_or(&[]) {
-                let Some(file) = o.get("fileName").and_then(Dv::as_str) else { continue };
+            for o in comp
+                .get("objectContainers")
+                .and_then(Dv::as_list)
+                .unwrap_or(&[])
+            {
+                let Some(file) = o.get("fileName").and_then(Dv::as_str) else {
+                    continue;
+                };
                 let off = o.get("Offset");
-                out.push(ContainerRef { file: file.to_string(), pos: vec3(off.and_then(|x| x.get("Position"))), rot: vec3(off.and_then(|x| x.get("Rotation"))) });
+                out.push(ContainerRef {
+                    file: file.to_string(),
+                    pos: vec3(off.and_then(|x| x.get("Position"))),
+                    rot: vec3(off.and_then(|x| x.get("Rotation"))),
+                });
             }
             return Some(out);
         }
@@ -267,16 +332,25 @@ pub type Entry = Map<String, Value>;
 
 impl<'a> ShipSounds<'a> {
     pub fn new(items: &'a ItemMaterials, atl: &'a Atl, sounds: Option<&'a SoundData>) -> Self {
-        ShipSounds { items, atl, sounds, hits: Mutex::new(HashMap::new()) }
+        ShipSounds {
+            items,
+            atl,
+            sounds,
+            hits: Mutex::new(HashMap::new()),
+        }
     }
 
     fn tag_name(&self, r: Option<&Dv>) -> Option<String> {
-        let Some(Dv::Ref(_, guid)) = r else { return None };
+        let Some(Dv::Ref(_, guid)) = r else {
+            return None;
+        };
         let i = self.items.guid_record(guid)?;
         let d = self.items.datacore()?;
         let rec = d.record(i).ok()?;
         let data = d.record_data(&rec, 1).ok();
-        truthy_str(data.as_ref().and_then(|v| v.get("tagName"))).map(str::to_string).or(Some(rec.name))
+        truthy_str(data.as_ref().and_then(|v| v.get("tagName")))
+            .map(str::to_string)
+            .or(Some(rec.name))
     }
 
     /// Every audio trigger of an entity class record (cached).
@@ -287,7 +361,11 @@ impl<'a> ShipSounds<'a> {
         let mut hits = Vec::new();
         if let Some(d) = self.items.datacore() {
             if let Some(ids) = d.record_index().get(&format!("{}{}", RECORD, cls)) {
-                if let Some(data) = d.record(ids[0]).ok().and_then(|r| d.record_data(&r, 10).ok()) {
+                if let Some(data) = d
+                    .record(ids[0])
+                    .ok()
+                    .and_then(|r| d.record_data(&r, 10).ok())
+                {
                     for c in data.get("Components").and_then(Dv::as_list).unwrap_or(&[]) {
                         let Some(co) = c.as_obj() else { continue };
                         let mut params: Vec<String> = Vec::new();
@@ -310,7 +388,10 @@ impl<'a> ShipSounds<'a> {
             }
         }
         let arc = Arc::new(hits);
-        self.hits.lock().unwrap().insert(cls.to_string(), arc.clone());
+        self.hits
+            .lock()
+            .unwrap()
+            .insert(cls.to_string(), arc.clone());
         arc
     }
 
@@ -320,16 +401,29 @@ impl<'a> ShipSounds<'a> {
                 let st = ob.struct_name.as_str();
                 if st == "GlobalResourceAudio" {
                     if let Some(t) = truthy_str(ob.get("audioTrigger")) {
-                        hits.push(Hit { comp: comp.to_string(), path: path.to_string(), trigger: t.to_string(), ..Default::default() });
+                        hits.push(Hit {
+                            comp: comp.to_string(),
+                            path: path.to_string(),
+                            trigger: t.to_string(),
+                            ..Default::default()
+                        });
                     }
                     return;
                 }
-                if st == "SEntityEffectSystem_SoundTagEffect" || st == "SEntityEffectSystem_SoundTriggerEffect" {
-                    if let Some(tg) = truthy_str(ob.get("soundEffect").and_then(|s| s.get("audioTrigger"))) {
-                        let link = ob.get("tag").filter(|v| !matches!(v, Dv::Null)).or_else(|| ob.get("trigger"));
+                if st == "SEntityEffectSystem_SoundTagEffect"
+                    || st == "SEntityEffectSystem_SoundTriggerEffect"
+                {
+                    if let Some(tg) =
+                        truthy_str(ob.get("soundEffect").and_then(|s| s.get("audioTrigger")))
+                    {
+                        let link = ob
+                            .get("tag")
+                            .filter(|v| !matches!(v, Dv::Null))
+                            .or_else(|| ob.get("trigger"));
                         let mut ps = Vec::new();
                         for pl in ob.get("propertyLinks").and_then(Dv::as_list).unwrap_or(&[]) {
-                            if let Some(r) = truthy_str(pl.get("rtpc").and_then(|x| x.get("rtpc"))) {
+                            if let Some(r) = truthy_str(pl.get("rtpc").and_then(|x| x.get("rtpc")))
+                            {
                                 ps.push(r.to_string());
                             }
                         }
@@ -339,7 +433,11 @@ impl<'a> ShipSounds<'a> {
                             trigger: tg.to_string(),
                             effect: truthy_str(ob.get("name")).map(str::to_string),
                             tag: self.tag_name(link),
-                            mode: Some(if st.ends_with("TagEffect") { "tag" } else { "trigger" }),
+                            mode: Some(if st.ends_with("TagEffect") {
+                                "tag"
+                            } else {
+                                "trigger"
+                            }),
                             params: ps,
                         });
                     }
@@ -355,7 +453,11 @@ impl<'a> ShipSounds<'a> {
                     }
                 }
                 for (k, v) in &ob.fields {
-                    let np = if path.is_empty() { k.clone() } else { format!("{}.{}", path, k) };
+                    let np = if path.is_empty() {
+                        k.clone()
+                    } else {
+                        format!("{}.{}", path, k)
+                    };
                     self.walk(v, &np, comp, hits, params);
                 }
             }
@@ -380,13 +482,22 @@ impl<'a> ShipSounds<'a> {
             // CONFIRMED against the engine: it looks the lower-case CRC32 of the trigger name up in the
             // ATL trigger map and, when it is missing, logs "Could not find ATL Trigger named" and returns id 0: nothing plays.  There is
             // no fallback to an event of the same name, so such a trigger is silent in the game.
-            out.insert("reason".into(), json!("trigger not defined in the ATL files: silent in the game or defined elsewhere"));
+            out.insert(
+                "reason".into(),
+                json!(
+                    "trigger not defined in the ATL files: silent in the game or defined elsewhere"
+                ),
+            );
             out.insert("silent".into(), json!(true));
             out.insert("event".into(), json!(trigger));
             out.insert("event_id".into(), json!(p4k_formats::bnk::fnv1(trigger)));
             return out;
         };
-        let ev = t.event.as_deref().filter(|e| !e.is_empty()).unwrap_or(trigger);
+        let ev = t
+            .event
+            .as_deref()
+            .filter(|e| !e.is_empty())
+            .unwrap_or(trigger);
         out.insert("event".into(), json!(ev));
         out.insert("dur".into(), json!(t.dur));
         out.insert("radius".into(), json!(t.rmax));
@@ -398,24 +509,45 @@ impl<'a> ShipSounds<'a> {
             if d.events.contains_key(&eid) {
                 let media = d.event_media.get(&eid).cloned().unwrap_or_default();
                 if media.is_empty() {
-                    out.insert("reason".into(), json!("event found but it plays no media (stop / state / bus action only)"));
+                    out.insert(
+                        "reason".into(),
+                        json!("event found but it plays no media (stop / state / bus action only)"),
+                    );
                 }
                 out.insert("media".into(), json!(media));
             } else {
-                out.insert("reason".into(), json!("no event with this name in the soundbanks"));
+                out.insert(
+                    "reason".into(),
+                    json!("no event with this name in the soundbanks"),
+                );
             }
         }
         out
     }
 
     /// Entries for one entity class (+ optional per-entity `extra` overrides [(path, trigger)] and a position).
-    pub fn entity_hits(&self, cls: &str, where_: Option<[f64; 3]>, name: Option<&str>, extra: &[(String, String)], with_class: bool) -> Vec<Entry> {
+    pub fn entity_hits(
+        &self,
+        cls: &str,
+        where_: Option<[f64; 3]>,
+        name: Option<&str>,
+        extra: &[(String, String)],
+        with_class: bool,
+    ) -> Vec<Entry> {
         let mut rows: Vec<(Hit, &str)> = Vec::new();
         if with_class {
             rows.extend(self.class_hits(cls).iter().map(|h| (h.clone(), "class")));
         }
         for (path, trig) in extra {
-            rows.push((Hit { comp: cls.to_string(), path: path.clone(), trigger: trig.clone(), ..Default::default() }, "entity"));
+            rows.push((
+                Hit {
+                    comp: cls.to_string(),
+                    path: path.clone(),
+                    trigger: trig.clone(),
+                    ..Default::default()
+                },
+                "entity",
+            ));
         }
         let mut out = Vec::new();
         for (h, source) in rows {
@@ -439,7 +571,11 @@ impl<'a> ShipSounds<'a> {
                     "when".into(),
                     json!(format!(
                         "{} '{}' ({} tag effect)",
-                        if h.mode == Some("tag") { "while tag" } else { "when trigger" },
+                        if h.mode == Some("tag") {
+                            "while tag"
+                        } else {
+                            "when trigger"
+                        },
                         h.tag.as_deref().unwrap_or("None"),
                         h.mode.unwrap_or("None")
                     )),
@@ -454,7 +590,9 @@ impl<'a> ShipSounds<'a> {
                 e.insert("tag".into(), json!(h.tag));
             }
             for (k, v) in r {
-                let empty = v.is_null() || v.as_array().is_some_and(Vec::is_empty) || v.as_str() == Some("");
+                let empty = v.is_null()
+                    || v.as_array().is_some_and(Vec::is_empty)
+                    || v.as_str() == Some("");
                 if !empty {
                     e.insert(k, v);
                 }
@@ -465,7 +603,13 @@ impl<'a> ShipSounds<'a> {
     }
 
     /// All sound entries of a ship: its own record, the loadout items, and (`containers`) the entities of its object containers.
-    pub fn ship_sounds(&self, p4k: &P4k, cls: &str, loadout: &dyn LoadoutSource, containers: bool) -> Vec<Entry> {
+    pub fn ship_sounds(
+        &self,
+        p4k: &P4k,
+        cls: &str,
+        loadout: &dyn LoadoutSource,
+        containers: bool,
+    ) -> Vec<Entry> {
         let mut entries = self.entity_hits(cls, None, Some(cls), &[], true);
         let mut seen: HashMap<String, usize> = HashMap::new();
         seen.insert(cls.to_string(), 1);
@@ -474,11 +618,18 @@ impl<'a> ShipSounds<'a> {
         let mut mounts: HashMap<&str, Vec<Value>> = HashMap::new();
         for p in &placed {
             if let (Some(c), Some(m)) = (p.cls.as_deref().filter(|c| !c.is_empty()), &p.matrix) {
-                mounts.entry(c).or_default().push(json!([round3(m[3]), round3(m[7]), round3(m[11]), p.port.as_deref().unwrap_or("")]));
+                mounts.entry(c).or_default().push(json!([
+                    round3(m[3]),
+                    round3(m[7]),
+                    round3(m[11]),
+                    p.port.as_deref().unwrap_or("")
+                ]));
             }
         }
         for p in &placed {
-            let Some(c) = p.cls.as_deref().filter(|c| !c.is_empty()) else { continue };
+            let Some(c) = p.cls.as_deref().filter(|c| !c.is_empty()) else {
+                continue;
+            };
             if !seen.contains_key(c) {
                 seen.insert(c.to_string(), 1);
                 let nm = p.port.as_deref().filter(|s| !s.is_empty()).unwrap_or(c);
@@ -486,7 +637,10 @@ impl<'a> ShipSounds<'a> {
                 if let Some(mt) = mounts.get(c) {
                     for e in &mut es {
                         // EMPIRICAL placement of the default loadout; the viewer plays from there
-                        e.insert("mounts".into(), Value::Array(mt.iter().take(12).cloned().collect()));
+                        e.insert(
+                            "mounts".into(),
+                            Value::Array(mt.iter().take(12).cloned().collect()),
+                        );
                     }
                 }
                 entries.extend(es);
@@ -500,42 +654,83 @@ impl<'a> ShipSounds<'a> {
         entries
     }
 
-    pub fn container_hits(&self, p4k: &P4k, cls: &str, seen: &mut HashMap<String, usize>) -> Vec<Entry> {
-        let Some(conts) = ship_containers(self.items, cls) else { return vec![] };
+    pub fn container_hits(
+        &self,
+        p4k: &P4k,
+        cls: &str,
+        seen: &mut HashMap<String, usize>,
+    ) -> Vec<Entry> {
+        let Some(conts) = ship_containers(self.items, cls) else {
+            return vec![];
+        };
         let cidx = p4k.lower_index(".socpak");
         let mut out = Vec::new();
         let mut done: HashSet<String> = HashSet::new();
         #[allow(clippy::too_many_arguments)]
-        fn walk(me: &ShipSounds, p4k: &P4k, cidx: &p4k::archive::LowerIndex, name: &str, world: &[f64; 12], depth: usize, seen: &mut HashMap<String, usize>, done: &mut HashSet<String>, out: &mut Vec<Entry>) {
+        fn walk(
+            me: &ShipSounds,
+            p4k: &P4k,
+            cidx: &p4k::archive::LowerIndex,
+            name: &str,
+            world: &[f64; 12],
+            depth: usize,
+            seen: &mut HashMap<String, usize>,
+            done: &mut HashSet<String>,
+            out: &mut Vec<Entry>,
+        ) {
             if done.contains(name) || depth > 5 {
                 return;
             }
             done.insert(name.to_string());
             let Some(entry) = p4k.get(name) else { return };
             let Ok(data) = p4k.read(entry) else { return };
-            let Ok((ents, _errs)) = socpak::read_entities(&data, None, None) else { return };
+            let Ok((ents, _errs)) = socpak::read_entities(&data, None, None) else {
+                return;
+            };
             for en in ents {
                 let m = compose(world, &en.matrix);
                 if let Some(container) = en.container.as_deref().filter(|c| !c.is_empty()) {
-                    let key = if container.starts_with("data/") { container.to_string() } else { format!("data/{}", container) };
+                    let key = if container.starts_with("data/") {
+                        container.to_string()
+                    } else {
+                        format!("data/{}", container)
+                    };
                     if let Some(&i) = cidx.map.get(&key) {
                         let child = p4k.entries[i].name.to_string();
                         walk(me, p4k, cidx, &child, &m, depth + 1, seen, done, out);
                     }
                     continue;
                 }
-                let Some(c) = en.cls.as_deref().filter(|c| !c.is_empty()) else { continue };
+                let Some(c) = en.cls.as_deref().filter(|c| !c.is_empty()) else {
+                    continue;
+                };
                 let first = !seen.contains_key(c);
                 *seen.entry(c.to_string()).or_insert(0) += 1;
                 if first || !en.audio.is_empty() {
-                    out.extend(me.entity_hits(c, Some([round3(m[3]), round3(m[7]), round3(m[11])]), Some(&en.name), &en.audio, first));
+                    out.extend(me.entity_hits(
+                        c,
+                        Some([round3(m[3]), round3(m[7]), round3(m[11])]),
+                        Some(&en.name),
+                        &en.audio,
+                        first,
+                    ));
                 }
             }
         }
         for c in conts {
             if let Some(&i) = cidx.map.get(&data_key(&c.file)) {
                 let name = p4k.entries[i].name.to_string();
-                walk(self, p4k, &cidx, &name, &offset_matrix(c.pos, c.rot), 0, seen, &mut done, &mut out);
+                walk(
+                    self,
+                    p4k,
+                    &cidx,
+                    &name,
+                    &offset_matrix(c.pos, c.rot),
+                    0,
+                    seen,
+                    &mut done,
+                    &mut out,
+                );
             }
         }
         out
@@ -545,7 +740,10 @@ impl<'a> ShipSounds<'a> {
 /// Counts: total, resolved to an event with media, event without media, unresolved (+ reasons).
 pub fn stats(entries: &[Entry]) -> (Map<String, Value>, Map<String, Value>) {
     let mut c: Vec<(&str, u64)> = Vec::new();
-    let bump = |c: &mut Vec<(&'static str, u64)>, k: &'static str| match c.iter_mut().find(|(n, _)| *n == k) {
+    let bump = |c: &mut Vec<(&'static str, u64)>, k: &'static str| match c
+        .iter_mut()
+        .find(|(n, _)| *n == k)
+    {
         Some(s) => s.1 += 1,
         None => c.push((k, 1)),
     };
@@ -553,7 +751,12 @@ pub fn stats(entries: &[Entry]) -> (Map<String, Value>, Map<String, Value>) {
     let mut why: Map<String, Value> = Map::new();
     for e in entries {
         bump(&mut cc, "total");
-        let has = |k: &str| e.get(k).is_some_and(|v| v.as_array().map_or(!v.is_null() && v.as_str() != Some(""), |a| !a.is_empty()));
+        let has = |k: &str| {
+            e.get(k).is_some_and(|v| {
+                v.as_array()
+                    .map_or(!v.is_null() && v.as_str() != Some(""), |a| !a.is_empty())
+            })
+        };
         if has("media") {
             bump(&mut cc, "media");
         } else if e.get("kind").and_then(Value::as_str) == Some("stop") {
@@ -571,12 +774,18 @@ pub fn stats(entries: &[Entry]) -> (Map<String, Value>, Map<String, Value>) {
         }
     }
     c.clear();
-    (cc.into_iter().map(|(k, v)| (k.to_string(), json!(v))).collect(), why)
+    (
+        cc.into_iter()
+            .map(|(k, v)| (k.to_string(), json!(v)))
+            .collect(),
+        why,
+    )
 }
 
 /// Entries grouped by system in `ORDER` (empty groups dropped).
 pub fn summarize(entries: &[Entry]) -> Vec<(String, Vec<&Entry>)> {
-    let mut by: Vec<(String, Vec<&Entry>)> = ORDER.iter().map(|s| (s.to_string(), vec![])).collect();
+    let mut by: Vec<(String, Vec<&Entry>)> =
+        ORDER.iter().map(|s| (s.to_string(), vec![])).collect();
     for e in entries {
         let s = e["system"].as_str().unwrap_or("Other");
         match by.iter_mut().find(|(n, _)| n == s) {

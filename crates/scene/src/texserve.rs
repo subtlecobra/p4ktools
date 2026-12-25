@@ -20,11 +20,13 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 
+use p4k::P4k;
 use p4k_formats::dds;
 use p4k_formats::png::png_rgba;
-use p4k::P4k;
 
-use crate::textures::{level_rgba, ng_png, opacity_png, texture_base, tinted_png, DdsTexture, TINT_CHANNEL};
+use crate::textures::{
+    level_rgba, ng_png, opacity_png, texture_base, tinted_png, DdsTexture, TINT_CHANNEL,
+};
 
 /// A served texture is kept by its source, the other names it was asked under and its size.
 type ServedKey = (TexRef, Vec<String>, usize);
@@ -49,7 +51,10 @@ pub fn raw_family(fmt: &str) -> Option<&'static str> {
 
 /// The nearest known size (ties go to the smaller).
 pub fn snap_size(size: usize) -> usize {
-    *TEX_SIZES.iter().min_by_key(|&&s| (s as i64 - size as i64).abs()).unwrap()
+    *TEX_SIZES
+        .iter()
+        .min_by_key(|&&s| (s as i64 - size as i64).abs())
+        .unwrap()
 }
 
 /// A registry texture entry: `{path, chan, wear}`.
@@ -62,14 +67,22 @@ pub struct TexRef {
 
 impl TexRef {
     pub fn new(path: &str, chan: &str, wear: &str) -> Self {
-        TexRef { path: path.into(), chan: chan.into(), wear: wear.into() }
+        TexRef {
+            path: path.into(),
+            chan: chan.into(),
+            wear: wear.into(),
+        }
     }
 
     /// From a `textures[i]` object of the lazy registry export.
     pub fn from_json(v: &serde_json::Value) -> Option<Self> {
         let g = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
         v.get("path")?;
-        Some(TexRef { path: g("path"), chan: g("chan"), wear: g("wear") })
+        Some(TexRef {
+            path: g("path"),
+            chan: g("chan"),
+            wear: g("wear"),
+        })
     }
 }
 
@@ -146,7 +159,9 @@ pub fn build_hw(p4k: &P4k, hal: &str, wear: &str, size: usize) -> Option<Served>
 
 /// The raw-mips reply for a texture the browser takes undecoded (see the module doc), or None.
 fn raw_reply(tex: &DdsTexture, size: usize) -> Option<Served> {
-    let mut first = (0..tex.mips).find(|&i| tex.dims[i].0.max(tex.dims[i].1) <= size).unwrap_or(tex.mips - 1);
+    let mut first = (0..tex.mips)
+        .find(|&i| tex.dims[i].0.max(tex.dims[i].1) <= size)
+        .unwrap_or(tex.mips - 1);
     let mut levels: Vec<(usize, usize, Vec<u8>)> = vec![];
     for i in first.min(tex.mips)..tex.mips {
         let (w, h) = tex.dims[i];
@@ -168,8 +183,18 @@ fn raw_reply(tex: &DdsTexture, size: usize) -> Option<Served> {
     if levels.is_empty() {
         return None;
     }
-    let mips: Vec<String> = levels.iter().map(|(w, h, d)| format!("[{},{},{}]", w, h, d.len())).collect();
-    let mut head = format!("{{\"fmt\":\"{}\",\"w\":{},\"h\":{},\"mips\":[{}]}}", tex.format.name, levels[0].0, levels[0].1, mips.join(",")).into_bytes();
+    let mips: Vec<String> = levels
+        .iter()
+        .map(|(w, h, d)| format!("[{},{},{}]", w, h, d.len()))
+        .collect();
+    let mut head = format!(
+        "{{\"fmt\":\"{}\",\"w\":{},\"h\":{},\"mips\":[{}]}}",
+        tex.format.name,
+        levels[0].0,
+        levels[0].1,
+        mips.join(",")
+    )
+    .into_bytes();
     head.resize(head.len() + (4 - head.len() % 4) % 4, b' ');
     let mut out = (head.len() as u32).to_le_bytes().to_vec();
     out.extend(head);
@@ -186,8 +211,12 @@ pub fn build_sprite(p4k: &P4k, path: &str, size: usize) -> Option<Served> {
     let base = texture_base(path);
     let t = open(p4k, &base)?;
     let (lvl, w, h, mut px) = level_rgba(&t, size.min(TEX_PNG_MAX))?;
-    let alpha = p4k.find_path(&format!("{}.dds.a", base), ".a").and_then(|g| DdsTexture::new(p4k, g, true).ok());
-    if let Some(a) = alpha.as_ref().filter(|g| dds::DECODABLE.contains(&g.format.name) && lvl < g.mips && g.dims[lvl] == (w, h)) {
+    let alpha = p4k
+        .find_path(&format!("{}.dds.a", base), ".a")
+        .and_then(|g| DdsTexture::new(p4k, g, true).ok());
+    if let Some(a) = alpha.as_ref().filter(|g| {
+        dds::DECODABLE.contains(&g.format.name) && lvl < g.mips && g.dims[lvl] == (w, h)
+    }) {
         let ad = dds::decode(a.format.name, &a.level(lvl)?, w, h).ok()?;
         for i in 0..w * h {
             px[i * 4 + 3] = ad[i * 4];
@@ -199,28 +228,48 @@ pub fn build_sprite(p4k: &P4k, path: &str, size: usize) -> Option<Served> {
 /// Serves one registry texture (including the "or" channel).  `accept`: the compressed
 /// families the browser has.  `size` must already be snapped (`snap_size`).
 pub fn build_texture(p4k: &P4k, e: &TexRef, accept: &[&str], size: usize) -> Option<Served> {
-    let base = if e.path.is_empty() { String::new() } else { texture_base(&e.path) };
+    let base = if e.path.is_empty() {
+        String::new()
+    } else {
+        texture_base(&e.path)
+    };
     match e.chan.as_str() {
-        "ng" => return ng_png(p4k, &base, size.min(TEX_DATA_PNG_MAX)).map(|g| ("image/png", Arc::new(g.2))),
-        "or" => return opacity_png(p4k, &base, size.min(TEX_PNG_MAX)).map(|g| ("image/png", Arc::new(g.2))),
+        "ng" => {
+            return ng_png(p4k, &base, size.min(TEX_DATA_PNG_MAX))
+                .map(|g| ("image/png", Arc::new(g.2)))
+        }
+        "or" => {
+            return opacity_png(p4k, &base, size.min(TEX_PNG_MAX))
+                .map(|g| ("image/png", Arc::new(g.2)))
+        }
         "hw" => return build_hw(p4k, &e.path, &e.wear, size),
         "ao" => return build_ao(p4k, &e.path, size),
         _ => {}
     }
     if let Some(row) = e.chan.strip_prefix(TINT_CHANNEL) {
-        return tinted_png(p4k, &base, row.parse().ok()?, size.min(TEX_PNG_MAX)).map(|g| ("image/png", Arc::new(g.2)));
+        return tinted_png(p4k, &base, row.parse().ok()?, size.min(TEX_PNG_MAX))
+            .map(|g| ("image/png", Arc::new(g.2)));
     }
     let alpha = e.chan == "a";
-    let ent = p4k.find_path(&format!("{}{}", base, if alpha { ".dds.a" } else { ".dds" }), if alpha { ".a" } else { ".dds" })?;
+    let ent = p4k.find_path(
+        &format!("{}{}", base, if alpha { ".dds.a" } else { ".dds" }),
+        if alpha { ".a" } else { ".dds" },
+    )?;
     let tex = DdsTexture::new(p4k, ent, alpha).ok()?;
     let fmt = tex.format.name;
     // A picture whose sides are not whole blocks cannot go as it is: it is decoded like any other.
-    let raw = raw_family(fmt).filter(|f| accept.contains(f)).and_then(|_| raw_reply(&tex, size));
+    let raw = raw_family(fmt)
+        .filter(|f| accept.contains(f))
+        .and_then(|_| raw_reply(&tex, size));
     if raw.is_some() {
         return raw;
     }
     if dds::DECODABLE.contains(&fmt) {
-        let cap = if matches!(fmt, "bc4" | "bc4s" | "bc5" | "bc5s") { TEX_DATA_PNG_MAX } else { TEX_PNG_MAX };
+        let cap = if matches!(fmt, "bc4" | "bc4s" | "bc5" | "bc5s") {
+            TEX_DATA_PNG_MAX
+        } else {
+            TEX_PNG_MAX
+        };
         let (_, w, h, px) = level_rgba(&tex, size.min(cap))?;
         return Some(png(w, h, &px));
     }
@@ -234,7 +283,10 @@ pub fn build_texture(p4k: &P4k, e: &TexRef, accept: &[&str], size: usize) -> Opt
 /// cubes, one for positive and one for negative hue shifts.
 pub fn hue_lut(p4k: &P4k) -> Option<Vec<u8>> {
     let d = p4k.read(p4k.get(HUE_LUT)?).ok()?;
-    let u = |o: usize| d.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
+    let u = |o: usize| {
+        d.get(o..o + 4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize)
+    };
     // header: height at +12, width at +16, depth at +24 (volume DDS); 24-bit pixels, masks R 0xff0000 G 0xff00 B 0xff
     let (h, w, depth) = (u(12)?, u(16)?, u(24)?);
     let n = w * h * depth * 3;
@@ -278,7 +330,9 @@ impl Kept {
             return;
         }
         while self.bytes + size > budget {
-            let Some((_, oldest)) = self.order.pop_first() else { break };
+            let Some((_, oldest)) = self.order.pop_first() else {
+                break;
+            };
             if let Some((gone, _)) = self.map.remove(&oldest) {
                 self.bytes -= gone.1.len();
             }
@@ -312,12 +366,19 @@ pub struct TextureHost<'a> {
 
 impl<'a> TextureHost<'a> {
     pub fn new(p4k: &'a P4k) -> Self {
-        TextureHost { p4k, lut: Mutex::new(None) }
+        TextureHost {
+            p4k,
+            lut: Mutex::new(None),
+        }
     }
 
     pub fn texture(&self, e: &TexRef, accept: &[&str], size: usize) -> Option<Served> {
         let size = snap_size(size);
-        let mut acc: Vec<String> = accept.iter().filter(|a| **a == "s3tc" || **a == "bptc").map(|a| a.to_string()).collect();
+        let mut acc: Vec<String> = accept
+            .iter()
+            .filter(|a| **a == "s3tc" || **a == "bptc")
+            .map(|a| a.to_string())
+            .collect();
         acc.sort();
         acc.dedup();
         let mut entry = e.clone();
@@ -337,7 +398,9 @@ impl<'a> TextureHost<'a> {
     /// The layered shader's hue table (cached), or None.
     pub fn lut(&self) -> Option<Vec<u8>> {
         let mut l = self.lut.lock().unwrap();
-        l.get_or_insert_with(|| hue_lut(self.p4k)).clone().filter(|v| !v.is_empty())
+        l.get_or_insert_with(|| hue_lut(self.p4k))
+            .clone()
+            .filter(|v| !v.is_empty())
     }
 }
 
@@ -356,14 +419,22 @@ mod tests {
 
     #[test]
     fn kept_textures_stay_within_the_budget() {
-        let key = |n: &str| (PathBuf::from("a"), (TexRef::new(n, "diff", ""), Vec::new(), 64));
+        let key = |n: &str| {
+            (
+                PathBuf::from("a"),
+                (TexRef::new(n, "diff", ""), Vec::new(), 64),
+            )
+        };
         let served = |n: usize| ("t", Arc::new(vec![0u8; n]));
         let mut kept = Kept::default();
         kept.put(key("a"), served(4), 10);
         kept.put(key("b"), served(4), 10);
         assert!(kept.get(&key("a")).is_some());
         kept.put(key("c"), served(4), 10);
-        assert!(kept.get(&key("b")).is_none(), "the one used longest ago goes");
+        assert!(
+            kept.get(&key("b")).is_none(),
+            "the one used longest ago goes"
+        );
         assert!(kept.get(&key("a")).is_some() && kept.get(&key("c")).is_some());
         kept.put(key("d"), served(11), 10);
         assert!(kept.get(&key("d")).is_none());
@@ -380,7 +451,10 @@ mod tests {
     #[test]
     fn texref_from_registry_entry() {
         let v = serde_json::json!({"path": "a/b.tif", "chan": "hw", "wear": "c.tif"});
-        assert_eq!(TexRef::from_json(&v), Some(TexRef::new("a/b.tif", "hw", "c.tif")));
+        assert_eq!(
+            TexRef::from_json(&v),
+            Some(TexRef::new("a/b.tif", "hw", "c.tif"))
+        );
         assert_eq!(TexRef::from_json(&serde_json::json!({})), None);
     }
 }

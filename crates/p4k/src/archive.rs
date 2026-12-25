@@ -90,7 +90,10 @@ fn ends_with_ci(name: &str, ext: &str) -> bool {
 /// exactly when this is that extension.
 fn name_ext(name: &str) -> Option<String> {
     let b = name.as_bytes();
-    let dot = b.iter().rposition(|&c| c == b'.' || c == b'/').filter(|&i| b[i] == b'.')?;
+    let dot = b
+        .iter()
+        .rposition(|&c| c == b'.' || c == b'/')
+        .filter(|&i| b[i] == b'.')?;
     // from an ASCII '.' to the end: a char boundary, so the slice is valid UTF-8 and so is its ASCII-lowered copy
     Some(name[dot..].to_ascii_lowercase())
 }
@@ -98,7 +101,11 @@ fn name_ext(name: &str) -> Option<String> {
 /// Whether `ext` is an extension `name_ext` can produce: a leading '.', no other '.', no '/', ASCII without capitals.
 fn simple_ext(ext: &str) -> bool {
     let b = ext.as_bytes();
-    b.len() >= 2 && b[0] == b'.' && b[1..].iter().all(|&c| c != b'.' && c != b'/' && c.is_ascii() && !c.is_ascii_uppercase())
+    b.len() >= 2
+        && b[0] == b'.'
+        && b[1..]
+            .iter()
+            .all(|&c| c != b'.' && c != b'/' && c.is_ascii() && !c.is_ascii_uppercase())
 }
 
 /// `{lowercase path: entry index}` for the entries ending with one extension, plus the lowercase paths in archive order.
@@ -171,16 +178,28 @@ fn parse_record(cd: &[u8], pos: usize) -> Entry {
     if extra.len() == crypto::EXTRA_LEN && u16_at(extra, crypto::FLAG_OFFSET) == 1 {
         flags |= ENCRYPTED;
     }
-    Entry { name: Arc::from(name), method, flags, comp_size: comp, size, offset: off }
+    Entry {
+        name: Arc::from(name),
+        method,
+        flags,
+        comp_size: comp,
+        size,
+        offset: off,
+    }
 }
 
 impl P4k {
     pub fn open(path: impl AsRef<Path>) -> Result<P4k> {
         let path = path.as_ref().to_path_buf();
-        let f = std::fs::File::open(&path).map_err(|e| Error::Bad(format!("{}: {}", path.display(), e)))?;
-        let mmap = unsafe { memmap2::Mmap::map(&f) }.map_err(|e| Error::Bad(format!("{}: {}", path.display(), e)))?;
-        let (entries, by_name) = crate::timing::timed("archive: central directory", || Self::index(&mmap))?;
-        let by_ext = crate::timing::timed("archive: entries by extension", || Self::group_by_ext(&entries));
+        let f = std::fs::File::open(&path)
+            .map_err(|e| Error::Bad(format!("{}: {}", path.display(), e)))?;
+        let mmap = unsafe { memmap2::Mmap::map(&f) }
+            .map_err(|e| Error::Bad(format!("{}: {}", path.display(), e)))?;
+        let (entries, by_name) =
+            crate::timing::timed("archive: central directory", || Self::index(&mmap))?;
+        let by_ext = crate::timing::timed("archive: entries by extension", || {
+            Self::group_by_ext(&entries)
+        });
         Ok(P4k {
             by_ext,
             path,
@@ -200,7 +219,10 @@ impl P4k {
         let end = m.len();
         let start = end.saturating_sub(128 * 1024);
         let tail = &m[start..end];
-        let rel = tail.windows(4).rposition(|w| w == EOCD).ok_or_else(|| bad("no end of central directory"))?;
+        let rel = tail
+            .windows(4)
+            .rposition(|w| w == EOCD)
+            .ok_or_else(|| bad("no end of central directory"))?;
         let eocd = start + rel;
         if eocd + 22 > end {
             return Err(bad("truncated end of central directory"));
@@ -222,9 +244,16 @@ impl P4k {
         let mut pos = 0usize;
         while pos + 46 <= cd.len() && &cd[pos..pos + 4] == CDFH {
             starts.push(pos);
-            pos += 46 + u16_at(cd, pos + 28) as usize + u16_at(cd, pos + 30) as usize + u16_at(cd, pos + 32) as usize;
+            pos += 46
+                + u16_at(cd, pos + 28) as usize
+                + u16_at(cd, pos + 30) as usize
+                + u16_at(cd, pos + 32) as usize;
         }
-        let parsed: Vec<Entry> = starts.par_iter().filter(|&&p| p + 46 + u16_at(cd, p + 28) as usize + u16_at(cd, p + 30) as usize <= cd.len())
+        let parsed: Vec<Entry> = starts
+            .par_iter()
+            .filter(|&&p| {
+                p + 46 + u16_at(cd, p + 28) as usize + u16_at(cd, p + 30) as usize <= cd.len()
+            })
             .map(|&p| parse_record(cd, p))
             .collect();
         let mut entries: Vec<Entry> = Vec::with_capacity(parsed.len());
@@ -279,11 +308,16 @@ impl P4k {
     }
 
     /// Entries whose lowercase path contains `needle` (and ends with one of `suffixes`, lowercase).
-    pub fn find<'a>(&'a self, needle: &str, suffixes: &'a [&str]) -> impl Iterator<Item = &'a Entry> + 'a {
+    pub fn find<'a>(
+        &'a self,
+        needle: &str,
+        suffixes: &'a [&str],
+    ) -> impl Iterator<Item = &'a Entry> + 'a {
         let needle = lower(&needle.replace('\\', "/"));
         self.entries.iter().filter(move |e| {
             let low = lower(&e.name);
-            low.contains(&needle) && (suffixes.is_empty() || suffixes.iter().any(|s| low.ends_with(s)))
+            low.contains(&needle)
+                && (suffixes.is_empty() || suffixes.iter().any(|s| low.ends_with(s)))
         })
     }
 
@@ -292,9 +326,20 @@ impl P4k {
     /// archive to find the few files of one kind.
     pub fn with_ext<'a>(&'a self, ext: &'a str) -> Box<dyn Iterator<Item = &'a Entry> + 'a> {
         if simple_ext(ext) {
-            Box::new(self.by_ext.get(ext).map(Vec::as_slice).unwrap_or(&[]).iter().map(move |&i| &self.entries[i as usize]))
+            Box::new(
+                self.by_ext
+                    .get(ext)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[])
+                    .iter()
+                    .map(move |&i| &self.entries[i as usize]),
+            )
         } else {
-            Box::new(self.entries.iter().filter(move |e| ends_with_ci(&e.name, ext)))
+            Box::new(
+                self.entries
+                    .iter()
+                    .filter(move |e| ends_with_ci(&e.name, ext)),
+            )
         }
     }
 
@@ -307,17 +352,29 @@ impl P4k {
     /// out multiplied (EMPIRICAL: the `.mtl` index built 30 times in one Idris M compile, 2 s of CPU).  The build is cheap without
     /// the pool since `by_ext` hands it the entries of the extension: only an unusual suffix (several dots, capitals) scans them all.
     pub fn lower_index(&self, ext: &str) -> Arc<LowerIndex> {
-        let cell = self.lower.lock().unwrap().entry(ext.to_string()).or_default().clone();
+        let cell = self
+            .lower
+            .lock()
+            .unwrap()
+            .entry(ext.to_string())
+            .or_default()
+            .clone();
         cell.get_or_init(|| {
             let t0 = std::time::Instant::now();
             let scanned: Vec<u32>;
             let ids: &[u32] = if simple_ext(ext) {
                 self.by_ext.get(ext).map(Vec::as_slice).unwrap_or(&[])
             } else {
-                scanned = (0..self.entries.len()).filter(|&i| ends_with_ci(&self.entries[i].name, ext)).map(|i| i as u32).collect();
+                scanned = (0..self.entries.len())
+                    .filter(|&i| ends_with_ci(&self.entries[i].name, ext))
+                    .map(|i| i as u32)
+                    .collect();
                 &scanned
             };
-            let (mut map, mut order) = (HashMap::with_capacity(ids.len()), Vec::with_capacity(ids.len()));
+            let (mut map, mut order) = (
+                HashMap::with_capacity(ids.len()),
+                Vec::with_capacity(ids.len()),
+            );
             for &i in ids {
                 let l = lower(&self.entries[i as usize].name);
                 if map.insert(l.clone(), i as usize).is_none() {
@@ -325,7 +382,10 @@ impl P4k {
                 }
             }
             let idx = Arc::new(LowerIndex { map, order });
-            crate::timing::note(&format!("lower_index({}) {} entries", ext, idx.order.len()), t0.elapsed().as_secs_f64());
+            crate::timing::note(
+                &format!("lower_index({}) {} entries", ext, idx.order.len()),
+                t0.elapsed().as_secs_f64(),
+            );
             idx
         })
         .clone()
@@ -339,10 +399,15 @@ impl P4k {
         let li = self.lower_index(ext);
         let mut idx: HashMap<String, Vec<String>> = HashMap::new();
         for path in &li.order {
-            idx.entry(path.rsplit('/').next().unwrap().to_string()).or_default().push(path.clone());
+            idx.entry(path.rsplit('/').next().unwrap().to_string())
+                .or_default()
+                .push(path.clone());
         }
         let idx = Arc::new(idx);
-        self.by_base.lock().unwrap().insert(ext.to_string(), idx.clone());
+        self.by_base
+            .lock()
+            .unwrap()
+            .insert(ext.to_string(), idx.clone());
         idx
     }
 
@@ -369,17 +434,23 @@ impl P4k {
     /// frame.  An entry of another method cannot tell, so it gets the first candidate (the key's place in older builds) until a zstd one
     /// has settled the question.
     fn archive_key(&self, entry: &Entry, raw: &[u8]) -> Result<[u8; 16]> {
-        let c = self.key_candidates.get_or_init(|| crypto::find_keys(&crypto::exe_path(&self.path)));
+        let c = self
+            .key_candidates
+            .get_or_init(|| crypto::find_keys(&crypto::exe_path(&self.path)));
         let fail = |e: &str| Error::Unreadable(format!("encrypted entry {}: {}", entry.name, e));
         let cands = c.as_ref().map_err(|e| fail(e))?;
         if let Some(k) = self.key.get() {
             return Ok(*k);
         }
         if entry.method == 100 {
-            let k = crypto::pick_key(cands, raw, ZSTD_MAGIC).ok_or_else(|| fail("no key near the pattern in the executable decrypts it"))?;
+            let k = crypto::pick_key(cands, raw, ZSTD_MAGIC)
+                .ok_or_else(|| fail("no key near the pattern in the executable decrypts it"))?;
             return Ok(*self.key.get_or_init(|| k));
         }
-        cands.first().copied().ok_or_else(|| fail("no key candidate"))
+        cands
+            .first()
+            .copied()
+            .ok_or_else(|| fail("no key candidate"))
     }
 
     /// The entry's stored bytes (compressed, still encrypted if flagged), straight from the memory map.
@@ -407,24 +478,36 @@ impl P4k {
             0 => Ok(data.to_vec()),
             8 => {
                 let mut out = Vec::with_capacity(entry.size as usize);
-                flate2::read::DeflateDecoder::new(data).read_to_end(&mut out).map_err(|e| Error::Bad(format!("deflate {}: {}", entry.name, e)))?;
+                flate2::read::DeflateDecoder::new(data)
+                    .read_to_end(&mut out)
+                    .map_err(|e| Error::Bad(format!("deflate {}: {}", entry.name, e)))?;
                 Ok(out)
             }
             100 => {
                 if data.len() < 4 || &data[..4] != ZSTD_MAGIC {
-                    return Err(Error::Unreadable(format!("not a zstd frame (encrypted in the archive): {}", entry.name)));
+                    return Err(Error::Unreadable(format!(
+                        "not a zstd frame (encrypted in the archive): {}",
+                        entry.name
+                    )));
                 }
                 if entry.encrypted() {
                     // zero padding follows the end of the zstd frame
                     let mut out = Vec::with_capacity(entry.size as usize);
-                    let mut d = zstd::stream::read::Decoder::new(data).map_err(|e| Error::Bad(format!("zstd {}: {}", entry.name, e)))?.single_frame();
-                    d.read_to_end(&mut out).map_err(|e| Error::Bad(format!("zstd {}: {}", entry.name, e)))?;
+                    let mut d = zstd::stream::read::Decoder::new(data)
+                        .map_err(|e| Error::Bad(format!("zstd {}: {}", entry.name, e)))?
+                        .single_frame();
+                    d.read_to_end(&mut out)
+                        .map_err(|e| Error::Bad(format!("zstd {}: {}", entry.name, e)))?;
                     Ok(out)
                 } else {
-                    zstd::bulk::decompress(data, (entry.size as usize).max(1)).map_err(|e| Error::Bad(format!("zstd {}: {}", entry.name, e)))
+                    zstd::bulk::decompress(data, (entry.size as usize).max(1))
+                        .map_err(|e| Error::Bad(format!("zstd {}: {}", entry.name, e)))
                 }
             }
-            m => Err(Error::Bad(format!("unsupported method {}: {}", m, entry.name))),
+            m => Err(Error::Bad(format!(
+                "unsupported method {}: {}",
+                m, entry.name
+            ))),
         }
     }
 }
@@ -440,13 +523,34 @@ mod tests {
         assert_eq!(name_ext("Data/dir.v2/readme"), None); // the dot belongs to a folder
         assert_eq!(name_ext("Data/none"), None);
         assert_eq!(name_ext("Data/\u{e9}t\u{e9}.Mtl").as_deref(), Some(".mtl"));
-        for (ext, ok) in [(".cgf", true), (".5", true), (".dds.1", false), (".CGF", false), ("cgf", false), (".", false), (".a/b", false), (".\u{e9}", false)] {
+        for (ext, ok) in [
+            (".cgf", true),
+            (".5", true),
+            (".dds.1", false),
+            (".CGF", false),
+            ("cgf", false),
+            (".", false),
+            (".a/b", false),
+            (".\u{e9}", false),
+        ] {
             assert_eq!(simple_ext(ext), ok, "{}", ext);
         }
         // the grouping agrees with the suffix test it replaces
-        for name in ["Data/a.CGF", "Data/x.dds.5", "Data/dir.v2/readme", "Data/a.cgfm", "a.b.Socpak"] {
+        for name in [
+            "Data/a.CGF",
+            "Data/x.dds.5",
+            "Data/dir.v2/readme",
+            "Data/a.cgfm",
+            "a.b.Socpak",
+        ] {
             for ext in [".cgf", ".5", ".socpak", ".cgfm", ".v2"] {
-                assert_eq!(name_ext(name).as_deref() == Some(ext), ends_with_ci(name, ext), "{} {}", name, ext);
+                assert_eq!(
+                    name_ext(name).as_deref() == Some(ext),
+                    ends_with_ci(name, ext),
+                    "{} {}",
+                    name,
+                    ext
+                );
             }
         }
     }
@@ -454,7 +558,9 @@ mod tests {
     /// Real archive (skipped without `$P4K_PATH`): the index built from the extension groups is the one the scan of every entry gives.
     #[test]
     fn lower_index_equals_the_scan() {
-        let Ok(path) = std::env::var("P4K_PATH") else { return };
+        let Ok(path) = std::env::var("P4K_PATH") else {
+            return;
+        };
         let Ok(p) = P4k::open(&path) else { return };
         for ext in [".socpak", ".mtl", ".5", ".chrparams", ".dds.1", ".nothing"] {
             let (mut map, mut order) = (HashMap::new(), vec![]);
@@ -469,8 +575,18 @@ mod tests {
             let li = p.lower_index(ext);
             assert_eq!(li.order, order, "{}", ext);
             // the entries themselves, case variants of one path included
-            let scan: Vec<&str> = p.entries.iter().filter(|e| ends_with_ci(&e.name, ext)).map(|e| e.name.as_ref()).collect();
-            assert_eq!(p.with_ext(ext).map(|e| e.name.as_ref()).collect::<Vec<_>>(), scan, "{}", ext);
+            let scan: Vec<&str> = p
+                .entries
+                .iter()
+                .filter(|e| ends_with_ci(&e.name, ext))
+                .map(|e| e.name.as_ref())
+                .collect();
+            assert_eq!(
+                p.with_ext(ext).map(|e| e.name.as_ref()).collect::<Vec<_>>(),
+                scan,
+                "{}",
+                ext
+            );
             assert_eq!(li.map, map, "{}", ext);
             assert!(ext == ".nothing" || !order.is_empty(), "{}", ext);
         }
@@ -479,15 +595,24 @@ mod tests {
     /// Real archive and executable (skipped without `$P4K_PATH`): every encrypted entry of a sample reads, and as what its own name says.
     #[test]
     fn encrypted_entries_read() {
-        let Ok(path) = std::env::var("P4K_PATH") else { return };
+        let Ok(path) = std::env::var("P4K_PATH") else {
+            return;
+        };
         let Ok(p) = P4k::open(&path) else { return };
         if !crypto::exe_path(std::path::Path::new(&path)).exists() {
             return;
         }
-        let sample: Vec<&Entry> = p.entries.iter().filter(|e| e.encrypted()).step_by(97).collect();
+        let sample: Vec<&Entry> = p
+            .entries
+            .iter()
+            .filter(|e| e.encrypted())
+            .step_by(97)
+            .collect();
         assert!(!sample.is_empty());
         for e in sample {
-            let data = p.read(e).unwrap_or_else(|err| panic!("{}: {}", e.name, err));
+            let data = p
+                .read(e)
+                .unwrap_or_else(|err| panic!("{}: {}", e.name, err));
             assert_eq!(data.len() as u64, e.size, "{}", e.name);
         }
     }

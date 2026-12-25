@@ -64,7 +64,11 @@ fn reordered(widgets: Vec<Json>, order: &[usize]) -> Vec<Json> {
 fn under(widgets: &[Json], marked: impl Fn(&Json) -> bool) -> Vec<bool> {
     let mut out: Vec<bool> = Vec::with_capacity(widgets.len());
     for (i, w) in widgets.iter().enumerate() {
-        let above = w["parent"].as_u64().map(|p| p as usize).filter(|&p| p < i).is_some_and(|p| out[p]);
+        let above = w["parent"]
+            .as_u64()
+            .map(|p| p as usize)
+            .filter(|&p| p < i)
+            .is_some_and(|p| out[p]);
         out.push(above || marked(w));
     }
     out
@@ -74,9 +78,20 @@ fn under(widgets: &[Json], marked: impl Fn(&Json) -> bool) -> Vec<bool> {
 /// and the bar's layer is above that of the messages it stands on top of.
 fn navbar_first(widgets: Vec<Json>) -> Vec<Json> {
     let in_bar = under(&widgets, |w| w["name"] == NAVBAR_WIDGET);
-    let Some(bar) = widgets.iter().position(|w| w["name"] == NAVBAR_WIDGET) else { return widgets };
-    let Some(parent) = widgets[bar]["parent"].as_u64().map(|p| p as usize).filter(|&p| p < bar) else { return widgets };
-    let order: Vec<usize> = (0..=parent).chain((0..widgets.len()).filter(|&i| in_bar[i])).chain((parent + 1..widgets.len()).filter(|&i| !in_bar[i])).collect();
+    let Some(bar) = widgets.iter().position(|w| w["name"] == NAVBAR_WIDGET) else {
+        return widgets;
+    };
+    let Some(parent) = widgets[bar]["parent"]
+        .as_u64()
+        .map(|p| p as usize)
+        .filter(|&p| p < bar)
+    else {
+        return widgets;
+    };
+    let order: Vec<usize> = (0..=parent)
+        .chain((0..widgets.len()).filter(|&i| in_bar[i]))
+        .chain((parent + 1..widgets.len()).filter(|&i| !in_bar[i]))
+        .collect();
     reordered(widgets, &order)
 }
 
@@ -84,8 +99,15 @@ fn navbar_first(widgets: Vec<Json>) -> Vec<Json> {
 /// messages there are.
 fn rows_last(widgets: Vec<Json>) -> Vec<Json> {
     let in_list = under(&widgets, |w| w["kind"] == LIST_KIND);
-    let in_row: Vec<bool> = widgets.iter().enumerate().map(|(i, w)| in_list[i] && w["kind"] != LIST_KIND).collect();
-    let order: Vec<usize> = (0..widgets.len()).filter(|&i| !in_row[i]).chain((0..widgets.len()).filter(|&i| in_row[i])).collect();
+    let in_row: Vec<bool> = widgets
+        .iter()
+        .enumerate()
+        .map(|(i, w)| in_list[i] && w["kind"] != LIST_KIND)
+        .collect();
+    let order: Vec<usize> = (0..widgets.len())
+        .filter(|&i| !in_row[i])
+        .chain((0..widgets.len()).filter(|&i| in_row[i]))
+        .collect();
     reordered(widgets, &order)
 }
 
@@ -148,16 +170,28 @@ fn variables(window: &Window, colour: [f64; 4]) -> HashMap<String, Var> {
     };
     put(format!("{ROOT}/showchat"), Var::Bool(true));
     put(format!("{ROOT}/focuschat"), Var::Bool(true));
-    put(format!("{ROOT}/chatfilternavigation/selectedindex"), Var::Num(window.selected as f64));
-    put(format!("{ROOT}/chatfilternavigation/filtertabs"), Var::Num(window.tabs.len() as f64));
+    put(
+        format!("{ROOT}/chatfilternavigation/selectedindex"),
+        Var::Num(window.selected as f64),
+    );
+    put(
+        format!("{ROOT}/chatfilternavigation/filtertabs"),
+        Var::Num(window.tabs.len() as f64),
+    );
     for (i, tab) in window.tabs.iter().enumerate() {
-        put(format!("{ROOT}/chatfilternavigation/filtertabs/[{i:04}]/name"), two(tab));
+        put(
+            format!("{ROOT}/chatfilternavigation/filtertabs/[{i:04}]/name"),
+            two(tab),
+        );
     }
     if let Some(tab) = window.tabs.get(window.selected) {
         put(format!("{ROOT}/activechatlobby/chatlobbyname"), two(tab));
         tint(&mut put, format!("{ROOT}/activechatlobby/"));
     }
-    put(format!("{ROOT}/filteredmessages"), Var::Num(window.lines.len() as f64));
+    put(
+        format!("{ROOT}/filteredmessages"),
+        Var::Num(window.lines.len() as f64),
+    );
     for (i, line) in window.lines.iter().enumerate() {
         let ns = format!("{ROOT}/filteredmessages/[{i:04}]/");
         put(format!("{ns}sender"), lit(&line.sender));
@@ -173,8 +207,21 @@ fn variables(window: &Window, colour: [f64; 4]) -> HashMap<String, Var> {
 pub fn chat_json(d: &Dcb, window: &Window, loc: TextOf, fonts: &[Font]) -> Option<Json> {
     let root = d.find_records(CANVAS, true).first().copied()?;
     let pal = palette(d, STYLE);
-    let colour = pal.get(CHANNEL_COLOUR).or_else(|| pal.get("Base")).copied().unwrap_or([255.0; 4]);
-    let ctx = Ctx { d, loc, brand: BRANDS.to_string(), palette: pal, vars: variables(window, colour), deep_styles: true, library_rows: true, inventory: false };
+    let colour = pal
+        .get(CHANNEL_COLOUR)
+        .or_else(|| pal.get("Base"))
+        .copied()
+        .unwrap_or([255.0; 4]);
+    let ctx = Ctx {
+        d,
+        loc,
+        brand: BRANDS.to_string(),
+        palette: pal,
+        vars: variables(window, colour),
+        deep_styles: true,
+        library_rows: true,
+        inventory: false,
+    };
     let mut widgets = window_only(flatten(&ctx, root));
     for w in &mut widgets {
         if w["name"] == MESSAGE_WIDGET {
@@ -189,12 +236,16 @@ pub fn chat_json(d: &Dcb, window: &Window, loc: TextOf, fonts: &[Font]) -> Optio
     }
     if let Some(tab) = window.tabs.get(window.selected) {
         for w in widgets.iter_mut().filter(|w| w["name"] == HEADER_WIDGET) {
-            w["label"] = json!({"key": "", "en": tab[0], "es": tab[1], "style": "", "upper": false});
+            w["label"] =
+                json!({"key": "", "en": tab[0], "es": tab[1], "style": "", "upper": false});
         }
     }
     let mut widgets = rows_last(navbar_first(widgets));
     let glyphs = fonts_of(&mut widgets, fonts);
-    let colours: Map<String, Json> = PALETTE_ORDER.iter().filter_map(|n| ctx.palette.get(n).map(|c| (n.to_string(), json!(c)))).collect();
+    let colours: Map<String, Json> = PALETTE_ORDER
+        .iter()
+        .filter_map(|n| ctx.palette.get(n).map(|c| (n.to_string(), json!(c))))
+        .collect();
     Some(json!({
         "class": KEY,
         "canvas": CANVAS.rsplit('.').next().unwrap_or(""),
@@ -227,8 +278,20 @@ mod tests {
             widget("Bar", 2, "DisplayWidget"),
         ];
         let out = rows_last(window_only(all));
-        let names: Vec<(&str, i64)> = out.iter().map(|w| (w["name"].as_str().unwrap(), w["parent"].as_i64().unwrap())).collect();
-        assert_eq!(names, [(WINDOW_ROOT, -1), ("List", 0), ("Bar", 0), ("Row", 1), ("Words", 3)]);
+        let names: Vec<(&str, i64)> = out
+            .iter()
+            .map(|w| (w["name"].as_str().unwrap(), w["parent"].as_i64().unwrap()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                (WINDOW_ROOT, -1),
+                ("List", 0),
+                ("Bar", 0),
+                ("Row", 1),
+                ("Words", 3)
+            ]
+        );
     }
 
     #[test]
@@ -241,16 +304,45 @@ mod tests {
             widget("Tab", 3, "WidgetText"),
         ];
         let out = navbar_first(all);
-        let names: Vec<(&str, i64)> = out.iter().map(|w| (w["name"].as_str().unwrap(), w["parent"].as_i64().unwrap())).collect();
-        assert_eq!(names, [("Padding", -1), (NAVBAR_WIDGET, 0), ("Tab", 1), ("Content", 0), ("Text", 3)]);
+        let names: Vec<(&str, i64)> = out
+            .iter()
+            .map(|w| (w["name"].as_str().unwrap(), w["parent"].as_i64().unwrap()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("Padding", -1),
+                (NAVBAR_WIDGET, 0),
+                ("Tab", 1),
+                ("Content", 0),
+                ("Text", 3)
+            ]
+        );
     }
 
     #[test]
     fn each_message_is_an_element_of_the_list() {
-        let window = Window { tabs: vec![["All".into(), "Todos".into()]], selected: 0, lines: vec![Line { sender: "Tester".into(), text: "hello".into(), ..Line::default() }] };
+        let window = Window {
+            tabs: vec![["All".into(), "Todos".into()]],
+            selected: 0,
+            lines: vec![Line {
+                sender: "Tester".into(),
+                text: "hello".into(),
+                ..Line::default()
+            }],
+        };
         let vars = variables(&window, [1.0, 2.0, 3.0, 1.0]);
-        assert_eq!(vars.get("playerchat/filteredmessages"), Some(&Var::Num(1.0)));
-        assert_eq!(vars.get("playerchat/filteredmessages/[0000]/sender"), Some(&Var::Lit(both("Tester", "Tester"))));
-        assert_eq!(vars.get("playerchat/activechatlobby/chatlobbyname"), Some(&Var::Lit(both("All", "Todos"))));
+        assert_eq!(
+            vars.get("playerchat/filteredmessages"),
+            Some(&Var::Num(1.0))
+        );
+        assert_eq!(
+            vars.get("playerchat/filteredmessages/[0000]/sender"),
+            Some(&Var::Lit(both("Tester", "Tester")))
+        );
+        assert_eq!(
+            vars.get("playerchat/activechatlobby/chatlobbyname"),
+            Some(&Var::Lit(both("All", "Todos")))
+        );
     }
 }

@@ -9,12 +9,12 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use p4k::P4k;
 use p4k_formats::adb;
 use p4k_formats::dba::{self, Clip, Dba};
 use p4k_formats::dcb::{Dcb, Value as Dv, NULL_PTR};
 use p4k_formats::ivo::{self, Cgf, Node};
 use p4k_formats::socpak::{compose, quat_scale_pos_matrix};
-use p4k::P4k;
 use rayon::prelude::*;
 use regex::Regex;
 use serde_json::{json, Value};
@@ -36,7 +36,10 @@ pub const IDENT: Mat = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0
 pub const SEAT_EYE: f64 = 0.62;
 /// The animation names a dashboard's .chrparams gives the taking and the leaving of the controls (FROM THE GAME: most
 /// dashboards use the first pair, the Spirit's and the Clipper's the second).
-const DASH_CLIPS: [(&str, &str); 2] = [("dashboard_deploy", "dashboard_retract"), ("cockpit_dashboard_enter", "cockpit_dashboard_exit")];
+const DASH_CLIPS: [(&str, &str); 2] = [
+    ("dashboard_deploy", "dashboard_retract"),
+    ("cockpit_dashboard_enter", "cockpit_dashboard_exit"),
+];
 /// What the names end in of a dashboard that calls its pair after its own model (the Idris copilot's).
 const OWN_CLIPS: (&str, &str) = ("_deploy", "_retract");
 pub const EXIT_BACK: f64 = 0.9;
@@ -171,7 +174,12 @@ fn interaction_names(obj: &Value) -> Vec<String> {
     find_struct(obj, "SInteractionPointParams", &mut ips, 0);
     let mut out = vec![];
     for ip in ips {
-        for i in ip.get("Interactions").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]) {
+        for i in ip
+            .get("Interactions")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+        {
             if i.is_object() {
                 out.push(iname(i));
             }
@@ -186,7 +194,15 @@ fn bed_info(slots: &[&Value], sit: Option<&Value>, lie: &Value) -> BedInfo {
         let mut ips = vec![];
         find_struct(sl, "SInteractionPointParams", &mut ips, 0);
         for ip in ips {
-            let names: Vec<String> = ip.get("Interactions").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]).iter().filter(|i| i.is_object()).map(iname).collect();
+            let names: Vec<String> = ip
+                .get("Interactions")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
+                .iter()
+                .filter(|i| i.is_object())
+                .map(iname)
+                .collect();
             let first = names.iter().find(|n| *n == "Sit" || *n == "LieDown");
             if let Some(f) = first {
                 if main.is_none() {
@@ -195,12 +211,22 @@ fn bed_info(slots: &[&Value], sit: Option<&Value>, lie: &Value) -> BedInfo {
             }
         }
     }
-    let modes: Vec<&'static str> = if sit.is_some() { vec!["sit", "lie"] } else { vec!["lie"] };
+    let modes: Vec<&'static str> = if sit.is_some() {
+        vec!["sit", "lie"]
+    } else {
+        vec!["lie"]
+    };
     let main = match main {
         Some(m) if modes.contains(&m) => m,
         _ => modes[0],
     };
-    BedInfo { modes, main, lie: jstr(lie, "helperName").to_string(), sit: sit.map(|s| jstr(s, "helperName").to_string()), inferred: false }
+    BedInfo {
+        modes,
+        main,
+        lie: jstr(lie, "helperName").to_string(),
+        sit: sit.map(|s| jstr(s, "helperName").to_string()),
+        inferred: false,
+    }
 }
 
 fn panel_desc(inter: &Value, cls: &str, radius: Option<f64>) -> Option<Desc> {
@@ -223,7 +249,11 @@ fn panel_desc(inter: &Value, cls: &str, radius: Option<f64>) -> Option<Desc> {
         ops = vec!["call"];
     } else if have("OpenDoor") && have("CloseDoor") {
         sub = "door";
-        ops = if have("LockDoor") && have("UnlockDoor") { vec!["open", "close", "lock", "unlock"] } else { vec!["open", "close"] };
+        ops = if have("LockDoor") && have("UnlockDoor") {
+            vec!["open", "close", "lock", "unlock"]
+        } else {
+            vec!["open", "close"]
+        };
     } else if have("LightsOn") && have("LightsOff") {
         sub = "lights";
         ops = vec!["on", "low", "alarm", "off"];
@@ -239,7 +269,12 @@ fn panel_desc(inter: &Value, cls: &str, radius: Option<f64>) -> Option<Desc> {
     let rad = ips.first().and_then(|ip| ip.get("Radius"));
     let mut primary: Vec<String> = vec![];
     for ip in &ips {
-        for it in ip.get("Interactions").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]) {
+        for it in ip
+            .get("Interactions")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+        {
             let n = it.get("Interaction").map(|x| jstr(x, "Name")).unwrap_or("");
             if truthy(it.get("IsPrimary")) && !n.is_empty() && !primary.iter().any(|p| p == n) {
                 primary.push(n.to_string());
@@ -247,7 +282,15 @@ fn panel_desc(inter: &Value, cls: &str, radius: Option<f64>) -> Option<Desc> {
         }
     }
     let radius_v = num_or(rad, num_or(radius.map(|r| json!(r)).as_ref(), 1.6));
-    Some(Desc { kind: "panel", sub, ops, names, primary, radius: radius_v, ..Default::default() })
+    Some(Desc {
+        kind: "panel",
+        sub,
+        ops,
+        names,
+        primary,
+        radius: radius_v,
+        ..Default::default()
+    })
 }
 
 // ---------------------------------------------------------------------------------------------------------------- math
@@ -270,15 +313,25 @@ pub fn inv34(m: &Mat) -> Mat {
     ];
     let t = [m[3], m[7], m[11]];
     [
-        r[0], r[1], r[2], -(r[0] * t[0] + r[1] * t[1] + r[2] * t[2]),
-        r[3], r[4], r[5], -(r[3] * t[0] + r[4] * t[1] + r[5] * t[2]),
-        r[6], r[7], r[8], -(r[6] * t[0] + r[7] * t[1] + r[8] * t[2]),
+        r[0],
+        r[1],
+        r[2],
+        -(r[0] * t[0] + r[1] * t[1] + r[2] * t[2]),
+        r[3],
+        r[4],
+        r[5],
+        -(r[3] * t[0] + r[4] * t[1] + r[5] * t[2]),
+        r[6],
+        r[7],
+        r[8],
+        -(r[6] * t[0] + r[7] * t[1] + r[8] * t[2]),
     ]
 }
 
 /// xyzw quaternion of the rotation part of a 3x4 matrix.
 pub fn mat_to_quat(m: &Mat) -> [f64; 4] {
-    let (r00, r01, r02, r10, r11, r12, r20, r21, r22) = (m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]);
+    let (r00, r01, r02, r10, r11, r12, r20, r21, r22) =
+        (m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]);
     let tr = r00 + r11 + r22;
     if tr > 0.0 {
         let s = (tr + 1.0).sqrt() * 2.0;
@@ -423,9 +476,23 @@ fn joint_keys(track: Option<&dba::Track>) -> Option<Keys> {
     if ts.is_empty() {
         return None;
     }
-    let q = track.rot.as_ref().map(|(t, v)| ts.iter().flat_map(|x| dba::sample_rot(t, v, *x)).map(|v| round_n(v, 5)).collect());
-    let p = track.pos.as_ref().map(|(t, v)| ts.iter().flat_map(|x| dba::sample_pos(t, v, *x)).map(|v| round_n(v, 5)).collect());
-    Some(Keys { t: ts.iter().map(|t| round_n(t / dba::FPS, 4)).collect(), q, p })
+    let q = track.rot.as_ref().map(|(t, v)| {
+        ts.iter()
+            .flat_map(|x| dba::sample_rot(t, v, *x))
+            .map(|v| round_n(v, 5))
+            .collect()
+    });
+    let p = track.pos.as_ref().map(|(t, v)| {
+        ts.iter()
+            .flat_map(|x| dba::sample_pos(t, v, *x))
+            .map(|v| round_n(v, 5))
+            .collect()
+    });
+    Some(Keys {
+        t: ts.iter().map(|t| round_n(t / dba::FPS, 4)).collect(),
+        q,
+        p,
+    })
 }
 
 /// (xyzw or None, xyz or None) of joint keys at `t` seconds: the same blend as the viewer's JS.
@@ -434,11 +501,15 @@ pub fn sample_keys(keys: Option<&Keys>, t: f64) -> (Option<[f64; 4]>, Option<V3>
     let f = t * dba::FPS;
     let times: Vec<f64> = k.t.iter().map(|x| x * dba::FPS).collect();
     let q = k.q.as_ref().map(|q| {
-        let vals: Vec<[f64; 4]> = (0..times.len()).map(|i| [q[4 * i], q[4 * i + 1], q[4 * i + 2], q[4 * i + 3]]).collect();
+        let vals: Vec<[f64; 4]> = (0..times.len())
+            .map(|i| [q[4 * i], q[4 * i + 1], q[4 * i + 2], q[4 * i + 3]])
+            .collect();
         dba::sample_rot(&times, &vals, f)
     });
     let p = k.p.as_ref().map(|p| {
-        let vals: Vec<[f64; 3]> = (0..times.len()).map(|i| [p[3 * i], p[3 * i + 1], p[3 * i + 2]]).collect();
+        let vals: Vec<[f64; 3]> = (0..times.len())
+            .map(|i| [p[3 * i], p[3 * i + 1], p[3 * i + 2]])
+            .collect();
         dba::sample_pos(&times, &vals, f)
     });
     (q, p)
@@ -564,7 +635,9 @@ fn opens_to_rest(dg: &Dg) -> bool {
             .map(|j| {
                 let (q, p) = sample_keys(j.o.as_ref(), t);
                 // a quaternion and its negative are the same turn
-                let turn = q.map_or(0.0, |q| 1.0 - q.iter().zip(j.lq).map(|(a, b)| a * b).sum::<f64>().abs());
+                let turn = q.map_or(0.0, |q| {
+                    1.0 - q.iter().zip(j.lq).map(|(a, b)| a * b).sum::<f64>().abs()
+                });
                 turn + p.map_or(0.0, |p| dist(p, j.lp))
             })
             .sum()
@@ -580,7 +653,8 @@ const HAND_SIDES: [&str; 2] = ["left", "right"];
 /// command station last (`IK_hand_pilot_left`).
 fn is_hand(name: &str, side: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    name.strip_prefix(HAND_PREFIX).is_some_and(|rest| rest.split('_').any(|word| word.starts_with(side)))
+    name.strip_prefix(HAND_PREFIX)
+        .is_some_and(|rest| rest.split('_').any(|word| word.starts_with(side)))
 }
 
 /// Where the nodes of a model's hand targets are, left and right: as they rest, or once `dg`'s opening clip has played
@@ -588,7 +662,9 @@ fn is_hand(name: &str, side: &str) -> bool {
 fn hand_nodes(nodes: &[Node], dg: Option<&Dg>) -> [Option<Mat>; 2] {
     HAND_SIDES.map(|side| {
         let at = nodes.iter().position(|n| is_hand(&n.name, side))?;
-        Some(dg.map_or(nodes[at].world, |dg| node_world(nodes, at, &dg.joints, true, dg.seconds)))
+        Some(dg.map_or(nodes[at].world, |dg| {
+            node_world(nodes, at, &dg.joints, true, dg.seconds)
+        }))
     })
 }
 
@@ -599,7 +675,11 @@ fn joint_skin(joints: &[DJoint], clip_o: bool, t: f64) -> Vec<Mat> {
     for jt in joints {
         let (q, p) = sample_keys(if clip_o { jt.o.as_ref() } else { jt.c.as_ref() }, t);
         let local = local_matrix(q.unwrap_or(jt.lq), p.unwrap_or(jt.lp));
-        let base = if jt.par >= 0 { compose(&worlds[jt.par as usize], &jt.p) } else { jt.p };
+        let base = if jt.par >= 0 {
+            compose(&worlds[jt.par as usize], &jt.p)
+        } else {
+            jt.p
+        };
         let w = compose(&base, &local);
         worlds.push(w);
         out.push(compose(&w, &jt.wi));
@@ -624,7 +704,10 @@ fn reach(nodes: &[Node], idxs: &[usize], joints: &[DJoint], ji: usize, dur: f64)
     }
     let mut best = 0.0f64;
     for clip_o in [true, false] {
-        if !joints.iter().any(|j| if clip_o { j.o.is_some() } else { j.c.is_some() }) {
+        if !joints
+            .iter()
+            .any(|j| if clip_o { j.o.is_some() } else { j.c.is_some() })
+        {
             continue;
         }
         for k in 0..=REACH_STEPS {
@@ -637,9 +720,20 @@ fn reach(nodes: &[Node], idxs: &[usize], joints: &[DJoint], ji: usize, dur: f64)
     best
 }
 
-fn swept_box(nodes: &[Node], own: &BTreeMap<usize, Vec<usize>>, bones: &[usize], joints: &[DJoint], slide: &HashMap<usize, V3>, dur: f64) -> Option<[V3; 2]> {
+fn swept_box(
+    nodes: &[Node],
+    own: &BTreeMap<usize, Vec<usize>>,
+    bones: &[usize],
+    joints: &[DJoint],
+    slide: &HashMap<usize, V3>,
+    dur: f64,
+) -> Option<[V3; 2]> {
     let (mut lo, mut hi) = ([1e30; 3], [-1e30; 3]);
-    let jidx: HashMap<&str, usize> = joints.iter().enumerate().map(|(k, j)| (j.n.as_str(), k)).collect();
+    let jidx: HashMap<&str, usize> = joints
+        .iter()
+        .enumerate()
+        .map(|(k, j)| (j.n.as_str(), k))
+        .collect();
     let mut add = |c: V3| {
         for k in 0..3 {
             lo[k] = f64::min(lo[k], c[k]);
@@ -647,7 +741,9 @@ fn swept_box(nodes: &[Node], own: &BTreeMap<usize, Vec<usize>>, bones: &[usize],
         }
     };
     for &b in bones {
-        let Some(bx) = box_of(nodes, &own[&b]) else { continue };
+        let Some(bx) = box_of(nodes, &own[&b]) else {
+            continue;
+        };
         let mut corners = vec![];
         for x in [bx[0][0], bx[1][0]] {
             for y in [bx[0][1], bx[1][1]] {
@@ -661,7 +757,10 @@ fn swept_box(nodes: &[Node], own: &BTreeMap<usize, Vec<usize>>, bones: &[usize],
         }
         if let Some(&ji) = jidx.get(nodes[b].name.as_str()) {
             for clip_o in [true, false] {
-                if !joints.iter().any(|j| if clip_o { j.o.is_some() } else { j.c.is_some() }) {
+                if !joints
+                    .iter()
+                    .any(|j| if clip_o { j.o.is_some() } else { j.c.is_some() })
+                {
                     continue;
                 }
                 for k in 0..=REACH_STEPS {
@@ -684,13 +783,24 @@ fn swept_box(nodes: &[Node], own: &BTreeMap<usize, Vec<usize>>, bones: &[usize],
     }
 }
 
-fn turn_reach(nodes: &[Node], idxs: &[usize], parent: &HashMap<usize, usize>, tjoint: &HashMap<usize, &ResolvedJoint>) -> f64 {
+fn turn_reach(
+    nodes: &[Node],
+    idxs: &[usize],
+    parent: &HashMap<usize, usize>,
+    tjoint: &HashMap<usize, &ResolvedJoint>,
+) -> f64 {
     let mut best = 0.0f64;
     if let Some(&i) = idxs.first() {
         let mut a = Some(i);
         while let Some(x) = a {
             if tjoint.contains_key(&x) {
-                best = best.max(2.0 * far(nodes, idxs, [nodes[x].world[3], nodes[x].world[7], nodes[x].world[11]]));
+                best = best.max(
+                    2.0 * far(
+                        nodes,
+                        idxs,
+                        [nodes[x].world[3], nodes[x].world[7], nodes[x].world[11]],
+                    ),
+                );
             }
             a = parent.get(&x).copied();
         }
@@ -749,7 +859,13 @@ pub fn probe_order(keys: &[usize]) -> Vec<usize> {
 
 /// Group a door model's nodes by the animated bones (CRC32 of the node name in the clips' bone lists).  `approx=false` (seats): only
 /// bones whose keys really change are animated; `turret` adds the rotating joints of a turret as bones without keys.
-pub fn split_door(nodes: &[Node], open_clip: Option<&Clip>, close_clip: Option<&Clip>, approx: bool, turret: Option<&[ResolvedJoint]>) -> Option<Dg> {
+pub fn split_door(
+    nodes: &[Node],
+    open_clip: Option<&Clip>,
+    close_clip: Option<&Clip>,
+    approx: bool,
+    turret: Option<&[ResolvedJoint]>,
+) -> Option<Dg> {
     let seconds = open_clip.map_or(0.0, |c| c.seconds);
     let seconds_close = close_clip.map_or(0.0, |c| c.seconds);
     let mut ids: HashSet<u32> = HashSet::new();
@@ -762,7 +878,8 @@ pub fn split_door(nodes: &[Node], open_clip: Option<&Clip>, close_clip: Option<&
     let empty = dba::Tracks::default();
     let t_open = open_clip.map_or(&empty, |c| c.tracks());
     let t_close = close_clip.map_or(&empty, |c| c.tracks());
-    let tjoint: HashMap<usize, &ResolvedJoint> = turret.unwrap_or(&[]).iter().map(|j| (j.ni, j)).collect();
+    let tjoint: HashMap<usize, &ResolvedJoint> =
+        turret.unwrap_or(&[]).iter().map(|j| (j.ni, j)).collect();
     let mut parent: HashMap<usize, usize> = HashMap::new();
     for n in nodes {
         for &c in &n.children {
@@ -770,7 +887,11 @@ pub fn split_door(nodes: &[Node], open_clip: Option<&Clip>, close_clip: Option<&
         }
     }
     let bid: Vec<Option<u32>> = nodes.iter().map(|n| dba::bone_id(&n.name, &ids)).collect();
-    let mut bones: Vec<usize> = nodes.iter().filter(|n| bid[n.index].is_some()).map(|n| n.index).collect();
+    let mut bones: Vec<usize> = nodes
+        .iter()
+        .filter(|n| bid[n.index].is_some())
+        .map(|n| n.index)
+        .collect();
     if !approx {
         bones.retain(|&i| {
             let c = bid[i].unwrap();
@@ -778,8 +899,16 @@ pub fn split_door(nodes: &[Node], open_clip: Option<&Clip>, close_clip: Option<&
         });
     }
     if !tjoint.is_empty() {
-        let keep: HashSet<usize> = bones.iter().copied().chain(tjoint.keys().copied()).collect();
-        bones = nodes.iter().filter(|n| keep.contains(&n.index)).map(|n| n.index).collect();
+        let keep: HashSet<usize> = bones
+            .iter()
+            .copied()
+            .chain(tjoint.keys().copied())
+            .collect();
+        bones = nodes
+            .iter()
+            .filter(|n| keep.contains(&n.index))
+            .map(|n| n.index)
+            .collect();
     }
     if bones.is_empty() {
         return None;
@@ -789,20 +918,39 @@ pub fn split_door(nodes: &[Node], open_clip: Option<&Clip>, close_clip: Option<&
         let (mut out, mut todo) = (vec![], vec![i]);
         while let Some(k) = todo.pop() {
             out.push(k);
-            todo.extend(nodes[k].children.iter().map(|c| *c as usize).filter(|c| !(stop && bone_set.contains(c))));
+            todo.extend(
+                nodes[k]
+                    .children
+                    .iter()
+                    .map(|c| *c as usize)
+                    .filter(|c| !(stop && bone_set.contains(c))),
+            );
         }
         out
     };
     let own: BTreeMap<usize, Vec<usize>> = bones.iter().map(|&b| (b, subtree(b, true))).collect();
     let full: HashMap<usize, Vec<usize>> = bones.iter().map(|&b| (b, subtree(b, false))).collect();
     let moving: HashSet<usize> = own.values().flatten().copied().collect();
-    let rest: Vec<usize> = nodes.iter().map(|n| n.index).filter(|i| !moving.contains(i)).collect();
-    let boxes: HashMap<usize, Option<[V3; 2]>> = own.keys().map(|&b| (b, box_of(nodes, &full[&b]))).collect();
-    let live: Vec<usize> = bones.iter().copied().filter(|b| boxes[b].is_some()).collect();
+    let rest: Vec<usize> = nodes
+        .iter()
+        .map(|n| n.index)
+        .filter(|i| !moving.contains(i))
+        .collect();
+    let boxes: HashMap<usize, Option<[V3; 2]>> =
+        own.keys().map(|&b| (b, box_of(nodes, &full[&b]))).collect();
+    let live: Vec<usize> = bones
+        .iter()
+        .copied()
+        .filter(|b| boxes[b].is_some())
+        .collect();
     if live.is_empty() && tjoint.is_empty() {
         return None;
     }
-    let meshy: Vec<usize> = live.iter().copied().filter(|b| own[b].iter().any(|&i| nodes[i].num_tris > 0)).collect();
+    let meshy: Vec<usize> = live
+        .iter()
+        .copied()
+        .filter(|b| own[b].iter().any(|&i| nodes[i].num_tris > 0))
+        .collect();
     if meshy.is_empty() && tjoint.is_empty() {
         return None;
     }
@@ -817,7 +965,11 @@ pub fn split_door(nodes: &[Node], open_clip: Option<&Clip>, close_clip: Option<&
     let has_keys: HashSet<usize> = bones
         .iter()
         .copied()
-        .filter(|&b| bid[b].is_some_and(|c| joint_keys(t_open.get(c)).is_some() || joint_keys(t_close.get(c)).is_some()))
+        .filter(|&b| {
+            bid[b].is_some_and(|c| {
+                joint_keys(t_open.get(c)).is_some() || joint_keys(t_close.get(c)).is_some()
+            })
+        })
         .chain(tjoint.keys().copied())
         .collect();
     let mut need: Vec<usize> = vec![]; // insertion order of the emulated set (its iteration order depends on it)
@@ -868,34 +1020,67 @@ pub fn split_door(nodes: &[Node], open_clip: Option<&Clip>, close_clip: Option<&
         }
         joints.push(j);
     }
-    let real: Vec<usize> = meshy.iter().copied().filter(|b| jidx.contains_key(b)).collect();
-    let approx_b: Vec<usize> = meshy.iter().copied().filter(|b| !jidx.contains_key(b)).collect();
+    let real: Vec<usize> = meshy
+        .iter()
+        .copied()
+        .filter(|b| jidx.contains_key(b))
+        .collect();
+    let approx_b: Vec<usize> = meshy
+        .iter()
+        .copied()
+        .filter(|b| !jidx.contains_key(b))
+        .collect();
     let (mut lo, mut hi) = ([0.0; 3], [0.0; 3]);
     if !live.is_empty() {
         for k in 0..3 {
-            lo[k] = live.iter().map(|b| boxes[b].unwrap()[0][k]).fold(f64::INFINITY, f64::min);
-            hi[k] = live.iter().map(|b| boxes[b].unwrap()[1][k]).fold(f64::NEG_INFINITY, f64::max);
+            lo[k] = live
+                .iter()
+                .map(|b| boxes[b].unwrap()[0][k])
+                .fold(f64::INFINITY, f64::min);
+            hi[k] = live
+                .iter()
+                .map(|b| boxes[b].unwrap()[1][k])
+                .fold(f64::NEG_INFINITY, f64::max);
         }
     }
-    let centre = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0];
+    let centre = [
+        (lo[0] + hi[0]) / 2.0,
+        (lo[1] + hi[1]) / 2.0,
+        (lo[2] + hi[2]) / 2.0,
+    ];
     let mut slide: HashMap<usize, V3> = HashMap::new();
     for &b in &approx_b {
         let bx = boxes[&b].unwrap();
-        let ext = [bx[1][0] - bx[0][0], bx[1][1] - bx[0][1], bx[1][2] - bx[0][2]];
+        let ext = [
+            bx[1][0] - bx[0][0],
+            bx[1][1] - bx[0][1],
+            bx[1][2] - bx[0][2],
+        ];
         let axis = if ext[0] >= ext[1] { 0 } else { 1 };
         let mid = (bx[0][axis] + bx[1][axis]) / 2.0;
-        let sign = if mid - centre[axis] >= -0.05 { 1.0 } else { -1.0 };
+        let sign = if mid - centre[axis] >= -0.05 {
+            1.0
+        } else {
+            -1.0
+        };
         let mut d = [0.0; 3];
         d[axis] = sign * (3.0f64).min((0.2f64).max(ext[axis] * 0.95));
         slide.insert(b, d);
     }
     let mut groups = vec![];
     for &b in &meshy {
-        let mut g = Group { bone: nodes[b].name.clone(), nodes: own[&b].clone(), ..Default::default() };
+        let mut g = Group {
+            bone: nodes[b].name.clone(),
+            nodes: own[&b].clone(),
+            ..Default::default()
+        };
         if let Some(&ji) = jidx.get(&b) {
             g.j = Some(ji);
             g.wi = Some(joints[ji].wi.iter().map(|v| round_n(*v, 6)).collect());
-            let mut r = round_n(reach(nodes, &own[&b], &joints, ji, seconds.max(seconds_close)), 4);
+            let mut r = round_n(
+                reach(nodes, &own[&b], &joints, ji, seconds.max(seconds_close)),
+                4,
+            );
             if !tjoint.is_empty() {
                 r = round_n(r.max(turn_reach(nodes, &own[&b], &parent, &tjoint)), 4);
             }
@@ -918,8 +1103,14 @@ pub fn split_door(nodes: &[Node], open_clip: Option<&Clip>, close_clip: Option<&
     let has_mesh_rest = rest.iter().any(|&i| nodes[i].num_tris > 0);
     let ip = nodes
         .iter()
-        .find(|n| n.name.to_lowercase().trim_start_matches('$') == "ip_openclose" && n.num_tris == 0)
-        .or_else(|| nodes.iter().find(|n| n.name.to_lowercase().starts_with("$ip_") && n.num_tris == 0));
+        .find(|n| {
+            n.name.to_lowercase().trim_start_matches('$') == "ip_openclose" && n.num_tris == 0
+        })
+        .or_else(|| {
+            nodes
+                .iter()
+                .find(|n| n.name.to_lowercase().starts_with("$ip_") && n.num_tris == 0)
+        });
     let mut moving_v: Vec<usize> = moving.iter().copied().collect();
     moving_v.sort_unstable();
     let mut jof: HashMap<String, usize> = HashMap::new();
@@ -936,12 +1127,27 @@ pub fn split_door(nodes: &[Node], open_clip: Option<&Clip>, close_clip: Option<&
         }
     }
     let ext = if !tjoint.is_empty() {
-        let mesh_idx: Vec<usize> = nodes.iter().filter(|n| n.num_tris > 0).map(|n| n.index).collect();
+        let mesh_idx: Vec<usize> = nodes
+            .iter()
+            .filter(|n| n.num_tris > 0)
+            .map(|n| n.index)
+            .collect();
         Some(round_n(far(nodes, &mesh_idx, [0.0; 3]).max(0.0), 3))
     } else {
         None
     };
-    let sweep = if !live.is_empty() { swept_box(nodes, &own, &bones, &joints, &slide, seconds.max(seconds_close)) } else { None };
+    let sweep = if !live.is_empty() {
+        swept_box(
+            nodes,
+            &own,
+            &bones,
+            &joints,
+            &slide,
+            seconds.max(seconds_close),
+        )
+    } else {
+        None
+    };
     // P / lq / lp are handed on rounded to 6 decimals; every later pose (node_world of seats, lift paths) uses these values, and the
     // 1e-7 noise they drop decides the sign of a seat's yaw near pi (EMPIRICAL: Idris bridge chairs)
     let joints: Vec<DJoint> = joints
@@ -964,10 +1170,18 @@ pub fn split_door(nodes: &[Node], open_clip: Option<&Clip>, close_clip: Option<&
         centre,
         approx: !approx_b.is_empty(),
         real: !real.is_empty(),
-        box_: if live.is_empty() { None } else { Some([lo, hi]) },
+        box_: if live.is_empty() {
+            None
+        } else {
+            Some([lo, hi])
+        },
         sweep,
         jof,
-        turret: if tjoint.is_empty() { None } else { turret.map(|t| t.to_vec()) },
+        turret: if tjoint.is_empty() {
+            None
+        } else {
+            turret.map(|t| t.to_vec())
+        },
         ext,
         hands: [None, None],
     })
@@ -991,7 +1205,9 @@ pub fn node_world(nodes: &[Node], idx: usize, joints: &[DJoint], clip_o: bool, t
     let mut w = IDENT;
     for &i in chain.iter().rev() {
         let n = &nodes[i];
-        let keys = by.get(n.name.as_str()).and_then(|j| if clip_o { j.o.as_ref() } else { j.c.as_ref() }.map(|k| (j, k)));
+        let keys = by
+            .get(n.name.as_str())
+            .and_then(|j| if clip_o { j.o.as_ref() } else { j.c.as_ref() }.map(|k| (j, k)));
         let local = match keys {
             Some((j, k)) => {
                 let (q, p) = sample_keys(Some(k), t);
@@ -1009,22 +1225,43 @@ const LADDER_WIDTH: f64 = 0.9;
 
 /// Feed entry for a placed `Ladder` entity (world matrix `m`), or None when it is degenerate.  `params` = the placed entity's overrides
 /// (`height`, `approachAngleAtTop`).  EMPIRICAL: 888 entities in 422 containers.
-pub fn ladder_item(desc: &Desc, params: &Value, m: &Mat, bx: Option<[V3; 2]>) -> Option<serde_json::Map<String, Value>> {
+pub fn ladder_item(
+    desc: &Desc,
+    params: &Value,
+    m: &Mat,
+    bx: Option<[V3; 2]>,
+) -> Option<serde_json::Map<String, Value>> {
     let over_h = num_or(params.get("height"), 0.0);
-    let h = if over_h != 0.0 { over_h } else if desc.height != 0.0 { desc.height } else { 8.0 };
+    let h = if over_h != 0.0 {
+        over_h
+    } else if desc.height != 0.0 {
+        desc.height
+    } else {
+        8.0
+    };
     let col = |k: usize| [m[k], m[k + 4], m[k + 8]];
     let ax = [col(0), col(1), col(2)];
-    let ln: Vec<f64> = ax.iter().map(|a| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt()).collect();
+    let ln: Vec<f64> = ax
+        .iter()
+        .map(|a| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt())
+        .collect();
     if ln.iter().cloned().fold(f64::INFINITY, f64::min) < 1e-6 || h <= 0.0 {
         return None;
     }
     let unit = |i: usize| [ax[i][0] / ln[i], ax[i][1] / ln[i], ax[i][2] / ln[i]];
     let (x, y, u) = (unit(0), unit(1), unit(2));
     let b = [m[3], m[7], m[11]];
-    let t = [b[0] + u[0] * h * ln[2], b[1] + u[1] * h * ln[2], b[2] + u[2] * h * ln[2]];
+    let t = [
+        b[0] + u[0] * h * ln[2],
+        b[1] + u[1] * h * ln[2],
+        b[2] + u[2] * h * ln[2],
+    ];
     let (lo, hi) = match bx {
         Some(b) => (b[0], b[1]),
-        None => ([-LADDER_WIDTH / 2.0, -0.3, 0.0], [LADDER_WIDTH / 2.0, 0.3, h]),
+        None => (
+            [-LADDER_WIDTH / 2.0, -0.3, 0.0],
+            [LADDER_WIDTH / 2.0, 0.3, h],
+        ),
     };
     let approach = match params.get("approach_top") {
         Some(v) if !v.is_null() => v.as_f64().unwrap_or(0.0),
@@ -1083,7 +1320,11 @@ fn s_of(v: Option<&Value>) -> String {
 
 impl<'a> Catalog<'a> {
     pub fn new(items: &'a ItemMaterials, p4k: &'a P4k) -> Catalog<'a> {
-        Catalog { items, p4k, c: Mutex::new(Caches::default()) }
+        Catalog {
+            items,
+            p4k,
+            c: Mutex::new(Caches::default()),
+        }
     }
 
     pub fn ready(&self) -> bool {
@@ -1095,8 +1336,15 @@ impl<'a> Catalog<'a> {
         if let Some(hit) = self.c.lock().unwrap().canvas.get(class) {
             return hit.clone();
         }
-        let found = self.dcb().and_then(|d| crate::bbcanvas::class_canvas(d, class)).map(|_| class.to_string());
-        self.c.lock().unwrap().canvas.insert(class.to_string(), found.clone());
+        let found = self
+            .dcb()
+            .and_then(|d| crate::bbcanvas::class_canvas(d, class))
+            .map(|_| class.to_string());
+        self.c
+            .lock()
+            .unwrap()
+            .canvas
+            .insert(class.to_string(), found.clone());
         found
     }
 
@@ -1113,14 +1361,19 @@ impl<'a> Catalog<'a> {
     fn record_comps(d: &Dcb, rec_idx: usize, whole_usable: bool) -> Option<Vec<Value>> {
         let rec = d.record(rec_idx).ok()?;
         let top = d.record_data(&rec, 0).ok()?;
-        let Some(Dv::List(comps)) = top.get("Components") else { return Some(vec![]) };
+        let Some(Dv::List(comps)) = top.get("Components") else {
+            return Some(vec![]);
+        };
         let mut out = vec![];
         for c in comps {
             if let Dv::Strong(s, _) = c {
                 if *s != NULL_PTR {
                     let name = d.struct_name(*s as usize).ok()?;
                     let depth = match name {
-                        "SEntityInteractableParams" | "SCItemDoorParams" | "SCItemSeatParams" | "SCItemTurretParams" => 12,
+                        "SEntityInteractableParams"
+                        | "SCItemDoorParams"
+                        | "SCItemSeatParams"
+                        | "SCItemTurretParams" => 12,
                         "SActorUsableParams" => 6,
                         "SCItemSeatDashboardParams" => 5,
                         "LadderComponentParams" | "SAnimationControllerParams" => 3,
@@ -1136,7 +1389,12 @@ impl<'a> Catalog<'a> {
                         // depth (`Dcb::find_structs_once`): `describe_kind` and `bed_info` take the first slot that passes each
                         // of their tests, so they answer what they answer for the whole component (the test below compares the
                         // descriptions of every class that has the component).
-                        let slots: Vec<Value> = d.find_structs_once(c, "PointAlignmentSlot", 6, FIND_DEPTH).ok()?.iter().map(Dv::to_json).collect();
+                        let slots: Vec<Value> = d
+                            .find_structs_once(c, "PointAlignmentSlot", 6, FIND_DEPTH)
+                            .ok()?
+                            .iter()
+                            .map(Dv::to_json)
+                            .collect();
                         out.push(json!({"__struct__": name, "slots": slots}));
                     } else if depth > 0 {
                         out.push(d.deref(c.clone(), 0, depth).ok()?.to_json());
@@ -1167,7 +1425,11 @@ impl<'a> Catalog<'a> {
             }
         }
         let out = out.map(Arc::new);
-        self.c.lock().unwrap().desc.insert(cls.to_string(), out.clone());
+        self.c
+            .lock()
+            .unwrap()
+            .desc
+            .insert(cls.to_string(), out.clone());
         out
     }
 
@@ -1187,14 +1449,23 @@ impl<'a> Catalog<'a> {
     }
 
     fn describe_comps(comps: &[Value], cls: &str) -> Option<Desc> {
-        let by: HashMap<&str, &Value> = comps.iter().filter(|c| truthy(Some(c))).map(|c| (jstr(c, "__struct__"), c)).collect();
+        let by: HashMap<&str, &Value> = comps
+            .iter()
+            .filter(|c| truthy(Some(c)))
+            .map(|c| (jstr(c, "__struct__"), c))
+            .collect();
         let mut out = Self::describe_kind(&by, cls)?;
         if matches!(out.kind, "seat" | "turret") {
             let ac = by.get("SAnimationControllerParams");
-            let att = by.get("SAttachableComponentParams").and_then(|a| a.get("AttachDef"));
+            let att = by
+                .get("SAttachableComponentParams")
+                .and_then(|a| a.get("AttachDef"));
             let seat = by.get("SCItemSeatParams");
             out.adb = s_of(ac.and_then(|a| a.get("AnimationDatabase")));
-            out.mtag = s_of(att.and_then(|a| a.get("mannequinTags")).and_then(|m| m.get("mannequinClassTag")));
+            out.mtag = s_of(
+                att.and_then(|a| a.get("mannequinTags"))
+                    .and_then(|m| m.get("mannequinClassTag")),
+            );
             out.trans = s_of(seat.and_then(|s| s.get("transitionTemplate")));
             out.ctl = s_of(seat.and_then(|s| s.get("controlTemplate")));
         }
@@ -1228,7 +1499,11 @@ impl<'a> Catalog<'a> {
                 kind: "door",
                 open: truthy(door.get("IsOpened")),
                 speed: if speed != 0.0 { speed } else { 1.0 },
-                auto_close: if truthy(door.get("UseAutoCloseDelay")) { jnum(door, "AutoCloseDelay") } else { 0.0 },
+                auto_close: if truthy(door.get("UseAutoCloseDelay")) {
+                    jnum(door, "AutoCloseDelay")
+                } else {
+                    0.0
+                },
                 radius: num_or(radius.map(|r| json!(r)).as_ref(), 1.6),
                 ..Default::default()
             });
@@ -1237,7 +1512,11 @@ impl<'a> Catalog<'a> {
         if let Some(seat) = seat {
             if let Some(aa) = seat.get("actorAttachment").filter(|a| a.is_object()) {
                 if truthy(aa.get("boneName")) {
-                    let kind = if comps.contains_key("SCItemTurretParams") { "turret" } else { "seat" };
+                    let kind = if comps.contains_key("SCItemTurretParams") {
+                        "turret"
+                    } else {
+                        "seat"
+                    };
                     let bone = jstr(aa, "boneName").to_string();
                     let mut out = Desc {
                         kind,
@@ -1250,9 +1529,21 @@ impl<'a> Catalog<'a> {
                         ..Default::default()
                     };
                     if s_of(aa.get("stance")).to_lowercase().contains("prone") {
-                        out.bed = Some(BedInfo { modes: vec!["lie"], main: "lie", lie: bone, sit: None, inferred: false });
+                        out.bed = Some(BedInfo {
+                            modes: vec!["lie"],
+                            main: "lie",
+                            lie: bone,
+                            sit: None,
+                            inferred: false,
+                        });
                     } else if kind == "seat" && res().bed_class.is_match(cls) {
-                        out.bed = Some(BedInfo { modes: vec!["sit", "lie"], main: "sit", lie: bone.clone(), sit: Some(bone), inferred: true });
+                        out.bed = Some(BedInfo {
+                            modes: vec!["sit", "lie"],
+                            main: "sit",
+                            lie: bone.clone(),
+                            sit: Some(bone),
+                            inferred: true,
+                        });
                     }
                     return Some(out);
                 }
@@ -1260,17 +1551,29 @@ impl<'a> Catalog<'a> {
         }
         if let Some(tur) = comps.get("SCItemTurretParams") {
             if truthy(tur.get("remoteTurret")) {
-                return Some(Desc { kind: "aim", radius: num_or(radius.map(|r| json!(r)).as_ref(), 2.0), ..Default::default() });
+                return Some(Desc {
+                    kind: "aim",
+                    radius: num_or(radius.map(|r| json!(r)).as_ref(), 2.0),
+                    ..Default::default()
+                });
             }
         }
         if let Some(use_) = comps.get("SActorUsableParams") {
             let mut slots = vec![];
             find_struct(use_, "PointAlignmentSlot", &mut slots, 0);
-            let sit = slots.iter().copied().find(|sl| s_of(sl.get("stance")).to_lowercase().contains("seat") && truthy(sl.get("helperName")));
-            let mut lie = slots.iter().copied().find(|sl| s_of(sl.get("stance")).to_lowercase().contains("prone") && truthy(sl.get("helperName")));
+            let sit = slots.iter().copied().find(|sl| {
+                s_of(sl.get("stance")).to_lowercase().contains("seat")
+                    && truthy(sl.get("helperName"))
+            });
+            let mut lie = slots.iter().copied().find(|sl| {
+                s_of(sl.get("stance")).to_lowercase().contains("prone")
+                    && truthy(sl.get("helperName"))
+            });
             if lie.is_none() {
                 lie = slots.iter().copied().find(|x| {
-                    truthy(x.get("helperName")) && !s_of(x.get("stance")).to_lowercase().contains("stand") && interaction_names(x).iter().any(|n| n == "LieDown")
+                    truthy(x.get("helperName"))
+                        && !s_of(x.get("stance")).to_lowercase().contains("stand")
+                        && interaction_names(x).iter().any(|n| n == "LieDown")
                 });
             }
             let sl = sit.or(lie);
@@ -1283,8 +1586,14 @@ impl<'a> Catalog<'a> {
                     kind: "seat",
                     bone: jstr(sl, "helperName").to_string(),
                     source: "usable",
-                    yaw: [opt_num(vp.get("viewLimitYawMin")), opt_num(vp.get("viewLimitYawMax"))],
-                    pitch: [opt_num(vp.get("viewLimitPitchMin")), opt_num(vp.get("viewLimitPitchMax"))],
+                    yaw: [
+                        opt_num(vp.get("viewLimitYawMin")),
+                        opt_num(vp.get("viewLimitYawMax")),
+                    ],
+                    pitch: [
+                        opt_num(vp.get("viewLimitPitchMin")),
+                        opt_num(vp.get("viewLimitPitchMax")),
+                    ],
                     radius: {
                         let a = ipr.filter(|v| *v != 0.0);
                         a.or(radius.filter(|v| *v != 0.0)).unwrap_or(2.0)
@@ -1304,7 +1613,11 @@ impl<'a> Catalog<'a> {
     }
 
     fn station(&self, out: &mut Desc, comps: &[Value], cls: &str) {
-        let by: HashMap<&str, &Value> = comps.iter().filter(|c| truthy(Some(c))).map(|c| (jstr(c, "__struct__"), c)).collect();
+        let by: HashMap<&str, &Value> = comps
+            .iter()
+            .filter(|c| truthy(Some(c)))
+            .map(|c| (jstr(c, "__struct__"), c))
+            .collect();
         let empty = json!({});
         let seat = by.get("SCItemSeatParams").copied().unwrap_or(&empty);
         let tur = by.get("SCItemTurretParams").copied();
@@ -1313,7 +1626,8 @@ impl<'a> Catalog<'a> {
             if am.len() == 3 && am[1].as_f64() != Some(4294967295.0) {
                 if let (Some(g), Some(d)) = (am[2].as_str(), self.dcb()) {
                     if let Some(gi) = self.items.guid_record(g) {
-                        if let Some(rec) = d.record(gi).ok().and_then(|r| d.record_data(&r, 2).ok()) {
+                        if let Some(rec) = d.record(gi).ok().and_then(|r| d.record_data(&r, 2).ok())
+                        {
                             modes = station::operator_modes(&rec.to_json());
                         }
                     }
@@ -1324,12 +1638,36 @@ impl<'a> Catalog<'a> {
         out.ctl = s_of(seat.get("controlTemplate"));
         if out.kind != "aim" {
             let av: Vec<String> = out.modes.as_ref().map(|m| m.av.clone()).unwrap_or_default();
-            let def = out.modes.as_ref().map(|m| m.def.clone()).unwrap_or_default();
-            out.subkind = station::subkind(cls, out.kind, &def, &av, tur.is_some(), out.bed.is_some(), out.source);
-            let inter = by.get("SEntityInteractableParams").and_then(|i| i.get("Interactable")).cloned().unwrap_or(json!({}));
-            let shared = inter.get("SharedInteractions").and_then(Value::as_array).cloned().unwrap_or_default();
+            let def = out
+                .modes
+                .as_ref()
+                .map(|m| m.def.clone())
+                .unwrap_or_default();
+            out.subkind = station::subkind(
+                cls,
+                out.kind,
+                &def,
+                &av,
+                tur.is_some(),
+                out.bed.is_some(),
+                out.source,
+            );
+            let inter = by
+                .get("SEntityInteractableParams")
+                .and_then(|i| i.get("Interactable"))
+                .cloned()
+                .unwrap_or(json!({}));
+            let shared = inter
+                .get("SharedInteractions")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
             out.cmds = station::vehicle_commands(&shared);
-            out.btns = station::dashboard_buttons(by.get("SCItemSeatDashboardParams").copied().unwrap_or(&Value::Null));
+            out.btns = station::dashboard_buttons(
+                by.get("SCItemSeatDashboardParams")
+                    .copied()
+                    .unwrap_or(&Value::Null),
+            );
         }
         out.turret = tur.and_then(station::turret_spec);
     }
@@ -1340,8 +1678,16 @@ impl<'a> Catalog<'a> {
         if let Some(v) = self.c.lock().unwrap().cgf.get(name) {
             return v.clone();
         }
-        let got = src.read(name).and_then(|r| r.ok()).and_then(|b| ivo::parse_cgf(&b, false).ok()).map(Arc::new);
-        self.c.lock().unwrap().cgf.insert(name.to_string(), got.clone());
+        let got = src
+            .read(name)
+            .and_then(|r| r.ok())
+            .and_then(|b| ivo::parse_cgf(&b, false).ok())
+            .map(Arc::new);
+        self.c
+            .lock()
+            .unwrap()
+            .cgf
+            .insert(name.to_string(), got.clone());
         got
     }
 
@@ -1371,7 +1717,11 @@ impl<'a> Catalog<'a> {
                 let data = self.read_name(&n)?;
                 let ms = ivo::parse_cgfm(&data).ok()?;
                 let m = ms.first()?;
-                if m.bbox_min.iter().chain(m.bbox_max.iter()).all(|v| v.abs() < 1e5) {
+                if m.bbox_min
+                    .iter()
+                    .chain(m.bbox_max.iter())
+                    .all(|v| v.abs() < 1e5)
+                {
                     return Some([m.bbox_min, m.bbox_max]);
                 }
                 return None;
@@ -1385,13 +1735,24 @@ impl<'a> Catalog<'a> {
         if let Some(v) = self.c.lock().unwrap().dba.get(n) {
             return v.clone();
         }
-        let got = self.read_name(n).and_then(|b| dba::parse_dba(&b).ok()).map(Arc::new);
-        self.c.lock().unwrap().dba.insert(n.to_string(), got.clone());
+        let got = self
+            .read_name(n)
+            .and_then(|b| dba::parse_dba(&b).ok())
+            .map(Arc::new);
+        self.c
+            .lock()
+            .unwrap()
+            .dba
+            .insert(n.to_string(), got.clone());
         got
     }
 
     fn chr_dbs(&self, info: &dba::ChrParams) -> Vec<Arc<Dba>> {
-        info.tracks.iter().filter_map(|t| self.archive_name(t)).filter_map(|n| self.dba_db(&n)).collect()
+        info.tracks
+            .iter()
+            .filter_map(|t| self.archive_name(t))
+            .filter_map(|n| self.dba_db(&n))
+            .collect()
     }
 
     /// (open Clip, close Clip) of a door model from its .chrparams and the .dba it names.
@@ -1402,19 +1763,31 @@ impl<'a> Catalog<'a> {
         let mut res = (None, None);
         let stem = &geo_name[..geo_name.rfind('.').unwrap_or(geo_name.len())];
         if let Some(cp) = self.archive_name(&format!("{}.chrparams", stem)) {
-            if let Some(info) = self.read_name(&cp).and_then(|b| dba::parse_chrparams(&b).ok()) {
+            if let Some(info) = self
+                .read_name(&cp)
+                .and_then(|b| dba::parse_chrparams(&b).ok())
+            {
                 let dbs = self.chr_dbs(&info);
                 // EMPIRICAL (Tiburon blast doors): some doors name no .dba, their door_open / door_close are stand-alone .caf files
-                let look = |a: &str| dba::clip_for(&info, &dbs, a).or_else(|| self.clip_named(src, geo_name, a, ""));
+                let look = |a: &str| {
+                    dba::clip_for(&info, &dbs, a).or_else(|| self.clip_named(src, geo_name, a, ""))
+                };
                 let pick = |word: &str| -> Option<Arc<Clip>> {
                     let mut names: Vec<&String> = info.anims.iter().map(|(k, _)| k).collect();
                     names.sort_by_key(|a| (**a != format!("door_{}", word), (*a).clone()));
-                    names.into_iter().filter(|a| a.contains(word)).find_map(|a| look(a))
+                    names
+                        .into_iter()
+                        .filter(|a| a.contains(word))
+                        .find_map(|a| look(a))
                 };
                 res = (pick("open"), pick("close"));
             }
         }
-        self.c.lock().unwrap().chr.insert(geo_name.to_string(), res.clone());
+        self.c
+            .lock()
+            .unwrap()
+            .chr
+            .insert(geo_name.to_string(), res.clone());
         res
     }
 
@@ -1426,17 +1799,24 @@ impl<'a> Catalog<'a> {
         let cg = self.cgf(src, geo_name);
         let (opn, cls_) = self.clips(src, geo_name);
         let res = match (cg, opn) {
-            (Some(cg), Some(o)) if !cg.nodes.is_empty() && !o.bones.is_empty() => split_door(&cg.nodes, Some(&o), cls_.as_deref(), true, None).map(Arc::new),
+            (Some(cg), Some(o)) if !cg.nodes.is_empty() && !o.bones.is_empty() => {
+                split_door(&cg.nodes, Some(&o), cls_.as_deref(), true, None).map(Arc::new)
+            }
             _ => None,
         };
-        self.c.lock().unwrap().groups.insert(geo_name.to_string(), res.clone());
+        self.c
+            .lock()
+            .unwrap()
+            .groups
+            .insert(geo_name.to_string(), res.clone());
         res
     }
 
     /// Where a model that does not move for the controls wants the pilot's left and right hand (its `IK_hand_*` helpers, as they
     /// rest), in the model's frame.
     pub fn hand_helpers(&self, src: &GeoSource, geo_name: &str) -> [Option<Mat>; 2] {
-        self.cgf(src, geo_name).map_or([None, None], |cg| hand_nodes(&cg.nodes, None))
+        self.cgf(src, geo_name)
+            .map_or([None, None], |cg| hand_nodes(&cg.nodes, None))
     }
 
     /// How to split a cockpit dashboard into the parts that move when a pilot takes the controls (`DASH_CLIPS` of its
@@ -1448,23 +1828,39 @@ impl<'a> Catalog<'a> {
             return v.clone();
         }
         let named = |anim: &str| self.clip_named(src, geo_name, anim, "");
-        let stem = geo_name.rsplit('/').next().and_then(|f| f.rsplit_once('.')).map_or(geo_name, |f| f.0);
-        let own = (format!("{stem}{}", OWN_CLIPS.0), format!("{stem}{}", OWN_CLIPS.1));
-        let pairs = DASH_CLIPS.into_iter().chain([(own.0.as_str(), own.1.as_str())]);
+        let stem = geo_name
+            .rsplit('/')
+            .next()
+            .and_then(|f| f.rsplit_once('.'))
+            .map_or(geo_name, |f| f.0);
+        let own = (
+            format!("{stem}{}", OWN_CLIPS.0),
+            format!("{stem}{}", OWN_CLIPS.1),
+        );
+        let pairs = DASH_CLIPS
+            .into_iter()
+            .chain([(own.0.as_str(), own.1.as_str())]);
         // A name a model does not give may bring another model's clip (`clip_named`): the pair that splits this one counts.
-        let res = self.cgf(src, geo_name).filter(|cg| !cg.nodes.is_empty()).and_then(|cg| {
-            pairs.into_iter().find_map(|(deploy, retract)| {
-                let opening = named(deploy).filter(|o| !o.bones.is_empty())?;
-                let closing = named(retract);
-                let split = |open: &Clip, close: Option<&Clip>| split_door(&cg.nodes, Some(open), close, false, None);
-                let mut dg = split(&opening, closing.as_deref())?;
-                if let Some(c) = closing.as_deref().filter(|c| file_names_swapped(&opening.name, &c.name) && opens_to_rest(&dg)) {
-                    dg = split(c, Some(&opening))?;
-                }
-                dg.hands = hand_nodes(&cg.nodes, Some(&dg));
-                Some(Arc::new(dg))
-            })
-        });
+        let res = self
+            .cgf(src, geo_name)
+            .filter(|cg| !cg.nodes.is_empty())
+            .and_then(|cg| {
+                pairs.into_iter().find_map(|(deploy, retract)| {
+                    let opening = named(deploy).filter(|o| !o.bones.is_empty())?;
+                    let closing = named(retract);
+                    let split = |open: &Clip, close: Option<&Clip>| {
+                        split_door(&cg.nodes, Some(open), close, false, None)
+                    };
+                    let mut dg = split(&opening, closing.as_deref())?;
+                    if let Some(c) = closing.as_deref().filter(|c| {
+                        file_names_swapped(&opening.name, &c.name) && opens_to_rest(&dg)
+                    }) {
+                        dg = split(c, Some(&opening))?;
+                    }
+                    dg.hands = hand_nodes(&cg.nodes, Some(&dg));
+                    Some(Arc::new(dg))
+                })
+            });
         self.c.lock().unwrap().groups.insert(key, res.clone());
         res
     }
@@ -1475,16 +1871,31 @@ impl<'a> Catalog<'a> {
         }
         let rel = path.replace('\\', "/");
         let rel = rel.trim_start_matches('/');
-        let name = self.archive_name(rel).or_else(|| self.archive_name(&format!("animations/mannequin/adb/{}", rel)));
-        let opts = name.and_then(|n| self.read_name(&n)).and_then(|b| adb::parse_adb(&b).ok()).unwrap_or_default();
+        let name = self
+            .archive_name(rel)
+            .or_else(|| self.archive_name(&format!("animations/mannequin/adb/{}", rel)));
+        let opts = name
+            .and_then(|n| self.read_name(&n))
+            .and_then(|b| adb::parse_adb(&b).ok())
+            .unwrap_or_default();
         let a = Arc::new(opts);
-        self.c.lock().unwrap().adbs.insert(path.to_string(), a.clone());
+        self.c
+            .lock()
+            .unwrap()
+            .adbs
+            .insert(path.to_string(), a.clone());
         a
     }
 
     /// The Clip the model's .chrparams maps animation name `anim` to: an entry of a .dba it lists, else a stand-alone .caf in the folder
     /// it names, else the clip of that file name found in ANY database of the archive (`clip_anywhere`).
-    pub fn clip_named(&self, src: &GeoSource, geo_name: &str, anim: &str, hint: &str) -> Option<Arc<Clip>> {
+    pub fn clip_named(
+        &self,
+        src: &GeoSource,
+        geo_name: &str,
+        anim: &str,
+        hint: &str,
+    ) -> Option<Arc<Clip>> {
         let key = (geo_name.to_string(), anim.to_string(), hint.to_string());
         if let Some(v) = self.c.lock().unwrap().clip.get(&key) {
             return v.clone();
@@ -1494,7 +1905,10 @@ impl<'a> Catalog<'a> {
         let stem = &geo_name[..geo_name.rfind('.').unwrap_or(geo_name.len())];
         let cp = self.archive_name(&format!("{}.chrparams", stem));
         if let Some(cp) = &cp {
-            if let Some(mut info) = self.read_name(cp).and_then(|b| dba::parse_chrparams(&b).ok()) {
+            if let Some(mut info) = self
+                .read_name(cp)
+                .and_then(|b| dba::parse_chrparams(&b).ok())
+            {
                 let dbs = self.chr_dbs(&info);
                 let al = anim.to_lowercase();
                 f = info.anim(&al).map(str::to_owned);
@@ -1506,10 +1920,17 @@ impl<'a> Catalog<'a> {
                 res = dba::clip_for(&info, &dbs, anim);
                 if res.is_none() {
                     if let Some(ff) = &f {
-                        let p = if ff.contains('/') { ff.clone() } else { format!("{}/{}", info.path.trim_end_matches('/'), ff) };
+                        let p = if ff.contains('/') {
+                            ff.clone()
+                        } else {
+                            format!("{}/{}", info.path.trim_end_matches('/'), ff)
+                        };
                         if let Some(n) = self.archive_name(&p) {
                             if n.to_lowercase().ends_with(".caf") {
-                                res = self.read_name(&n).and_then(|b| dba::parse_caf(&b, &n).ok()).map(Arc::new);
+                                res = self
+                                    .read_name(&n)
+                                    .and_then(|b| dba::parse_caf(&b, &n).ok())
+                                    .map(Arc::new);
                             }
                         }
                     }
@@ -1517,7 +1938,13 @@ impl<'a> Catalog<'a> {
             }
         }
         if res.is_none() {
-            res = self.clip_anywhere(src, geo_name, anim, if cp.is_some() { f.as_deref() } else { None }, hint);
+            res = self.clip_anywhere(
+                src,
+                geo_name,
+                anim,
+                if cp.is_some() { f.as_deref() } else { None },
+                hint,
+            );
         }
         self.c.lock().unwrap().clip.insert(key, res.clone());
         res
@@ -1540,42 +1967,87 @@ impl<'a> Catalog<'a> {
             // (no character outside ASCII lowers to 'd', 'b' or 'a')
             let mut names: Vec<&str> = self.p4k.with_ext(".dba").map(|e| e.name.as_ref()).collect();
             names.sort_unstable();
-            let lists: Vec<Option<Vec<String>>> = names.par_iter().map(|n| self.read_name(n).and_then(|b| dba::dba_names(&b).ok())).collect();
+            let lists: Vec<Option<Vec<String>>> = names
+                .par_iter()
+                .map(|n| self.read_name(n).and_then(|b| dba::dba_names(&b).ok()))
+                .collect();
             let mut idx: HashMap<String, Vec<(String, String)>> = HashMap::new();
             for (n, cl) in names.iter().zip(lists) {
                 for c in cl.into_iter().flatten() {
-                    idx.entry(c.rsplit('/').next().unwrap().to_string()).or_default().push((c.clone(), n.to_string()));
+                    idx.entry(c.rsplit('/').next().unwrap().to_string())
+                        .or_default()
+                        .push((c.clone(), n.to_string()));
                 }
             }
-            p4k::timing::note(&format!("clip index ({} databases)", names.len()), t0.elapsed().as_secs_f64());
+            p4k::timing::note(
+                &format!("clip index ({} databases)", names.len()),
+                t0.elapsed().as_secs_f64(),
+            );
             idx
         };
         cell.get_or_init(|| built)
     }
 
-    const CLIP_FOLDER_NOISE: [&'static str; 6] = ["animations", "spaceships", "ships", "seats", "stations", "interior"];
+    const CLIP_FOLDER_NOISE: [&'static str; 6] = [
+        "animations",
+        "spaceships",
+        "ships",
+        "seats",
+        "stations",
+        "interior",
+    ];
 
-    fn clip_anywhere(&self, src: &GeoSource, geo_name: &str, anim: &str, fname: Option<&str>, hint: &str) -> Option<Arc<Clip>> {
-        let base = fname.map(str::to_owned).unwrap_or_else(|| format!("{}.caf", anim)).replace('\\', "/").rsplit('/').next().unwrap().to_lowercase();
+    fn clip_anywhere(
+        &self,
+        src: &GeoSource,
+        geo_name: &str,
+        anim: &str,
+        fname: Option<&str>,
+        hint: &str,
+    ) -> Option<Arc<Clip>> {
+        let base = fname
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{}.caf", anim))
+            .replace('\\', "/")
+            .rsplit('/')
+            .next()
+            .unwrap()
+            .to_lowercase();
         let cands = self.clip_index().get(&base)?;
         let low = format!("{} {}", geo_name, hint).to_lowercase();
         let words: HashSet<&str> = res().words.find_iter(&low).map(|m| m.as_str()).collect();
         let cg = self.cgf(src, geo_name);
-        let names: Vec<&str> = cg.as_ref().map(|c| c.nodes.iter().map(|n| n.name.as_str()).collect()).unwrap_or_default();
+        let names: Vec<&str> = cg
+            .as_ref()
+            .map(|c| c.nodes.iter().map(|n| n.name.as_str()).collect())
+            .unwrap_or_default();
         let mut scored: Vec<(i64, i64, Arc<Clip>)> = vec![];
         for (full, n) in cands {
-            let Some(clip) = self.dba_db(n).and_then(|d| d.get(full).cloned()) else { continue };
+            let Some(clip) = self.dba_db(n).and_then(|d| d.get(full).cloned()) else {
+                continue;
+            };
             let ids: HashSet<u32> = clip.bones.iter().copied().collect();
-            let hit = names.iter().filter(|nm| dba::bone_id(nm, &ids).is_some()).count() as i64;
+            let hit = names
+                .iter()
+                .filter(|nm| dba::bone_id(nm, &ids).is_some())
+                .count() as i64;
             if !names.is_empty() && hit == 0 {
                 continue;
             }
             let folder = &full[..full.rfind('/').unwrap_or(full.len())];
-            let share = res().words.find_iter(folder).filter(|m| !Self::CLIP_FOLDER_NOISE.contains(&m.as_str()) && words.contains(m.as_str())).count() as i64;
+            let share = res()
+                .words
+                .find_iter(folder)
+                .filter(|m| {
+                    !Self::CLIP_FOLDER_NOISE.contains(&m.as_str()) && words.contains(m.as_str())
+                })
+                .count() as i64;
             scored.push((share, hit, clip));
         }
         scored.sort_by_key(|a| (-a.0, -a.1));
-        if scored.is_empty() || (scored.len() > 1 && (scored[0].0, scored[0].1) == (scored[1].0, scored[1].1)) {
+        if scored.is_empty()
+            || (scored.len() > 1 && (scored[0].0, scored[0].1) == (scored[1].0, scored[1].1))
+        {
             return None;
         }
         let (share, hit, clip) = scored[0].clone();
@@ -1598,18 +2070,35 @@ impl<'a> Catalog<'a> {
                 let r: Option<()> = (|| {
                     let rec = d.record(ids[0]).ok()?;
                     let top = d.record_data(&rec, 0).ok()?;
-                    let Some(Dv::List(comps)) = top.get("Components") else { return Some(()) };
+                    let Some(Dv::List(comps)) = top.get("Components") else {
+                        return Some(());
+                    };
                     for c in comps {
                         if let Dv::Strong(s, _) = c {
-                            if *s != NULL_PTR && d.struct_name(*s as usize).ok()? == "SCItemSeatAccessParams" {
+                            if *s != NULL_PTR
+                                && d.struct_name(*s as usize).ok()? == "SCItemSeatAccessParams"
+                            {
                                 let j = d.deref(c.clone(), 0, 7).ok()?.to_json();
-                                for e in j.get("entrances").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]) {
-                                    let port = s_of(e.get("seatConnection").and_then(|x| x.get("seatItemPort")).and_then(|x| x.get("itemPortName")));
+                                for e in j
+                                    .get("entrances")
+                                    .and_then(Value::as_array)
+                                    .map(Vec::as_slice)
+                                    .unwrap_or(&[])
+                                {
+                                    let port = s_of(
+                                        e.get("seatConnection")
+                                            .and_then(|x| x.get("seatItemPort"))
+                                            .and_then(|x| x.get("itemPortName")),
+                                    );
                                     if !port.is_empty() {
                                         let st = |k: &str| -> adb::Skip {
                                             let x = e.get(k).cloned().unwrap_or(json!({}));
                                             let ss = s_of(x.get("skipState"));
-                                            (if ss.is_empty() { "None".into() } else { ss }, s_of(x.get("fragmentTags")), s_of(x.get("deployRetractFragmentTags")))
+                                            (
+                                                if ss.is_empty() { "None".into() } else { ss },
+                                                s_of(x.get("fragmentTags")),
+                                                s_of(x.get("deployRetractFragmentTags")),
+                                            )
                                         };
                                         out.push((port, st("enterState"), st("exitState")));
                                     }
@@ -1624,12 +2113,21 @@ impl<'a> Catalog<'a> {
                 }
             }
         }
-        self.c.lock().unwrap().access.insert(cls.to_string(), out.clone());
+        self.c
+            .lock()
+            .unwrap()
+            .access
+            .insert(cls.to_string(), out.clone());
         out
     }
 
     /// {'sit': [(state, Clip)], 'stand': [...]}: the clips of the engine's sit-down / stand-up state sequences that resolve for this model.
-    pub fn seat_sequence_clips(&self, src: &GeoSource, geo_name: &str, desc: &Desc) -> (NamedClips, NamedClips) {
+    pub fn seat_sequence_clips(
+        &self,
+        src: &GeoSource,
+        geo_name: &str,
+        desc: &Desc,
+    ) -> (NamedClips, NamedClips) {
         if desc.adb.is_empty() {
             return (vec![], vec![]);
         }
@@ -1638,14 +2136,28 @@ impl<'a> Catalog<'a> {
             None => (adb::enter_default(), adb::exit_default()),
         };
         let templates = vec![desc.trans.clone(), desc.ctl.clone()];
-        let (sit_s, stand_s) = adb::seat_sequences(&self.adb_opts(&desc.adb), &desc.mtag, &templates, &enter, &exit, desc.ent.is_none());
+        let (sit_s, stand_s) = adb::seat_sequences(
+            &self.adb_opts(&desc.adb),
+            &desc.mtag,
+            &templates,
+            &enter,
+            &exit,
+            desc.ent.is_none(),
+        );
         let hint = format!("{} {}", desc.adb, desc.mtag);
         let resolve = |seq: Vec<adb::StateOption>| -> Vec<(String, Arc<Clip>)> {
             let mut out = vec![];
             for o in seq {
                 if let Some(c) = self.clip_named(src, geo_name, &o.anim, &hint) {
                     if !c.bones.is_empty() {
-                        out.push((o.state.clone(), if o.speed < 0.0 { Arc::new(dba::reverse_clip(&c)) } else { c }));
+                        out.push((
+                            o.state.clone(),
+                            if o.speed < 0.0 {
+                                Arc::new(dba::reverse_clip(&c))
+                            } else {
+                                c
+                            },
+                        ));
                     }
                 }
             }
@@ -1655,7 +2167,12 @@ impl<'a> Catalog<'a> {
     }
 
     /// (sit Clip, stand Clip) of a seat model; a direction without any chair clip is the other one reversed.
-    pub fn seat_clips(&self, src: &GeoSource, geo_name: &str, desc: &Desc) -> (Option<Arc<Clip>>, Option<Arc<Clip>>) {
+    pub fn seat_clips(
+        &self,
+        src: &GeoSource,
+        geo_name: &str,
+        desc: &Desc,
+    ) -> (Option<Arc<Clip>>, Option<Arc<Clip>>) {
         let (sit_s, stand_s) = self.seat_sequence_clips(src, geo_name, desc);
         let join = |items: Vec<(String, Arc<Clip>)>| -> Option<Arc<Clip>> {
             match items.len() {
@@ -1663,7 +2180,11 @@ impl<'a> Catalog<'a> {
                 1 => Some(items[0].1.clone()),
                 _ => {
                     let clips: Vec<Arc<Clip>> = items.iter().map(|(_, c)| c.clone()).collect();
-                    let name = items.iter().map(|(_, c)| c.name.rsplit('/').next().unwrap().to_string()).collect::<Vec<_>>().join("+");
+                    let name = items
+                        .iter()
+                        .map(|(_, c)| c.name.rsplit('/').next().unwrap().to_string())
+                        .collect::<Vec<_>>()
+                        .join("+");
                     Some(Arc::new(dba::concat_clips(&clips, &name)))
                 }
             }
@@ -1712,12 +2233,23 @@ impl<'a> Catalog<'a> {
                         parents.insert(c as usize, n.index);
                     }
                 }
-                let names: HashMap<String, usize> = cg.nodes.iter().map(|n| (n.name.to_lowercase(), n.index)).collect();
+                let names: HashMap<String, usize> = cg
+                    .nodes
+                    .iter()
+                    .map(|n| (n.name.to_lowercase(), n.index))
+                    .collect();
                 tj = station::resolve_joints(spec, &names, &parents);
             }
             let has = sit.as_ref().is_some_and(|s| !s.bones.is_empty());
             if has || !tj.is_empty() {
-                res = split_door(&cg.nodes, if has { sit.as_deref() } else { None }, if has { stand.as_deref() } else { None }, false, if tj.is_empty() { None } else { Some(&tj) }).map(|mut dg| {
+                res = split_door(
+                    &cg.nodes,
+                    if has { sit.as_deref() } else { None },
+                    if has { stand.as_deref() } else { None },
+                    false,
+                    if tj.is_empty() { None } else { Some(&tj) },
+                )
+                .map(|mut dg| {
                     // where the hands go once the chair has moved to the controls
                     dg.hands = hand_nodes(&cg.nodes, Some(&dg));
                     Arc::new(dg)
@@ -1731,7 +2263,11 @@ impl<'a> Catalog<'a> {
     /// World position of a panel's interaction point: its `$IP_*` helper node (no triangles) when the model has one, else the origin.
     pub fn panel_point(&self, src: &GeoSource, geo_name: &str, matrix: &Mat) -> V3 {
         let cg = self.cgf(src, geo_name);
-        let node = cg.as_ref().and_then(|c| c.nodes.iter().find(|n| n.name.to_lowercase().starts_with("$ip") && n.num_tris == 0));
+        let node = cg.as_ref().and_then(|c| {
+            c.nodes
+                .iter()
+                .find(|n| n.name.to_lowercase().starts_with("$ip") && n.num_tris == 0)
+        });
         let w = match node {
             Some(n) => compose(matrix, &n.world),
             None => *matrix,
@@ -1740,7 +2276,14 @@ impl<'a> Catalog<'a> {
     }
 
     /// The seat pose of a seat model placed with `matrix`, or None when the model lacks the sit helper.
-    pub fn seat_point(&self, src: &GeoSource, geo_name: &str, desc: &Desc, matrix: &Mat, dg: Option<&Dg>) -> Option<SeatPoint> {
+    pub fn seat_point(
+        &self,
+        src: &GeoSource,
+        geo_name: &str,
+        desc: &Desc,
+        matrix: &Mat,
+        dg: Option<&Dg>,
+    ) -> Option<SeatPoint> {
         let cg = self.cgf(src, geo_name)?;
         let nodes = &cg.nodes;
         let bone = desc.bone.to_lowercase();
@@ -1753,12 +2296,22 @@ impl<'a> Catalog<'a> {
         let fwd = [w[1], w[5], w[9]];
         let yaw = fwd[1].atan2(fwd[0]);
         let up = [w[2], w[6], w[10]];
-        let eye = [w[3] + up[0] * SEAT_EYE, w[7] + up[1] * SEAT_EYE, w[11] + up[2] * SEAT_EYE];
+        let eye = [
+            w[3] + up[0] * SEAT_EYE,
+            w[7] + up[1] * SEAT_EYE,
+            w[11] + up[2] * SEAT_EYE,
+        ];
         let ex_re = &res().exit;
         let ex = nodes
             .iter()
-            .find(|n| ex_re.is_match(&n.name) && n.num_tris == 0 && n.name.to_lowercase().contains("end"))
-            .or_else(|| nodes.iter().find(|n| ex_re.is_match(&n.name) && n.num_tris == 0));
+            .find(|n| {
+                ex_re.is_match(&n.name) && n.num_tris == 0 && n.name.to_lowercase().contains("end")
+            })
+            .or_else(|| {
+                nodes
+                    .iter()
+                    .find(|n| ex_re.is_match(&n.name) && n.num_tris == 0)
+            });
         let (exit, exit_yaw);
         if let Some(ex) = ex {
             let e = compose(
@@ -1775,7 +2328,11 @@ impl<'a> Catalog<'a> {
             if ln == 0.0 {
                 ln = 1.0;
             }
-            exit = [w[3] - fwd[0] / ln * EXIT_BACK, w[7] - fwd[1] / ln * EXIT_BACK, w[11]];
+            exit = [
+                w[3] - fwd[0] / ln * EXIT_BACK,
+                w[7] - fwd[1] / ln * EXIT_BACK,
+                w[11],
+            ];
             exit_yaw = None;
         }
         let pos = match dg {
@@ -1785,14 +2342,33 @@ impl<'a> Catalog<'a> {
             }
             None => [w[3], w[7], w[11]],
         };
-        let mut out = SeatPoint { pos, seated: [w[3], w[7], w[11]], eye, yaw, exit, exit_yaw, node: node.name.clone(), exit_node: ex.map(|e| e.name.clone()), lie: None, eyem: None, eyeg: None };
+        let mut out = SeatPoint {
+            pos,
+            seated: [w[3], w[7], w[11]],
+            eye,
+            yaw,
+            exit,
+            exit_yaw,
+            node: node.name.clone(),
+            exit_node: ex.map(|e| e.name.clone()),
+            lie: None,
+            eyem: None,
+            eyeg: None,
+        };
         if let Some(bd) = &desc.bed {
             out.lie = bed::lie_feed(nodes, bd, matrix, exit);
         }
         if let Some(g) = dg {
             let r = &node.world;
-            out.eyem = Some([r[3] + r[2] * SEAT_EYE, r[7] + r[6] * SEAT_EYE, r[11] + r[10] * SEAT_EYE]);
-            out.eyeg = g.groups.iter().position(|gr| gr.nodes.contains(&node.index) && gr.j.is_some());
+            out.eyem = Some([
+                r[3] + r[2] * SEAT_EYE,
+                r[7] + r[6] * SEAT_EYE,
+                r[11] + r[10] * SEAT_EYE,
+            ]);
+            out.eyeg = g
+                .groups
+                .iter()
+                .position(|gr| gr.nodes.contains(&node.index) && gr.j.is_some());
         }
         Some(out)
     }
@@ -1816,8 +2392,14 @@ pub struct SeatPoint {
 
 /// Distance from the sit helper `bone` to the nearest foot IK helper at the start and at the end of the sit-down sequence of `dg`.
 pub fn foot_distances(nodes: &[Node], bone: &str, dg: &Dg) -> Option<(f64, f64)> {
-    let sit = nodes.iter().rev().find(|n| n.name.to_lowercase() == bone.to_lowercase())?;
-    let feet: Vec<&Node> = nodes.iter().filter(|n| n.num_tris == 0 && res().foot.is_match(&n.name)).collect();
+    let sit = nodes
+        .iter()
+        .rev()
+        .find(|n| n.name.to_lowercase() == bone.to_lowercase())?;
+    let feet: Vec<&Node> = nodes
+        .iter()
+        .filter(|n| n.num_tris == 0 && res().foot.is_match(&n.name))
+        .collect();
     if feet.is_empty() {
         return None;
     }
@@ -1847,15 +2429,32 @@ mod tests {
 
     #[test]
     fn clip_files_named_the_other_way_round_are_seen() {
-        assert!(file_names_swapped("a/invented_dashboard_retract.caf", "a/invented_dashboard_deploy.caf"));
-        assert!(!file_names_swapped("a/invented_dashboard_deploy.caf", "a/invented_dashboard_retract.caf"));
-        assert!(!file_names_swapped("retract/invented_enter.caf", "deploy/invented_exit.caf"));
+        assert!(file_names_swapped(
+            "a/invented_dashboard_retract.caf",
+            "a/invented_dashboard_deploy.caf"
+        ));
+        assert!(!file_names_swapped(
+            "a/invented_dashboard_deploy.caf",
+            "a/invented_dashboard_retract.caf"
+        ));
+        assert!(!file_names_swapped(
+            "retract/invented_enter.caf",
+            "deploy/invented_exit.caf"
+        ));
     }
 
     #[test]
     fn a_hand_target_names_its_side_first_or_last() {
-        for name in ["IK_hand_left_pilot", "IK_hand_left_pilot001", "IK_hand_pilot_left", "ik_hand_left_turret"] {
-            assert!(is_hand(name, HAND_SIDES[0]) && !is_hand(name, HAND_SIDES[1]), "{name}");
+        for name in [
+            "IK_hand_left_pilot",
+            "IK_hand_left_pilot001",
+            "IK_hand_pilot_left",
+            "ik_hand_left_turret",
+        ] {
+            assert!(
+                is_hand(name, HAND_SIDES[0]) && !is_hand(name, HAND_SIDES[1]),
+                "{name}"
+            );
         }
         assert!(is_hand("IK_hand_pilot_right", HAND_SIDES[1]));
         assert!(!is_hand("IK_foot_left_pilot", HAND_SIDES[0]));
@@ -1866,13 +2465,32 @@ mod tests {
     fn seat_key_tells_joint_limits_apart() {
         let d = |tab| Desc {
             kind: "turret",
-            turret: Some(TurretSpec { style: String::new(), joints: vec![crate::station::Joint::for_test("yaw_joint", tab)], gyro: false, remote: false, fire_angle: None, recenter: false }),
+            turret: Some(TurretSpec {
+                style: String::new(),
+                joints: vec![crate::station::Joint::for_test("yaw_joint", tab)],
+                gyro: false,
+                remote: false,
+                fire_angle: None,
+                recenter: false,
+            }),
             ..Default::default()
         };
-        let (a, b) = (d(Some(vec![[0.0, -10.0, 60.0]])), d(Some(vec![[0.0, -5.0, 80.0]])));
-        assert_ne!(Catalog::seat_key("turret.cga", &a), Catalog::seat_key("turret.cga", &b));
-        assert_eq!(Catalog::seat_key("turret.cga", &a), Catalog::seat_key("turret.cga", &a.clone()));
-        assert_ne!(Catalog::seat_key("turret.cga", &a), Catalog::seat_key("other.cga", &a));
+        let (a, b) = (
+            d(Some(vec![[0.0, -10.0, 60.0]])),
+            d(Some(vec![[0.0, -5.0, 80.0]])),
+        );
+        assert_ne!(
+            Catalog::seat_key("turret.cga", &a),
+            Catalog::seat_key("turret.cga", &b)
+        );
+        assert_eq!(
+            Catalog::seat_key("turret.cga", &a),
+            Catalog::seat_key("turret.cga", &a.clone())
+        );
+        assert_ne!(
+            Catalog::seat_key("turret.cga", &a),
+            Catalog::seat_key("other.cga", &a)
+        );
     }
 
     /// Real archive (skipped without `$P4K_PATH`): searching the stand-in built from `Dcb::find_structs` finds the objects, in the
@@ -1880,15 +2498,24 @@ mod tests {
     /// relies on), and SInteractionPointParams in a sample of the interactable components (deeper, other struct shapes).
     #[test]
     fn find_structs_equals_searching_the_whole_component() {
-        let Ok(path) = std::env::var("P4K_PATH") else { return };
+        let Ok(path) = std::env::var("P4K_PATH") else {
+            return;
+        };
         let Ok(p4k) = P4k::open(&path) else { return };
         let im = ItemMaterials::load(&p4k).unwrap();
         let d = im.datacore().unwrap();
-        let mut ids: Vec<usize> = d.record_index().iter().filter(|(k, _)| k.starts_with(RECORD)).map(|(_, v)| v[0]).collect();
+        let mut ids: Vec<usize> = d
+            .record_index()
+            .iter()
+            .filter(|(k, _)| k.starts_with(RECORD))
+            .map(|(_, v)| v[0])
+            .collect();
         ids.sort();
         let check = |i: usize, comp: &str, want: &str, depth: usize| -> usize {
             let top = d.record_data(&d.record(i).unwrap(), 0).unwrap();
-            let Some(Dv::List(comps)) = top.get("Components") else { return 0 };
+            let Some(Dv::List(comps)) = top.get("Components") else {
+                return 0;
+            };
             let mut n = 0;
             for c in comps {
                 let Dv::Strong(s, _) = c else { continue };
@@ -1898,11 +2525,23 @@ mod tests {
                 let whole = d.deref(c.clone(), 0, depth).unwrap().to_json();
                 let mut a = vec![];
                 find_struct(&whole, want, &mut a, 0);
-                let found: Vec<Value> = d.find_structs(c, want, depth, FIND_DEPTH).unwrap().iter().map(Dv::to_json).collect();
+                let found: Vec<Value> = d
+                    .find_structs(c, want, depth, FIND_DEPTH)
+                    .unwrap()
+                    .iter()
+                    .map(Dv::to_json)
+                    .collect();
                 let stand_in = json!({"__struct__": comp, "slots": found});
                 let mut b = vec![];
                 find_struct(&stand_in, want, &mut b, 0);
-                assert!(a == b, "record {} ({}): {} / {} objects", i, d.record_name(i).unwrap(), a.len(), b.len());
+                assert!(
+                    a == b,
+                    "record {} ({}): {} / {} objects",
+                    i,
+                    d.record_name(i).unwrap(),
+                    a.len(),
+                    b.len()
+                );
                 n += a.len();
             }
             n
@@ -1911,27 +2550,57 @@ mod tests {
         let described: usize = ids
             .par_iter()
             .map(|&i| {
-                let (whole, short) = (Catalog::record_comps(d, i, true), Catalog::record_comps(d, i, false));
+                let (whole, short) = (
+                    Catalog::record_comps(d, i, true),
+                    Catalog::record_comps(d, i, false),
+                );
                 if whole == short {
                     return 0; // no such component in this class
                 }
                 let name = d.record_name(i).unwrap();
                 let cls = name.strip_prefix(RECORD).unwrap();
-                let desc = |c: &Option<Vec<Value>>| format!("{:?}", c.as_ref().and_then(|c| Catalog::describe_comps(c, cls)));
+                let desc = |c: &Option<Vec<Value>>| {
+                    format!(
+                        "{:?}",
+                        c.as_ref().and_then(|c| Catalog::describe_comps(c, cls))
+                    )
+                };
                 assert_eq!(desc(&whole), desc(&short), "{}", cls);
                 1
             })
             .sum();
         assert!(described > 500, "{} classes with the component", described);
-        let slots: usize = ids.par_iter().map(|&i| check(i, "SActorUsableParams", "PointAlignmentSlot", 6)).sum();
-        let points: usize = ids.par_iter().step_by(40).map(|&i| check(i, "SEntityInteractableParams", "SInteractionPointParams", 12)).sum();
-        assert!(slots > 1000 && points > 100, "{} slots, {} points", slots, points);
+        let slots: usize = ids
+            .par_iter()
+            .map(|&i| check(i, "SActorUsableParams", "PointAlignmentSlot", 6))
+            .sum();
+        let points: usize = ids
+            .par_iter()
+            .step_by(40)
+            .map(|&i| {
+                check(
+                    i,
+                    "SEntityInteractableParams",
+                    "SInteractionPointParams",
+                    12,
+                )
+            })
+            .sum();
+        assert!(
+            slots > 1000 && points > 100,
+            "{} slots, {} points",
+            slots,
+            points
+        );
     }
 
     #[test]
     fn probe_order_is_stable() {
         // recorded orders: the joint numbers of the door models depend on them
-        assert_eq!(probe_order(&[20, 3, 15, 9, 40, 7, 33, 12, 1, 25, 18, 64, 5, 100, 8]), vec![64, 33, 1, 3, 100, 5, 7, 40, 9, 8, 12, 15, 18, 20, 25]);
+        assert_eq!(
+            probe_order(&[20, 3, 15, 9, 40, 7, 33, 12, 1, 25, 18, 64, 5, 100, 8]),
+            vec![64, 33, 1, 3, 100, 5, 7, 40, 9, 8, 12, 15, 18, 20, 25]
+        );
         assert_eq!(probe_order(&[3, 1, 2]), vec![1, 2, 3]);
     }
 

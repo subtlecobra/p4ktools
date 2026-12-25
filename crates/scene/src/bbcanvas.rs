@@ -28,8 +28,8 @@
 //! helpers (see `is_helper`), the choices of one place only the running game picks between (see `alternatives`), and a screen where nothing is left to draw, which the class then does not have.
 
 use p4k_formats::dcb::{guid_str, Dcb, Obj, Value};
-use serde_json::{json, Map, Value as Json};
 use regex::Regex;
+use serde_json::{json, Map, Value as Json};
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
@@ -96,7 +96,15 @@ const PALETTE_COLOUR_MAX: f64 = 255.0;
 /// The part of a sub-canvas's name that marks the screen of a kiosk nobody uses.
 const ATTRACT_NAME: &str = "Attract";
 /// Sub-canvases with one of these in their name are dialogs shown on demand, never by default.
-const HIDDEN_CANVASES: [&str; 7] = ["Popup", "PopUp", "Modal", "Offline", "Tooltip", "ContextMenu", "Confirm"];
+const HIDDEN_CANVASES: [&str; 7] = [
+    "Popup",
+    "PopUp",
+    "Modal",
+    "Offline",
+    "Tooltip",
+    "ContextMenu",
+    "Confirm",
+];
 /// How many canvases deep nested canvases are read.
 const MAX_CANVAS_DEPTH: usize = 4;
 /// A widget that a looping animation shows for less than this share of its cycle is a passing effect, left out of the still picture.
@@ -145,13 +153,18 @@ fn flag(v: Option<&Value>, default: bool) -> bool {
 /// reference (CONFIRMED: index 2399 of the lift panel's canvas is another record), so the records are searched by GUID.
 fn ref_index(d: &Dcb, v: Option<&Value>) -> Option<usize> {
     match v {
-        Some(Value::Ref(i, guid)) if *i != NULL_INDEX => (0..d.n_rec).find(|&r| d.record_guid_bytes(r).is_ok_and(|b| guid_str(b) == *guid)),
+        Some(Value::Ref(i, guid)) if *i != NULL_INDEX => {
+            (0..d.n_rec).find(|&r| d.record_guid_bytes(r).is_ok_and(|b| guid_str(b) == *guid))
+        }
         _ => None,
     }
 }
 
 fn vec_of(v: Option<&Value>, keys: [&str; 2]) -> [f64; 2] {
-    [num(v.and_then(|o| o.get(keys[0])), 0.0), num(v.and_then(|o| o.get(keys[1])), 0.0)]
+    [
+        num(v.and_then(|o| o.get(keys[0])), 0.0),
+        num(v.and_then(|o| o.get(keys[1])), 0.0),
+    ]
 }
 
 /// What an entity class says about its screen.
@@ -164,22 +177,51 @@ struct Screen {
 
 /// The screen an entity class shows, `None` without a canvas.  The view is `_default`, else the layer's default view, else its
 /// first one (a commodity kiosk names none: `Attract`, `Open`); a sign's own canvas comes before its view's.
-fn class_screen(d: &Dcb, class: &str, placed: Option<usize>, resolve: &dyn Fn(Option<&Value>) -> Option<usize>) -> Option<Screen> {
-    let rec = d.record(*d.find_records(&format!("EntityClassDefinition.{class}"), true).first()?).ok()?;
-    let component = |name| d.record_components(&rec, &[name], 5).ok().and_then(|c| c.into_iter().next());
+fn class_screen(
+    d: &Dcb,
+    class: &str,
+    placed: Option<usize>,
+    resolve: &dyn Fn(Option<&Value>) -> Option<usize>,
+) -> Option<Screen> {
+    let rec = d
+        .record(
+            *d.find_records(&format!("EntityClassDefinition.{class}"), true)
+                .first()?,
+        )
+        .ok()?;
+    let component = |name| {
+        d.record_components(&rec, &[name], 5)
+            .ok()
+            .and_then(|c| c.into_iter().next())
+    };
     let comp = component(COMPONENT_NAME)?;
     let layers = comp.get("layers")?.as_list()?;
-    let layer = layers.iter().find(|l| text(l.get("layerName")) == MAIN_LAYER).or_else(|| layers.first())?;
+    let layer = layers
+        .iter()
+        .find(|l| text(l.get("layerName")) == MAIN_LAYER)
+        .or_else(|| layers.first())?;
     let views = layer.get("views").and_then(Value::as_list).unwrap_or(&[]);
     let view = views
         .iter()
         .find(|v| text(v.get("name")) == DEFAULT_VIEW)
-        .or_else(|| layer.get("defaultView").filter(|v| v.get("component").is_some()))
+        .or_else(|| {
+            layer
+                .get("defaultView")
+                .filter(|v| v.get("component").is_some())
+        })
         .or_else(|| views.first())?;
     let sign = component(SIGNAGE_COMPONENT).and_then(|c| resolve(c.get("defaultCanvas")));
-    let canvas = placed.or(sign).or_else(|| resolve(view.get("component")?.get("canvas")))?;
-    let states = component(STATE_COMPONENT).map(|m| States::of(&m)).unwrap_or_default();
-    Some(Screen { canvas, style: resolve(comp.get("defaultStyle")), states })
+    let canvas = placed
+        .or(sign)
+        .or_else(|| resolve(view.get("component")?.get("canvas")))?;
+    let states = component(STATE_COMPONENT)
+        .map(|m| States::of(&m))
+        .unwrap_or_default();
+    Some(Screen {
+        canvas,
+        style: resolve(comp.get("defaultStyle")),
+        states,
+    })
 }
 
 /// The states a class's state machine starts in, by state type.
@@ -194,13 +236,28 @@ struct States {
 impl States {
     fn of(machine: &Value) -> States {
         let mut out = States::default();
-        for t in machine.get("StateTypes").and_then(Value::as_list).unwrap_or(&[]) {
-            let (kind, Some(start)) = (text(t.get("StateTypeName")), t.get("DefaultState")) else { continue };
-            if let Some(tag) = start.get("uiBindingsTag").and_then(ref_guid).filter(|g| g.chars().any(|c| c != '0' && c != '-')) {
+        for t in machine
+            .get("StateTypes")
+            .and_then(Value::as_list)
+            .unwrap_or(&[])
+        {
+            let (kind, Some(start)) = (text(t.get("StateTypeName")), t.get("DefaultState")) else {
+                continue;
+            };
+            if let Some(tag) = start
+                .get("uiBindingsTag")
+                .and_then(ref_guid)
+                .filter(|g| g.chars().any(|c| c != '0' && c != '-'))
+            {
                 out.tags.insert(kind.to_ascii_lowercase(), tag.into());
             }
-            if text(t.get("bindingsMethod")) == METHOD_STATES && !text(start.get("StateName")).is_empty() {
-                out.names.insert(kind.to_ascii_lowercase(), text(start.get("StateName")).into());
+            if text(t.get("bindingsMethod")) == METHOD_STATES
+                && !text(start.get("StateName")).is_empty()
+            {
+                out.names.insert(
+                    kind.to_ascii_lowercase(),
+                    text(start.get("StateName")).into(),
+                );
             }
         }
         out
@@ -208,7 +265,14 @@ impl States {
 
     /// What a boolean binding input gives at the start, `None` when only the running game says.
     fn value(&self, input: &Value) -> Option<bool> {
-        let parts = || input.get("inputs").and_then(Value::as_list).unwrap_or(&[]).iter().map(|i| self.value(i));
+        let parts = || {
+            input
+                .get("inputs")
+                .and_then(Value::as_list)
+                .unwrap_or(&[])
+                .iter()
+                .map(|i| self.value(i))
+        };
         // `all` of the parts, or with `any` set any of them, unknown parts left open
         let joined = |any: bool| {
             let values: Vec<_> = parts().collect();
@@ -222,10 +286,21 @@ impl States {
             INPUT_TAG_SWITCH => {
                 let default = flag(input.get("defaultValue"), false);
                 // the canvases write the binding in either case
-                let key = text(input.get("input").and_then(|i| i.get("binding"))).to_ascii_lowercase();
-                let kind = key.split_once(TAG_BINDING.0).and_then(|(_, k)| k.strip_suffix(TAG_BINDING.1));
+                let key =
+                    text(input.get("input").and_then(|i| i.get("binding"))).to_ascii_lowercase();
+                let kind = key
+                    .split_once(TAG_BINDING.0)
+                    .and_then(|(_, k)| k.strip_suffix(TAG_BINDING.1));
                 let tag = kind.and_then(|k| self.tags.get(k));
-                let excepted = tag.is_some_and(|t| input.get("exceptions").and_then(Value::as_list).unwrap_or(&[]).iter().filter_map(ref_guid).any(|g| g == t));
+                let excepted = tag.is_some_and(|t| {
+                    input
+                        .get("exceptions")
+                        .and_then(Value::as_list)
+                        .unwrap_or(&[])
+                        .iter()
+                        .filter_map(ref_guid)
+                        .any(|g| g == t)
+                });
                 Some(default != excepted)
             }
             INPUT_INVERT => input.get("input").and_then(|i| self.value(i)).map(|v| !v),
@@ -237,7 +312,9 @@ impl States {
                     return Some(false);
                 }
                 let (kind, state) = binding.split_once(FLAG_BINDING)?.1.split_once('.')?;
-                self.names.get(&kind.to_ascii_lowercase()).map(|start| start.eq_ignore_ascii_case(state))
+                self.names
+                    .get(&kind.to_ascii_lowercase())
+                    .map(|start| start.eq_ignore_ascii_case(state))
             }
             _ => None,
         }
@@ -248,16 +325,33 @@ impl States {
     fn number(&self, input: &Value) -> Option<i64> {
         match input.as_obj()?.struct_name.as_str() {
             INPUT_NUMBER_OF_FLAG => {
-                let set = input.get("input").and_then(|i| self.value(i)).unwrap_or(false);
-                let (computed, fixed) = if set { ("inputTrue", "isTrue") } else { ("inputFalse", "isFalse") };
-                input.get(computed).and_then(|i| self.number(i)).or_else(|| input.get(fixed)?.as_f64().map(|n| n as i64))
+                let set = input
+                    .get("input")
+                    .and_then(|i| self.value(i))
+                    .unwrap_or(false);
+                let (computed, fixed) = if set {
+                    ("inputTrue", "isTrue")
+                } else {
+                    ("inputFalse", "isFalse")
+                };
+                input
+                    .get(computed)
+                    .and_then(|i| self.number(i))
+                    .or_else(|| input.get(fixed)?.as_f64().map(|n| n as i64))
             }
             // the sum of the two inputs, or of the one there is and the amount
             INPUT_ARITHMETIC if text(input.get("type")) == ADD => {
-                let side = |k: &str| input.get(k).filter(|i| i.as_obj().is_some()).map(|i| self.number(i));
+                let side = |k: &str| {
+                    input
+                        .get(k)
+                        .filter(|i| i.as_obj().is_some())
+                        .map(|i| self.number(i))
+                };
                 match (side("inputL"), side("inputR")) {
                     (Some(l), Some(r)) => l?.checked_add(r?),
-                    (Some(one), None) | (None, Some(one)) => one?.checked_add(input.get("amount")?.as_f64()? as i64),
+                    (Some(one), None) | (None, Some(one)) => {
+                        one?.checked_add(input.get("amount")?.as_f64()? as i64)
+                    }
                     (None, None) => None,
                 }
             }
@@ -272,8 +366,14 @@ impl States {
         }
         let n = self.number(input.get("input")?)?;
         let cases = input.get("values").and_then(Value::as_list).unwrap_or(&[]);
-        let case = cases.iter().find(|c| c.get("first").and_then(Value::as_f64) == Some(n as f64));
-        Some(text(case.map_or_else(|| input.get("defaultValue"), |c| c.get("second")))).filter(|k| !k.is_empty())
+        let case = cases
+            .iter()
+            .find(|c| c.get("first").and_then(Value::as_f64) == Some(n as f64));
+        Some(text(case.map_or_else(
+            || input.get("defaultValue"),
+            |c| c.get("second"),
+        )))
+        .filter(|k| !k.is_empty())
     }
 }
 
@@ -292,17 +392,28 @@ fn ref_guid(v: &Value) -> Option<&str> {
 
 /// The records by GUID, so that the many references of a canvas and its styles are not each searched through the whole database.
 fn guid_index(d: &Dcb) -> HashMap<String, usize> {
-    (0..d.n_rec).filter_map(|r| Some((guid_str(d.record_guid_bytes(r).ok()?), r))).collect()
+    (0..d.n_rec)
+        .filter_map(|r| Some((guid_str(d.record_guid_bytes(r).ok()?), r)))
+        .collect()
 }
 
 /// The palette of a style record: `PALETTE_ORDER` name -> colour.
 fn palette(d: &Dcb, style: usize) -> HashMap<&'static str, Rgba> {
     let mut out = HashMap::new();
-    let Some(list) = d.record(style).ok().and_then(|r| d.record_data(&r, 3).ok()) else { return out };
-    for (name, c) in PALETTE_ORDER.iter().zip(list.get("colorStyles").and_then(Value::as_list).unwrap_or(&[])) {
+    let Some(list) = d.record(style).ok().and_then(|r| d.record_data(&r, 3).ok()) else {
+        return out;
+    };
+    for (name, c) in PALETTE_ORDER.iter().zip(
+        list.get("colorStyles")
+            .and_then(Value::as_list)
+            .unwrap_or(&[]),
+    ) {
         let col = c.get("color");
         let ch = |k| num(col.and_then(|o| o.get(k)), PALETTE_COLOUR_MAX);
-        out.insert(*name, [ch("r"), ch("g"), ch("b"), ch("a") / PALETTE_COLOUR_MAX]);
+        out.insert(
+            *name,
+            [ch("r"), ch("g"), ch("b"), ch("a") / PALETTE_COLOUR_MAX],
+        );
     }
     out
 }
@@ -310,12 +421,31 @@ fn palette(d: &Dcb, style: usize) -> HashMap<&'static str, Rgba> {
 /// The style whose palette the canvas is drawn with, with its short name.  INFERRED: the first brand of the canvas named like
 /// `PREFERRED_BRAND`, else its first brand; a canvas with no brands takes its own `style`, else the first of its `defaultStyles`, else the
 /// style record `FALLBACK_STYLE`.
-fn pick_brand(d: &Dcb, canvas: &Value, resolve: &dyn Fn(Option<&Value>) -> Option<usize>) -> Option<(usize, String)> {
-    let brands: Vec<usize> = canvas.get("brandStyles").and_then(Value::as_list).unwrap_or(&[]).iter().filter_map(|b| resolve(b.get("brandIdentifier"))).collect();
-    let name = |i: usize| d.record_name(i).map(|n| n.rsplit('.').next().unwrap_or("").to_string()).unwrap_or_default();
+fn pick_brand(
+    d: &Dcb,
+    canvas: &Value,
+    resolve: &dyn Fn(Option<&Value>) -> Option<usize>,
+) -> Option<(usize, String)> {
+    let brands: Vec<usize> = canvas
+        .get("brandStyles")
+        .and_then(Value::as_list)
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|b| resolve(b.get("brandIdentifier")))
+        .collect();
+    let name = |i: usize| {
+        d.record_name(i)
+            .map(|n| n.rsplit('.').next().unwrap_or("").to_string())
+            .unwrap_or_default()
+    };
     let own = || {
-        let defaults = canvas.get("defaultStyles").and_then(Value::as_list).unwrap_or(&[]);
-        std::iter::once(canvas.get("style")).chain(defaults.iter().map(|s| Some(s.get("style").unwrap_or(s)))).find_map(resolve)
+        let defaults = canvas
+            .get("defaultStyles")
+            .and_then(Value::as_list)
+            .unwrap_or(&[]);
+        std::iter::once(canvas.get("style"))
+            .chain(defaults.iter().map(|s| Some(s.get("style").unwrap_or(s))))
+            .find_map(resolve)
     };
     let best = brands
         .iter()
@@ -349,8 +479,15 @@ pub(crate) fn colour_of(v: &Value, pal: &HashMap<&'static str, Rgba>) -> Option<
 }
 
 /// A size with the value and the behaviour a style gave, each in place of the widget's own, and fixed sizes scaled.
-fn size_of(v: Option<&Value>, value: Option<&Value>, behaviour: Option<&Value>, scale: f64) -> Json {
-    let m = behaviour.and_then(Value::as_str).unwrap_or_else(|| text(v.and_then(|o| o.get("behavior"))));
+fn size_of(
+    v: Option<&Value>,
+    value: Option<&Value>,
+    behaviour: Option<&Value>,
+    scale: f64,
+) -> Json {
+    let m = behaviour
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| text(v.and_then(|o| o.get("behavior"))));
     let n = num(value.or_else(|| v.and_then(|o| o.get("value"))), 0.0);
     json!({"v": if m == "Fixed" { n * scale } else { n }, "m": m})
 }
@@ -373,19 +510,37 @@ pub fn recolour_svg(svg: &str, colour: impl Fn(&str) -> Option<Rgba>) -> Option<
     let mut changed = false;
     let out = shape.replace_all(svg, |m: &regex::Captures| {
         let (tag, percent) = (&m[0], m[2].parse::<f64>().unwrap_or(PERCENT));
-        let Some(c) = colour(&m[1]) else { return tag.to_string() };
+        let Some(c) = colour(&m[1]) else {
+            return tag.to_string();
+        };
         changed = true;
         // what the shape paints stays what it painted: its line only when it has no fill
-        let paints = |name: &str| attribute.captures_iter(tag).find(|a| &a[1] == name).map(|a| a[2] != *NO_PAINT);
-        let (fill, stroke) = (paints("fill") != Some(false), paints("stroke") == Some(true));
+        let paints = |name: &str| {
+            attribute
+                .captures_iter(tag)
+                .find(|a| &a[1] == name)
+                .map(|a| a[2] != *NO_PAINT)
+        };
+        let (fill, stroke) = (
+            paints("fill") != Some(false),
+            paints("stroke") == Some(true),
+        );
         let rgb = format!("rgb({},{},{})", c[0].round(), c[1].round(), c[2].round());
         let opacity = c[3] * percent / PERCENT;
-        let mut paint = if fill { format!(r#" fill="{rgb}" fill-opacity="{opacity}""#) } else { format!(r#" fill="{NO_PAINT}""#) };
+        let mut paint = if fill {
+            format!(r#" fill="{rgb}" fill-opacity="{opacity}""#)
+        } else {
+            format!(r#" fill="{NO_PAINT}""#)
+        };
         if stroke {
             paint.push_str(&format!(r#" stroke="{rgb}" stroke-opacity="{opacity}""#));
         }
         let bare = attribute.replace_all(tag, "");
-        let end = if bare.ends_with("/>") { bare.len() - 2 } else { bare.len() - 1 };
+        let end = if bare.ends_with("/>") {
+            bare.len() - 2
+        } else {
+            bare.len() - 1
+        };
         format!("{}{paint}{}", &bare[..end], &bare[end..])
     });
     changed.then(|| out.into_owned())
@@ -396,7 +551,12 @@ pub fn recolour_svg(svg: &str, colour: impl Fn(&str) -> Option<Rgba>) -> Option<
 pub(crate) fn with_limits(mut size: Json, sizing: Option<&Value>, axis: &str, scale: f64) -> Json {
     for (field, bound) in [("min", "Min"), ("max", "Max")] {
         if sizing.and_then(|s| s.get(&format!("enable{bound}{axis}"))) == Some(&Value::Bool(true)) {
-            size[field] = size_of(sizing.and_then(|s| s.get(&format!("{field}{axis}"))), None, None, scale);
+            size[field] = size_of(
+                sizing.and_then(|s| s.get(&format!("{field}{axis}"))),
+                None,
+                None,
+                scale,
+            );
         }
     }
     size
@@ -415,7 +575,9 @@ struct Face<'a> {
 /// The object a pointer or an element of a class array names, with `depth` more levels of its own pointers read; other values as they are.
 fn read(d: &Dcb, v: &Value, depth: usize) -> Option<Value> {
     match v {
-        Value::Strong(s, i) | Value::Weak(s, i) | Value::ClassRef(s, i) if *s != NULL_INDEX => d.read_instance(*s as usize, *i as usize, 0, depth).ok(),
+        Value::Strong(s, i) | Value::Weak(s, i) | Value::ClassRef(s, i) if *s != NULL_INDEX => {
+            d.read_instance(*s as usize, *i as usize, 0, depth).ok()
+        }
         v => Some(v.clone()),
     }
 }
@@ -423,7 +585,9 @@ fn read(d: &Dcb, v: &Value, depth: usize) -> Option<Value> {
 /// Whether one condition holds for the widget `face`, whose parents are in `all`.
 fn holds(d: &Dcb, c: &Value, face: &Face, all: &[Face]) -> bool {
     let Some(c) = read(d, c, 1) else { return false };
-    let Some(name) = c.as_obj().map(|o| o.struct_name.as_str()) else { return false };
+    let Some(name) = c.as_obj().map(|o| o.struct_name.as_str()) else {
+        return false;
+    };
     let has = |v: Option<&Value>| v.and_then(ref_guid).is_some_and(|g| face.tags.contains(&g));
     let list = |k: &str| c.get(k).and_then(Value::as_list).unwrap_or(&[]).to_vec();
     let all_of = |conditions: &[Value], f: &Face| conditions.iter().all(|x| holds(d, x, f, all));
@@ -433,7 +597,10 @@ fn holds(d: &Dcb, c: &Value, face: &Face, all: &[Face]) -> bool {
         "AllOfTag" => list("tags").iter().all(|t| has(Some(t))),
         "Type" => text(c.get("type")) == face.kind.strip_prefix("Widget").unwrap_or(face.kind),
         "AnyOfCondition" => list("conditions").iter().any(|x| holds(d, x, face, all)),
-        "Parent" => face.parent.and_then(|p| all.get(p)).is_some_and(|p| all_of(&list("conditions"), p)),
+        "Parent" => face
+            .parent
+            .and_then(|p| all.get(p))
+            .is_some_and(|p| all_of(&list("conditions"), p)),
         "Ancestor" => {
             let (conditions, breaks) = (list("conditions"), list("breakConditions"));
             let mut at = face.parent;
@@ -477,8 +644,12 @@ pub(crate) fn enumerated_field(typed: &Value) -> Option<(&'static str, &Value)> 
 
 /// Puts what one modifier sets into `out`, under its field's name.
 fn apply(d: &Dcb, modifier: &Value, out: &mut Given) {
-    let Some(m) = read(d, modifier, 3) else { return };
-    let Some(name) = m.as_obj().map(|o| o.struct_name.as_str()) else { return };
+    let Some(m) = read(d, modifier, 3) else {
+        return;
+    };
+    let Some(name) = m.as_obj().map(|o| o.struct_name.as_str()) else {
+        return;
+    };
     match name.strip_prefix(MODIFIER_PREFIX).unwrap_or(name) {
         "Boolean" | "Number" | "String" | "Localization" => {
             if let Some(v) = m.get("value") {
@@ -492,7 +663,9 @@ fn apply(d: &Dcb, modifier: &Value, out: &mut Given) {
         }
         // the field is itself the typed value: its struct says which field it is
         "Enumerated" | "RecordRef" => {
-            let Some(f) = m.get("field").and_then(|f| read(d, f, 2)) else { return };
+            let Some(f) = m.get("field").and_then(|f| read(d, f, 2)) else {
+                return;
+            };
             if let Some((field, v)) = enumerated_field(&f) {
                 out.insert(field.to_string(), v.clone());
             }
@@ -502,9 +675,19 @@ fn apply(d: &Dcb, modifier: &Value, out: &mut Given) {
 }
 
 /// The style entries of the brand's styles in a canvas, as (condition lists, modifiers).
-fn style_entries(d: &Dcb, canvas: &Value, brand: usize, resolve: &dyn Fn(Option<&Value>) -> Option<usize>) -> Vec<(Vec<Value>, Vec<Value>)> {
-    let brands = canvas.get("brandStyles").and_then(Value::as_list).unwrap_or(&[]);
-    let chosen = brands.iter().find(|b| resolve(b.get("brandIdentifier")) == Some(brand));
+fn style_entries(
+    d: &Dcb,
+    canvas: &Value,
+    brand: usize,
+    resolve: &dyn Fn(Option<&Value>) -> Option<usize>,
+) -> Vec<(Vec<Value>, Vec<Value>)> {
+    let brands = canvas
+        .get("brandStyles")
+        .and_then(Value::as_list)
+        .unwrap_or(&[]);
+    let chosen = brands
+        .iter()
+        .find(|b| resolve(b.get("brandIdentifier")) == Some(brand));
     let list = |v: &Value, k: &str| v.get(k).and_then(Value::as_list).unwrap_or(&[]).to_vec();
     chosen
         .map(|b| list(b, "entries"))
@@ -533,17 +716,31 @@ fn styled(d: &Dcb, entries: &[(Vec<Value>, Vec<Value>)], face: &Face, all: &[Fac
 
 /// A label or caption of a Component widget: key, both texts, style name and upper-case flag.
 fn label_of(props: Option<&Value>, key_field: &str, loc: TextOf) -> Json {
-    let Some(p) = props.filter(|p| flag(p.get("show"), true)) else { return Json::Null };
+    let Some(p) = props.filter(|p| flag(p.get("show"), true)) else {
+        return Json::Null;
+    };
     let key = text(p.get(key_field));
     // a key that game code fills at run time, or the key of no text, shows nothing by default
-    let texts = if key.is_empty() || key == PLACEHOLDER_KEY { None } else { loc(key) };
+    let texts = if key.is_empty() || key == PLACEHOLDER_KEY {
+        None
+    } else {
+        loc(key)
+    };
     let [en, es] = texts.unwrap_or_default();
     json!({"key": key, "en": en, "es": es, "style": text(p.get("style")), "upper": text(p.get("caseModifier")) == "Upper"})
 }
 
 /// A label or caption left to the game (a placeholder) with the text a switch picks at the start, in the label's own style.
-fn picked(mut label: Json, widget: Option<(u32, u32)>, part: &'static str, keys: &HashMap<((u32, u32), &'static str), String>, loc: TextOf) -> Json {
-    let key = widget.and_then(|w| keys.get(&(w, part))).filter(|_| label["key"] == PLACEHOLDER_KEY);
+fn picked(
+    mut label: Json,
+    widget: Option<(u32, u32)>,
+    part: &'static str,
+    keys: &HashMap<((u32, u32), &'static str), String>,
+    loc: TextOf,
+) -> Json {
+    let key = widget
+        .and_then(|w| keys.get(&(w, part)))
+        .filter(|_| label["key"] == PLACEHOLDER_KEY);
     if let Some(key) = key {
         let [en, es] = loc(key).unwrap_or_default();
         label["key"] = json!(key);
@@ -555,7 +752,11 @@ fn picked(mut label: Json, widget: Option<(u32, u32)>, part: &'static str, keys:
 
 /// A text of its own (a `Text` widget, or one a style gives): its key, both texts and upper-case flag.
 fn text_of_widget(key: &str, upper: bool, loc: TextOf) -> Json {
-    let [en, es] = if key.is_empty() || key == PLACEHOLDER_KEY { [String::new(), String::new()] } else { loc(key).unwrap_or_default() };
+    let [en, es] = if key.is_empty() || key == PLACEHOLDER_KEY {
+        [String::new(), String::new()]
+    } else {
+        loc(key).unwrap_or_default()
+    };
     json!({"key": key, "en": en, "es": es, "style": "", "upper": upper})
 }
 
@@ -576,11 +777,20 @@ fn lettering(o: &mut Map<String, Json>, colour: Option<Rgba>, align: &str, size:
 fn default_active(d: &Dcb, ops: &[Value], states: &States) -> HashMap<(u32, u32), Option<bool>> {
     let mut out = HashMap::new();
     for op in ops {
-        if op.as_obj().map(|o| o.struct_name.as_str()) != Some("BuildingBlocks_BindingsBooleanField") || text(op.get("field")) != "IsActive" {
+        if op.as_obj().map(|o| o.struct_name.as_str())
+            != Some("BuildingBlocks_BindingsBooleanField")
+            || text(op.get("field")) != "IsActive"
+        {
             continue;
         }
-        let (Some(Value::Weak(ws, wi) | Value::Strong(ws, wi)), Some(input)) = (op.get("widget"), op.get("input")) else { continue };
-        let Ok(input) = d.deref(input.clone(), 0, BINDING_DEPTH) else { continue };
+        let (Some(Value::Weak(ws, wi) | Value::Strong(ws, wi)), Some(input)) =
+            (op.get("widget"), op.get("input"))
+        else {
+            continue;
+        };
+        let Ok(input) = d.deref(input.clone(), 0, BINDING_DEPTH) else {
+            continue;
+        };
         out.insert((*ws, *wi), states.value(&input));
     }
     out
@@ -595,14 +805,19 @@ const INPUT_STRING_VARIABLE: &str = "BuildingBlocks_BindingsStringVariable";
 
 /// The key a text variable is read under, `None` for any other input or a variable with no key.
 fn variable_key(input: &Value) -> Option<&str> {
-    let variable = matches!(input.as_obj().map(|o| o.struct_name.as_str()), Some(INPUT_LOCALIZED_VARIABLE | INPUT_STRING_VARIABLE));
+    let variable = matches!(
+        input.as_obj().map(|o| o.struct_name.as_str()),
+        Some(INPUT_LOCALIZED_VARIABLE | INPUT_STRING_VARIABLE)
+    );
     Some(text(input.get("binding"))).filter(|k| variable && !k.is_empty())
 }
 
 /// The share of its cycle in which an animation with these (moment 0 to 1, alpha) keyframes shows its widget: the alpha runs
 /// straight from one keyframe to the next and holds before the first and after the last.
 fn shown_share(keys: &[(f64, f64)]) -> f64 {
-    let (Some(first), Some(last)) = (keys.first(), keys.last()) else { return 1.0 };
+    let (Some(first), Some(last)) = (keys.first(), keys.last()) else {
+        return 1.0;
+    };
     let span = |from: f64, to: f64, a: f64, b: f64| {
         let len = (to - from).max(0.0);
         match (a > SHOWN_ALPHA, b > SHOWN_ALPHA) {
@@ -614,7 +829,10 @@ fn shown_share(keys: &[(f64, f64)]) -> f64 {
             }
         }
     };
-    let between: f64 = keys.windows(2).map(|k| span(k[0].0, k[1].0, k[0].1, k[1].1)).sum();
+    let between: f64 = keys
+        .windows(2)
+        .map(|k| span(k[0].0, k[1].0, k[0].1, k[1].1))
+        .sum();
     span(0.0, first.0, first.1, first.1) + between + span(last.0, 1.0, last.1, last.1)
 }
 
@@ -629,25 +847,44 @@ struct Looping {
 
 fn looping(d: &Dcb, widget: &Value) -> Option<Looping> {
     let read = |v: Option<&Value>| v.and_then(|v| d.deref(v.clone(), 0, 4).ok());
-    let animation = read(widget.get("animation")).filter(|a| flag(a.get("loopIndefinitely"), false))?;
+    let animation =
+        read(widget.get("animation")).filter(|a| flag(a.get("loopIndefinitely"), false))?;
     let timeline = read(animation.get("animationTimeline"))?;
     let mut keys = vec![];
-    for k in timeline.get("keyframes").and_then(Value::as_list).unwrap_or(&[]) {
+    for k in timeline
+        .get("keyframes")
+        .and_then(Value::as_list)
+        .unwrap_or(&[])
+    {
         let Some(k) = read(Some(k)) else { continue };
         for m in k.get("modifiers").and_then(Value::as_list).unwrap_or(&[]) {
             let Some(m) = read(Some(m)) else { continue };
             let m = read(m.get("modifier")).unwrap_or(m);
-            keys.push((num(k.get("percent"), 0.0), text(m.get("field")).to_string(), m));
+            keys.push((
+                num(k.get("percent"), 0.0),
+                text(m.get("field")).to_string(),
+                m,
+            ));
         }
     }
     keys.sort_by(|a, b| a.0.total_cmp(&b.0));
-    Some(Looping { duration: num(animation.get("duration"), 0.0), delay: num(animation.get("delay"), 0.0), alternate: text(animation.get("direction")) == ALTERNATE, keys })
+    Some(Looping {
+        duration: num(animation.get("duration"), 0.0),
+        delay: num(animation.get("delay"), 0.0),
+        alternate: text(animation.get("direction")) == ALTERNATE,
+        keys,
+    })
 }
 
 /// Whether the widget is only seen in passing: its looping animation hides it for most of the cycle (a ripple, a flash).  INFERRED:
 /// the still picture of a screen leaves such a widget out, and shows every other one as authored.
 fn passing(animation: Option<&Looping>) -> bool {
-    let keys: Vec<(f64, f64)> = animation.map_or(&[][..], |a| &a.keys).iter().filter(|k| k.1 == "Alpha").map(|k| (k.0, num(k.2.get("value"), 1.0))).collect();
+    let keys: Vec<(f64, f64)> = animation
+        .map_or(&[][..], |a| &a.keys)
+        .iter()
+        .filter(|k| k.1 == "Alpha")
+        .map(|k| (k.0, num(k.2.get("value"), 1.0)))
+        .collect();
     shown_share(&keys) < PASSING_SHARE
 }
 
@@ -662,7 +899,11 @@ struct Base {
 
 /// The animation as the painter reads it: a track of (moment, value) per animated property; `None` when no field it animates is one
 /// the painter moves.  Places and turns are given as what they add to the widget's still value (a place is the sum of two fields).
-fn animation_json(a: &Looping, base: &Base, colour: &dyn Fn(&Value) -> Option<Rgba>) -> Option<Json> {
+fn animation_json(
+    a: &Looping,
+    base: &Base,
+    colour: &dyn Fn(&Value) -> Option<Rgba>,
+) -> Option<Json> {
     let mut tracks: Map<String, Json> = Map::new();
     for (at, field, m) in &a.keys {
         let n = || m.get("value").and_then(Value::as_f64);
@@ -677,8 +918,14 @@ fn animation_json(a: &Looping, base: &Base, colour: &dyn Fn(&Value) -> Option<Rg
             "SizeY" => ("height", size(1).map(Json::from)),
             "PosX" => ("posX", n().map(|v| json!((v - base.pos[0]) * base.scale))),
             "PosY" => ("posY", n().map(|v| json!((v - base.pos[1]) * base.scale))),
-            "PosXOffset" => ("offsetX", n().map(|v| json!((v - base.offset[0]) * base.scale))),
-            "PosYOffset" => ("offsetY", n().map(|v| json!((v - base.offset[1]) * base.scale))),
+            "PosXOffset" => (
+                "offsetX",
+                n().map(|v| json!((v - base.offset[0]) * base.scale)),
+            ),
+            "PosYOffset" => (
+                "offsetY",
+                n().map(|v| json!((v - base.offset[1]) * base.scale)),
+            ),
             "OrientationZ" => ("turn", n().map(|v| json!(v - base.turn))),
             "Progress" => ("progress", n().map(Json::from)),
             "FillColor" => ("color", m.get("color").and_then(colour).map(|c| json!(c))),
@@ -708,7 +955,11 @@ const FRAME_STATE: &str = "Master_Corners";
 /// * a terminal with a login shows the login, not every state it can be in at once.
 fn drop_other_states(widgets: &mut [Json]) {
     let named = |w: &Json, name: &str| w["name"] == name && w["active"] == true;
-    let draws = |w: &Json| w["active"] == true && (w.get("image").is_some() || w["label"]["en"].as_str().is_some_and(|t| !t.is_empty()));
+    let draws = |w: &Json| {
+        w["active"] == true
+            && (w.get("image").is_some()
+                || w["label"]["en"].as_str().is_some_and(|t| !t.is_empty()))
+    };
     let under = |widgets: &[Json], mut i: usize, top: usize| {
         for _ in 0..widgets.len() {
             match widgets[i]["parent"].as_u64() {
@@ -719,10 +970,18 @@ fn drop_other_states(widgets: &mut [Json]) {
         }
         false
     };
-    let mut off: Vec<usize> = (0..widgets.len()).filter(|&i| widgets[i]["kind"] == WIDGET_TEXT && named(&widgets[i], ERROR_TEXT)).collect();
-    for (a, holder) in widgets.iter().enumerate().filter(|(_, w)| named(w, ATTRACT_ANIMATION)) {
+    let mut off: Vec<usize> = (0..widgets.len())
+        .filter(|&i| widgets[i]["kind"] == WIDGET_TEXT && named(&widgets[i], ERROR_TEXT))
+        .collect();
+    for (a, holder) in widgets
+        .iter()
+        .enumerate()
+        .filter(|(_, w)| named(w, ATTRACT_ANIMATION))
+    {
         if (0..widgets.len()).any(|i| draws(&widgets[i]) && under(widgets, i, a)) {
-            off.extend((0..widgets.len()).filter(|&i| named(&widgets[i], STILL_BASE) && widgets[i]["parent"] == holder["parent"]));
+            off.extend((0..widgets.len()).filter(|&i| {
+                named(&widgets[i], STILL_BASE) && widgets[i]["parent"] == holder["parent"]
+            }));
         }
     }
     if widgets.iter().any(|w| named(w, LOGIN_STATE)) {
@@ -739,8 +998,20 @@ fn drop_other_states(widgets: &mut [Json]) {
 /// A text field that says what a plain text beside it (of the same parent) already says is not drawn (INFERRED: attract screens
 /// hold the same prompt as both, which would be written twice over each other).
 fn drop_doubled_texts(widgets: &mut [Json]) {
-    let said = |w: &Json, kind: &str| (w["kind"] == kind && w["active"] == true).then(|| w["label"]["key"].as_str().filter(|k| !k.is_empty() && *k != PLACEHOLDER_KEY).map(|k| (w["parent"].as_i64(), k.to_string()))).flatten();
-    let texts: Vec<_> = widgets.iter().filter_map(|w| said(w, WIDGET_TEXT)).collect();
+    let said = |w: &Json, kind: &str| {
+        (w["kind"] == kind && w["active"] == true)
+            .then(|| {
+                w["label"]["key"]
+                    .as_str()
+                    .filter(|k| !k.is_empty() && *k != PLACEHOLDER_KEY)
+                    .map(|k| (w["parent"].as_i64(), k.to_string()))
+            })
+            .flatten()
+    };
+    let texts: Vec<_> = widgets
+        .iter()
+        .filter_map(|w| said(w, WIDGET_TEXT))
+        .collect();
     for w in widgets.iter_mut() {
         if said(w, WIDGET_TEXT_FIELD).is_some_and(|field| texts.contains(&field)) {
             w["active"] = json!(false);
@@ -756,14 +1027,20 @@ fn text_bindings(d: &Dcb, ops: &[Value]) -> HashMap<(u32, u32), Map<String, Json
     let mut out: HashMap<(u32, u32), Map<String, Json>> = HashMap::new();
     for_text_params(d, ops, 1, |widget, part, input| {
         if let Some(key) = variable_key(input) {
-            out.entry(widget).or_default().insert(part.into(), json!(key));
+            out.entry(widget)
+                .or_default()
+                .insert(part.into(), json!(key));
         }
     });
     out
 }
 
 /// The text keys the switches of a canvas pick at the start for the labels and captions, by widget pointer and part.
-fn switched_texts(d: &Dcb, ops: &[Value], states: &States) -> HashMap<((u32, u32), &'static str), String> {
+fn switched_texts(
+    d: &Dcb,
+    ops: &[Value],
+    states: &States,
+) -> HashMap<((u32, u32), &'static str), String> {
     let mut out = HashMap::new();
     for_text_params(d, ops, SWITCH_DEPTH, |widget, part, input| {
         if let Some(key) = states.switched_text(input) {
@@ -774,7 +1051,12 @@ fn switched_texts(d: &Dcb, ops: &[Value], states: &States) -> HashMap<((u32, u32
 }
 
 /// Calls `f` for every binding of a label's or a caption's text, with the widget pointer, the part and the input read `depth` deep.
-fn for_text_params(d: &Dcb, ops: &[Value], depth: usize, mut f: impl FnMut((u32, u32), &'static str, &Value)) {
+fn for_text_params(
+    d: &Dcb,
+    ops: &[Value],
+    depth: usize,
+    mut f: impl FnMut((u32, u32), &'static str, &Value),
+) {
     for op in ops {
         let name = op.as_obj().map(|o| o.struct_name.as_str());
         if name != Some(OP_LOCALIZED_FIELD) && name != Some(OP_STRING_FIELD) {
@@ -785,8 +1067,14 @@ fn for_text_params(d: &Dcb, ops: &[Value], depth: usize, mut f: impl FnMut((u32,
             FIELD_CAPTION_PARAM => "caption",
             _ => continue,
         };
-        let (Some(Value::Weak(ws, wi) | Value::Strong(ws, wi)), Some(input)) = (op.get("widget"), op.get("input")) else { continue };
-        let Ok(input) = d.deref(input.clone(), 0, depth) else { continue };
+        let (Some(Value::Weak(ws, wi) | Value::Strong(ws, wi)), Some(input)) =
+            (op.get("widget"), op.get("input"))
+        else {
+            continue;
+        };
+        let Ok(input) = d.deref(input.clone(), 0, depth) else {
+            continue;
+        };
         f((*ws, *wi), part, &input);
     }
 }
@@ -804,10 +1092,21 @@ struct Reader<'a> {
 impl Reader<'_> {
     /// Appends the widgets of a canvas in scene order to `out`; the top-level ones get `under` as parent, and fixed sizes, places
     /// and text sizes are multiplied by `scale`.
-    fn widgets(&self, canvas: &Value, ids: &[Value], under: i64, scale: f64, depth: usize, out: &mut Vec<Json>) {
+    fn widgets(
+        &self,
+        canvas: &Value,
+        ids: &[Value],
+        under: i64,
+        scale: f64,
+        depth: usize,
+        out: &mut Vec<Json>,
+    ) {
         let (d, pal, loc) = (self.d, self.pal, self.loc);
         let items = canvas.get("scene").and_then(Value::as_list).unwrap_or(&[]);
-        let ops = canvas.get("operations").and_then(Value::as_list).unwrap_or(&[]);
+        let ops = canvas
+            .get("operations")
+            .and_then(Value::as_list)
+            .unwrap_or(&[]);
         let switched = default_active(d, ops, self.states);
         let bound = text_bindings(d, ops);
         let switched_keys = switched_texts(d, ops, self.states);
@@ -821,16 +1120,32 @@ impl Reader<'_> {
             .iter()
             .map(|w| {
                 let st = w.as_obj().map_or("", |o| o.struct_name.as_str());
-                let tags = w.get("styleTags").and_then(Value::as_list).unwrap_or(&[]).iter().filter_map(ref_guid).collect();
+                let tags = w
+                    .get("styleTags")
+                    .and_then(Value::as_list)
+                    .unwrap_or(&[])
+                    .iter()
+                    .filter_map(ref_guid)
+                    .collect();
                 let parent = w.get("parent").and_then(|p| match p {
-                    Value::Weak(s, i) | Value::Strong(s, i) if *s != NULL_INDEX => pos_of(&Value::Strong(*s, *i)),
+                    Value::Weak(s, i) | Value::Strong(s, i) if *s != NULL_INDEX => {
+                        pos_of(&Value::Strong(*s, *i))
+                    }
                     _ => None,
                 });
-                Face { kind: st.strip_prefix(CANVAS_STRUCT_PREFIX).unwrap_or(st), tags, parent }
+                Face {
+                    kind: st.strip_prefix(CANVAS_STRUCT_PREFIX).unwrap_or(st),
+                    tags,
+                    parent,
+                }
             })
             .collect();
         let debugging = debug_holders(items, &faces);
-        let open = |n: usize| ids.get(n).and_then(key_of).is_some_and(|k| switched.get(&k) == Some(&None));
+        let open = |n: usize| {
+            ids.get(n)
+                .and_then(key_of)
+                .is_some_and(|k| switched.get(&k) == Some(&None))
+        };
         let choices = alternatives(items, &faces, open);
         let base = out.len();
         let mut nested: Vec<(usize, usize, f64, f64)> = vec![];
@@ -848,25 +1163,55 @@ impl Reader<'_> {
             // a widget a run-time state switches is taken to be off where it is a text or in a nested canvas (INFERRED: the idle screen
             // is in no such state), and as authored otherwise
             let authored = || flag(got("IsActive").or_else(|| w.get("isActive")), true);
-            let switched_on = match ids.get(n).and_then(key_of).and_then(|k| switched.get(&k).copied()) {
+            let switched_on = match ids
+                .get(n)
+                .and_then(key_of)
+                .and_then(|k| switched.get(&k).copied())
+            {
                 Some(Some(value)) => value,
-                Some(None) if depth > 0 || kind == WIDGET_TEXT || kind == WIDGET_TEXT_FIELD => false,
+                Some(None) if depth > 0 || kind == WIDGET_TEXT || kind == WIDGET_TEXT_FIELD => {
+                    false
+                }
                 _ => authored(),
             };
             let animation = looping(d, w);
             let passes = passing(animation.as_ref());
             // a list's row template hangs under a widget the scene does not list
-            let template = face.parent.is_none() && matches!(w.get("parent"), Some(Value::Weak(s, _) | Value::Strong(s, _)) if *s != NULL_INDEX);
+            let template = face.parent.is_none()
+                && matches!(w.get("parent"), Some(Value::Weak(s, _) | Value::Strong(s, _)) if *s != NULL_INDEX);
             let exported = flag(w.get("exportNode"), true);
-            let helper = is_helper(text(w.get("name")), exported) || !exported && debugging.contains(&n);
+            let helper =
+                is_helper(text(w.get("name")), exported) || !exported && debugging.contains(&n);
             let switched_on = switched_on && !template && !helper && !choices.contains(&n);
             let active = switched_on && !passes;
-            let flex = d.deref(w.get("layoutPolicy").cloned().unwrap_or(Value::Null), 0, 1).ok().filter(|f| !text(f.get("direction")).is_empty());
-            let item = d.deref(w.get("layoutPolicyItem").cloned().unwrap_or(Value::Null), 0, 1).ok().filter(|i| i.as_obj().is_some());
-            let (grow, shrink) = item.map_or((0.0, 0.0), |i| (num(i.get("growProportion"), 0.0), num(i.get("shrinkProportion"), 0.0)));
-            let bg = w.get("background").filter(|b| flag(got("EnableBackground").or_else(|| b.get("enable")), false));
+            let flex = d
+                .deref(w.get("layoutPolicy").cloned().unwrap_or(Value::Null), 0, 1)
+                .ok()
+                .filter(|f| !text(f.get("direction")).is_empty());
+            let item = d
+                .deref(
+                    w.get("layoutPolicyItem").cloned().unwrap_or(Value::Null),
+                    0,
+                    1,
+                )
+                .ok()
+                .filter(|i| i.as_obj().is_some());
+            let (grow, shrink) = item.map_or((0.0, 0.0), |i| {
+                (
+                    num(i.get("growProportion"), 0.0),
+                    num(i.get("shrinkProportion"), 0.0),
+                )
+            });
+            let bg = w
+                .get("background")
+                .filter(|b| flag(got("EnableBackground").or_else(|| b.get("enable")), false));
             let pad = w.get("padding");
-            let at = |part: &str, axis: &str, name: &str| num(got(name).or_else(|| w.get(part).and_then(|p| p.get(axis))), 0.0);
+            let at = |part: &str, axis: &str, name: &str| {
+                num(
+                    got(name).or_else(|| w.get(part).and_then(|p| p.get(axis))),
+                    0.0,
+                )
+            };
             let mut o = Map::new();
             o.insert("kind".into(), json!(kind));
             o.insert("name".into(), json!(text(w.get("name"))));
@@ -877,47 +1222,108 @@ impl Reader<'_> {
                 o.insert("passing".into(), json!(true));
             }
             // the body background fills its parent whatever size the data gives it (INFERRED: it is given 64 x 64, and whole layouts hang under it)
-            let fill = (kind == WIDGET_BODY || holds_a_larger_box(items, &faces, n) && got("SizeX").or(got("SizeY")).is_none()).then(|| json!({"v": 1.0, "m": "Percent"}));
-            let sized = |axis: &str, key: &str, value: &str, behaviour: &str| with_limits(size_of(sizing.and_then(|s| s.get(key)), got(value), got(behaviour), scale), sizing, axis, scale);
-            o.insert("w".into(), fill.clone().unwrap_or_else(|| sized("Width", "width", "SizeX", "WidthBehavior")));
-            o.insert("h".into(), fill.unwrap_or_else(|| sized("Height", "height", "SizeY", "HeightBehavior")));
-            o.insert("pad".into(), json!(["top", "right", "bottom", "left"].map(|k| num(pad.and_then(|p| p.get(k)), 0.0) * scale)));
+            let fill = (kind == WIDGET_BODY
+                || holds_a_larger_box(items, &faces, n) && got("SizeX").or(got("SizeY")).is_none())
+            .then(|| json!({"v": 1.0, "m": "Percent"}));
+            let sized = |axis: &str, key: &str, value: &str, behaviour: &str| {
+                with_limits(
+                    size_of(
+                        sizing.and_then(|s| s.get(key)),
+                        got(value),
+                        got(behaviour),
+                        scale,
+                    ),
+                    sizing,
+                    axis,
+                    scale,
+                )
+            };
+            o.insert(
+                "w".into(),
+                fill.clone()
+                    .unwrap_or_else(|| sized("Width", "width", "SizeX", "WidthBehavior")),
+            );
+            o.insert(
+                "h".into(),
+                fill.unwrap_or_else(|| sized("Height", "height", "SizeY", "HeightBehavior")),
+            );
+            o.insert(
+                "pad".into(),
+                json!(["top", "right", "bottom", "left"]
+                    .map(|k| num(pad.and_then(|p| p.get(k)), 0.0) * scale)),
+            );
             o.insert("anchor".into(), json!(vec_of(w.get("anchor"), ["x", "y"])));
             o.insert("pivot".into(), json!(vec_of(w.get("pivot"), ["x", "y"])));
-            o.insert("pos".into(), json!([("x", "PosX", "PosXOffset"), ("y", "PosY", "PosYOffset")].map(|(a, p, q)| (at("position", a, p) + at("positionOffset", a, q)) * scale)));
-            let stretch = [("x", "ScaleX"), ("y", "ScaleY")].map(|(a, p)| num(got(p).or_else(|| w.get("scale").and_then(|s| s.get(a))), 1.0));
+            o.insert(
+                "pos".into(),
+                json!([("x", "PosX", "PosXOffset"), ("y", "PosY", "PosYOffset")]
+                    .map(|(a, p, q)| (at("position", a, p) + at("positionOffset", a, q)) * scale)),
+            );
+            let stretch = [("x", "ScaleX"), ("y", "ScaleY")].map(|(a, p)| {
+                num(
+                    got(p).or_else(|| w.get("scale").and_then(|s| s.get(a))),
+                    1.0,
+                )
+            });
             if stretch != [1.0, 1.0] {
                 o.insert("scale".into(), json!(stretch));
             }
-            let turn: f64 = ["orientation", "orientationOffset"].iter().map(|k| num(w.get(k).and_then(|o| o.get("z")), 0.0)).sum();
+            let turn: f64 = ["orientation", "orientationOffset"]
+                .iter()
+                .map(|k| num(w.get(k).and_then(|o| o.get("z")), 0.0))
+                .sum();
             if turn != 0.0 {
                 o.insert("rot".into(), json!(turn));
             }
             o.insert("layer".into(), json!(num(w.get("layer"), 0.0)));
-            o.insert("alpha".into(), json!(num(got("Alpha").or_else(|| w.get("alpha")), 1.0)));
+            o.insert(
+                "alpha".into(),
+                json!(num(got("Alpha").or_else(|| w.get("alpha")), 1.0)),
+            );
             o.insert("inLayout".into(), json!(flag(w.get("affectsLayout"), true)));
             o.insert("grow".into(), json!(grow));
             o.insert("shrink".into(), json!(shrink));
-            o.insert("flex".into(), flex.map_or(Json::Null, |f| flex_json(&f, scale, true)));
+            o.insert(
+                "flex".into(),
+                flex.map_or(Json::Null, |f| flex_json(&f, scale, true)),
+            );
             // a widget with renderer None draws no background
-            o.insert("bg".into(), bg.filter(|_| text(w.get("rendererType")) != "None").and_then(|b| colour(d, b.get("color"), pal)).map_or(Json::Null, |c| json!(c)));
+            o.insert(
+                "bg".into(),
+                bg.filter(|_| text(w.get("rendererType")) != "None")
+                    .and_then(|b| colour(d, b.get("color"), pal))
+                    .map_or(Json::Null, |c| json!(c)),
+            );
             let tint = colour(d, got("FillColor").or_else(|| w.get("color")), pal);
             let upper = |own: Option<&Value>| text(got("CaseModifier").or(own)) == "Upper";
             if let Some(animation) = animation.as_ref().filter(|_| switched_on) {
                 let base = Base {
-                    pos: ["x", "y"].map(|a| at("position", a, if a == "x" { "PosX" } else { "PosY" })),
-                    offset: ["x", "y"].map(|a| at("positionOffset", a, if a == "x" { "PosXOffset" } else { "PosYOffset" })),
+                    pos: ["x", "y"]
+                        .map(|a| at("position", a, if a == "x" { "PosX" } else { "PosY" })),
+                    offset: ["x", "y"].map(|a| {
+                        at(
+                            "positionOffset",
+                            a,
+                            if a == "x" { "PosXOffset" } else { "PosYOffset" },
+                        )
+                    }),
                     turn: num(w.get("orientation").and_then(|o| o.get("z")), 0.0),
                     fixed: ["w", "h"].map(|k| o[k]["m"] == "Fixed"),
                     scale,
                 };
-                if let Some(moving) = animation_json(animation, &base, &|c| colour_of(&d.deref(c.clone(), 0, 2).ok()?, pal)) {
+                if let Some(moving) = animation_json(animation, &base, &|c| {
+                    colour_of(&d.deref(c.clone(), 0, 2).ok()?, pal)
+                }) {
                     o.insert("anim".into(), moving);
                 }
             }
             match kind {
                 WIDGET_IMAGE | WIDGET_SHAPE => {
-                    let (field, set) = if kind == WIDGET_IMAGE { ("imagePath", "ImagePath") } else { ("svgPath", "SvgPath") };
+                    let (field, set) = if kind == WIDGET_IMAGE {
+                        ("imagePath", "ImagePath")
+                    } else {
+                        ("svgPath", "SvgPath")
+                    };
                     let path = text(got(set).or_else(|| w.get(field)));
                     if !path.is_empty() {
                         o.insert("image".into(), json!(path));
@@ -926,40 +1332,93 @@ impl Reader<'_> {
                     if !path.is_empty() && kind == WIDGET_SHAPE {
                         // a shape keeps its proportions, and one with a colour other than white is painted in it
                         o.insert("contain".into(), json!(true));
-                        if let Some(c) = tint.filter(|c| c[..3].iter().any(|&x| x < PALETTE_COLOUR_MAX)) {
+                        if let Some(c) =
+                            tint.filter(|c| c[..3].iter().any(|&x| x < PALETTE_COLOUR_MAX))
+                        {
                             o.insert("color".into(), json!([c[0], c[1], c[2], 1.0]));
                         }
                     }
                 }
                 WIDGET_CIRCLE => {
-                    let part = |on: &str, field: &str| flag(w.get(on), false).then(|| colour(d, w.get(field), pal)).flatten();
+                    let part = |on: &str, field: &str| {
+                        flag(w.get(on), false)
+                            .then(|| colour(d, w.get(field), pal))
+                            .flatten()
+                    };
                     o.insert("circle".into(), json!({"fill": part("doFill", "fillColor"), "stroke": part("doStroke", "strokeColor"), "width": num(w.get("strokeWidth"), 1.0) * scale}));
                 }
                 WIDGET_TEXT => {
                     let px = num(got("FontSize").or_else(|| w.get("fontSize")), 0.0) * scale;
-                    o.insert("label".into(), text_of_widget(text(got("Text").or_else(|| w.get("locString"))), upper(w.get("caseModifier")), loc));
+                    o.insert(
+                        "label".into(),
+                        text_of_widget(
+                            text(got("Text").or_else(|| w.get("locString"))),
+                            upper(w.get("caseModifier")),
+                            loc,
+                        ),
+                    );
                     lettering(&mut o, tint, text(w.get("textAlignment")), px);
                 }
                 WIDGET_TEXT_FIELD => {
                     // the field's own text is a widget the data does not list: a style reaches it as a `Text` whose parent is the field
-                    let mut with_self: Vec<Face> = faces.iter().map(|f| Face { kind: f.kind, tags: f.tags.clone(), parent: f.parent }).collect();
-                    with_self.push(Face { kind: TEXT_TYPE, tags: vec![], parent: Some(n) });
-                    let inner = with_self.last().map(|f| styled(d, &entries, f, &with_self)).unwrap_or_default();
+                    let mut with_self: Vec<Face> = faces
+                        .iter()
+                        .map(|f| Face {
+                            kind: f.kind,
+                            tags: f.tags.clone(),
+                            parent: f.parent,
+                        })
+                        .collect();
+                    with_self.push(Face {
+                        kind: TEXT_TYPE,
+                        tags: vec![],
+                        parent: Some(n),
+                    });
+                    let inner = with_self
+                        .last()
+                        .map(|f| styled(d, &entries, f, &with_self))
+                        .unwrap_or_default();
                     let props = w.get("labelProperties");
-                    let key = text(inner.get("Text").or_else(|| got("Text")).or_else(|| props.and_then(|p| p.get("label"))));
+                    let key = text(
+                        inner
+                            .get("Text")
+                            .or_else(|| got("Text"))
+                            .or_else(|| props.and_then(|p| p.get("label"))),
+                    );
                     let mut label = label_of(props, "label", loc);
                     if !label.is_null() {
-                        let up = text(inner.get("CaseModifier").or_else(|| props.and_then(|p| p.get("caseModifier")))) == "Upper";
+                        let up = text(
+                            inner
+                                .get("CaseModifier")
+                                .or_else(|| props.and_then(|p| p.get("caseModifier"))),
+                        ) == "Upper";
                         let mut own = text_of_widget(key, up, loc);
                         own["style"] = label["style"].take();
                         label = own;
                     }
                     o.insert("label".into(), label);
-                    lettering(&mut o, tint, text(w.get("textAlignment")), num(inner.get("FontSize"), 0.0) * scale);
+                    lettering(
+                        &mut o,
+                        tint,
+                        text(w.get("textAlignment")),
+                        num(inner.get("FontSize"), 0.0) * scale,
+                    );
                 }
                 LABEL_PAIR => {
-                    let label = picked(label_of(w.get("labelProperties"), "label", loc), ids.get(n).and_then(key_of), "label", &switched_keys, loc);
-                    let caption = picked(label_of(w.get("captionProperties"), "caption", loc), ids.get(n).and_then(key_of), "caption", &switched_keys, loc);
+                    let label = picked(
+                        label_of(w.get("labelProperties"), "label", loc),
+                        ids.get(n).and_then(key_of),
+                        "label",
+                        &switched_keys,
+                        loc,
+                    );
+                    let caption = picked(
+                        label_of(w.get("captionProperties"), "caption", loc),
+                        ids.get(n).and_then(key_of),
+                        "caption",
+                        &switched_keys,
+                        loc,
+                    );
                     // a bound text fills a label that has none of its own (a placeholder), it never replaces a text the canvas gives
                     let binds: Map<String, Json> = ids
                         .get(n)
@@ -967,7 +1426,14 @@ impl Reader<'_> {
                         .and_then(|k| bound.get(&k))
                         .into_iter()
                         .flatten()
-                        .filter(|(part, _)| (if part.as_str() == "label" { &label } else { &caption })["key"] == PLACEHOLDER_KEY)
+                        .filter(|(part, _)| {
+                            (if part.as_str() == "label" {
+                                &label
+                            } else {
+                                &caption
+                            })["key"]
+                                == PLACEHOLDER_KEY
+                        })
                         .map(|(p, k)| (p.clone(), k.clone()))
                         .collect();
                     if !binds.is_empty() {
@@ -978,12 +1444,27 @@ impl Reader<'_> {
                 }
                 k if k.starts_with(BUTTON_PREFIX) => {
                     let label = label_of(w.get("labelProperties"), "label", loc);
-                    o.insert("label".into(), picked(label, ids.get(n).and_then(key_of), "label", &switched_keys, loc));
+                    o.insert(
+                        "label".into(),
+                        picked(
+                            label,
+                            ids.get(n).and_then(key_of),
+                            "label",
+                            &switched_keys,
+                            loc,
+                        ),
+                    );
                 }
                 WIDGET_CANVAS if (active || passes && switched_on) && depth < MAX_CANVAS_DEPTH => {
                     if let Some(sub) = (self.resolve)(got("canvas").or_else(|| w.get("canvas"))) {
                         let width = sizing.and_then(|s| s.get("width"));
-                        let slot = (text(width.and_then(|v| v.get("behavior"))) == "Fixed").then(|| num(got("SizeX").or_else(|| width.and_then(|v| v.get("value"))), 0.0));
+                        let slot =
+                            (text(width.and_then(|v| v.get("behavior"))) == "Fixed").then(|| {
+                                num(
+                                    got("SizeX").or_else(|| width.and_then(|v| v.get("value"))),
+                                    0.0,
+                                )
+                            });
                         nested.push((base + n, sub, slot.unwrap_or(0.0), scale));
                     }
                 }
@@ -993,14 +1474,23 @@ impl Reader<'_> {
         }
         // the nested canvases after all of this one's widgets, so that the parents above stay the positions in this list
         for (parent, rec_index, slot, scale) in nested {
-            let name = d.record_name(rec_index).map(|n| n.into_owned()).unwrap_or_default();
+            let name = d
+                .record_name(rec_index)
+                .map(|n| n.into_owned())
+                .unwrap_or_default();
             if HIDDEN_CANVASES.iter().any(|h| name.contains(h)) {
                 continue;
             }
-            let Some((canvas, ids)) = read_canvas(d, rec_index) else { continue };
+            let Some((canvas, ids)) = read_canvas(d, rec_index) else {
+                continue;
+            };
             let width = num(canvas.get("size").and_then(|s| s.get("x")), 0.0);
             // a canvas in a box of a fixed width is scaled to it
-            let inner = if slot > 0.0 && width > 0.0 { scale * slot / width } else { scale };
+            let inner = if slot > 0.0 && width > 0.0 {
+                scale * slot / width
+            } else {
+                scale
+            };
             self.widgets(&canvas, &ids, parent as i64, inner, depth + 1, out);
         }
     }
@@ -1017,7 +1507,9 @@ fn is_helper(name: &str, exported: bool) -> bool {
 fn debug_holders(items: &[Value], faces: &[Face]) -> HashSet<usize> {
     let mut out = HashSet::new();
     for (n, w) in items.iter().enumerate() {
-        let key = w.get("locString").or_else(|| w.get("labelProperties").and_then(|p| p.get("label")));
+        let key = w
+            .get("locString")
+            .or_else(|| w.get("labelProperties").and_then(|p| p.get("label")));
         if !text(key).to_ascii_lowercase().contains(DEBUG_KEY) {
             continue;
         }
@@ -1038,12 +1530,26 @@ fn alternatives(items: &[Value], faces: &[Face], open: impl Fn(usize) -> bool) -
     let mut sheets: HashMap<String, Vec<usize>> = HashMap::new();
     for (n, w) in items.iter().enumerate().filter(|(n, _)| open(*n)) {
         let image = text(w.get("imagePath"));
-        let size = ["width", "height"].map(|k| num(w.get("sizing").and_then(|s| s.get(k)).and_then(|v| v.get("value")), 0.0));
+        let size = ["width", "height"].map(|k| {
+            num(
+                w.get("sizing")
+                    .and_then(|s| s.get(k))
+                    .and_then(|v| v.get("value")),
+                0.0,
+            )
+        });
         if !image.is_empty() {
-            sheets.entry(format!("{:?}{size:?}{image}", faces[n].parent)).or_default().push(n);
+            sheets
+                .entry(format!("{:?}{size:?}{image}", faces[n].parent))
+                .or_default()
+                .push(n);
         }
     }
-    sheets.into_values().filter(|p| p.len() > 1).flatten().collect()
+    sheets
+        .into_values()
+        .filter(|p| p.len() > 1)
+        .flatten()
+        .collect()
 }
 
 /// Whether widget `n` is a plain box left at a new widget's size, in the corner, that holds a fixed box larger than itself: a layout
@@ -1051,15 +1557,20 @@ fn alternatives(items: &[Value], faces: &[Face], open: impl Fn(usize) -> bool) -
 fn holds_a_larger_box(items: &[Value], faces: &[Face], n: usize) -> bool {
     let sized = |w: &Value, key: &str| {
         let size = w.get("sizing").and_then(|s| s.get(key));
-        (text(size.and_then(|v| v.get("behavior"))) == "Fixed").then(|| num(size.and_then(|v| v.get("value")), 0.0))
+        (text(size.and_then(|v| v.get("behavior"))) == "Fixed")
+            .then(|| num(size.and_then(|v| v.get("value")), 0.0))
     };
     let both = |w: &Value| Some([sized(w, "width")?, sized(w, "height")?]);
     let w = &items[n];
-    let in_corner = ["anchor", "pivot", "position", "positionOffset"].iter().all(|k| vec_of(w.get(k), ["x", "y"]) == [0.0, 0.0]);
+    let in_corner = ["anchor", "pivot", "position", "positionOffset"]
+        .iter()
+        .all(|k| vec_of(w.get(k), ["x", "y"]) == [0.0, 0.0]);
     faces[n].kind == WIDGET_DISPLAY
         && in_corner
         && both(w) == Some([NEW_WIDGET_SIZE; 2])
-        && items.iter().zip(faces).any(|(c, f)| f.parent == Some(n) && both(c).is_some_and(|s| s.iter().all(|&v| v > NEW_WIDGET_SIZE)))
+        && items.iter().zip(faces).any(|(c, f)| {
+            f.parent == Some(n) && both(c).is_some_and(|s| s.iter().all(|&v| v > NEW_WIDGET_SIZE))
+        })
 }
 
 /// Whether anything of the widgets is drawn: a picture, a text, a circle, a fill or a border, on an active widget under active ones.
@@ -1079,7 +1590,9 @@ fn draws_something(widgets: &[Json]) -> bool {
     };
     let said = |w: &Json, k: &str| w[k]["en"].as_str().is_some_and(|t| !t.is_empty());
     widgets.iter().enumerate().any(|(i, w)| {
-        let marked = ["image", "circle"].iter().any(|k| w.get(k).is_some()) || !w["bg"].is_null() || !w["border"].is_null();
+        let marked = ["image", "circle"].iter().any(|k| w.get(k).is_some())
+            || !w["bg"].is_null()
+            || !w["border"].is_null();
         (marked || said(w, "label") || said(w, "caption") || w.get("bind").is_some()) && shown(i)
     })
 }
@@ -1093,8 +1606,22 @@ const COPIED: u32 = u32::MAX - 1;
 /// The most widgets a canvas has with its clones copied out: clones inside their own target would never end.
 const MAX_CLONED_WIDGETS: usize = 4096;
 /// What a clone says of its own; the rest is its target's.
-const CLONE_FIELDS: [&str; 14] =
-    ["animation", "name", "parent", "isActive", "position", "positionOffset", "orientation", "orientationOffset", "scale", "anchor", "pivot", "layer", "alpha", "affectsLayout"];
+const CLONE_FIELDS: [&str; 14] = [
+    "animation",
+    "name",
+    "parent",
+    "isActive",
+    "position",
+    "positionOffset",
+    "orientation",
+    "orientationOffset",
+    "scale",
+    "anchor",
+    "pivot",
+    "layer",
+    "alpha",
+    "affectsLayout",
+];
 /// The lists a clone adds to its target's.
 const CLONE_LISTS: [&str; 2] = ["styleTags", "inlineStyles"];
 
@@ -1114,23 +1641,34 @@ fn set_field(o: &mut Obj, name: &str, value: Value) {
 
 /// Whether a clone has a size of its own, not the one the editor gives a new widget.
 fn sized_itself(clone: &Value) -> bool {
-    let Some(sizing) = clone.get("sizing") else { return false };
+    let Some(sizing) = clone.get("sizing") else {
+        return false;
+    };
     ["width", "height"].iter().any(|axis| {
-        sizing.get(axis).is_some_and(|a| num(a.get("value"), NEW_WIDGET_SIZE) != NEW_WIDGET_SIZE || !matches!(text(a.get("behavior")), "" | "Fixed"))
+        sizing.get(axis).is_some_and(|a| {
+            num(a.get("value"), NEW_WIDGET_SIZE) != NEW_WIDGET_SIZE
+                || !matches!(text(a.get("behavior")), "" | "Fixed")
+        })
     })
 }
 
 /// The widget a clone stands for: its target at the clone's place, with the clone's size where it has one.  INFERRED: the records
 /// give a clone its place, and mostly the size of a new widget where the copy is to have its target's.
 fn as_clone(target: &Value, clone: &Value) -> Value {
-    let Some(mut out) = target.as_obj().cloned() else { return clone.clone() };
+    let Some(mut out) = target.as_obj().cloned() else {
+        return clone.clone();
+    };
     for name in CLONE_FIELDS {
         if let Some(v) = clone.get(name) {
             set_field(&mut out, name, v.clone());
         }
     }
     for name in CLONE_LISTS {
-        let both: Vec<Value> = [target, clone].iter().flat_map(|w| w.get(name).and_then(Value::as_list).unwrap_or(&[])).cloned().collect();
+        let both: Vec<Value> = [target, clone]
+            .iter()
+            .flat_map(|w| w.get(name).and_then(Value::as_list).unwrap_or(&[]))
+            .cloned()
+            .collect();
         set_field(&mut out, name, Value::List(both));
     }
     if let Some(sizing) = clone.get("sizing").filter(|_| sized_itself(clone)) {
@@ -1141,8 +1679,18 @@ fn as_clone(target: &Value, clone: &Value) -> Value {
 
 /// The widgets of a scene with every clone of a library widget made into a copy of it, and that widget's children copied under it
 /// (after the scene's own widgets), with their pointers.  Any other clone stays as it is.
-fn with_clones(scene: &[Value], ids: &[Value], library: &[Value], library_ids: &[Value]) -> (Vec<Value>, Vec<Value>) {
-    let all: Vec<(&Value, Option<(u32, u32)>)> = scene.iter().zip(ids).chain(library.iter().zip(library_ids)).map(|(w, id)| (w, pointer_of(Some(id)))).collect();
+fn with_clones(
+    scene: &[Value],
+    ids: &[Value],
+    library: &[Value],
+    library_ids: &[Value],
+) -> (Vec<Value>, Vec<Value>) {
+    let all: Vec<(&Value, Option<(u32, u32)>)> = scene
+        .iter()
+        .zip(ids)
+        .chain(library.iter().zip(library_ids))
+        .map(|(w, id)| (w, pointer_of(Some(id))))
+        .collect();
     let mut kids: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
     for (n, (w, _)) in all.iter().enumerate() {
         if let Some(parent) = pointer_of(w.get("parent")) {
@@ -1153,8 +1701,14 @@ fn with_clones(scene: &[Value], ids: &[Value], library: &[Value], library_ids: &
     let (mut out, mut out_ids) = (scene.to_vec(), ids.to_vec());
     let (mut n, mut made) = (0, 0);
     while n < out.len() {
-        let target = is_clone(&out[n]).then(|| pointer_of(out[n].get("target"))).flatten();
-        let Some(&(widget, Some(source))) = target.and_then(|t| all.get(scene.len().min(ids.len())..)?.iter().find(|(_, id)| *id == Some(t))) else {
+        let target = is_clone(&out[n])
+            .then(|| pointer_of(out[n].get("target")))
+            .flatten();
+        let Some(&(widget, Some(source))) = target.and_then(|t| {
+            all.get(scene.len().min(ids.len())..)?
+                .iter()
+                .find(|(_, id)| *id == Some(t))
+        }) else {
             n += 1;
             continue;
         };
@@ -1166,7 +1720,9 @@ fn with_clones(scene: &[Value], ids: &[Value], library: &[Value], library_ids: &
                     break;
                 }
                 let (child, id) = all[k];
-                let (Some(mut copy), Some((s, i))) = (child.as_obj().cloned(), to) else { continue };
+                let (Some(mut copy), Some((s, i))) = (child.as_obj().cloned(), to) else {
+                    continue;
+                };
                 set_field(&mut copy, "parent", Value::Weak(s, i));
                 if let Some(id) = id {
                     under.push((id, Some((COPIED, made))));
@@ -1190,19 +1746,31 @@ fn read_canvas(d: &Dcb, rec_index: usize) -> Option<(Value, Vec<Value>)> {
     let canvas = d.record_data(&rec, 1).ok()?;
     let top = d.record_data(&rec, 0).ok()?;
     let list = |v: &Value, key: &str| v.get(key).and_then(Value::as_list).unwrap_or(&[]).to_vec();
-    let (scene, ids) = with_clones(&list(&canvas, "scene"), &list(&top, "scene"), &list(&canvas, "library"), &list(&top, "library"));
+    let (scene, ids) = with_clones(
+        &list(&canvas, "scene"),
+        &list(&top, "scene"),
+        &list(&canvas, "library"),
+        &list(&top, "library"),
+    );
     let mut canvas = canvas.as_obj()?.clone();
     set_field(&mut canvas, "scene", Value::List(scene));
     Some((Value::Obj(canvas), ids))
 }
 
 /// The sub-canvas of a canvas that shows a screen nobody uses, when it has one.
-fn attract_of(d: &Dcb, canvas: &Value, resolve: &dyn Fn(Option<&Value>) -> Option<usize>) -> Option<usize> {
+fn attract_of(
+    d: &Dcb,
+    canvas: &Value,
+    resolve: &dyn Fn(Option<&Value>) -> Option<usize>,
+) -> Option<usize> {
     canvas
         .get("scene")
         .and_then(Value::as_list)?
         .iter()
-        .filter(|w| w.as_obj().is_some_and(|o| o.struct_name.ends_with(WIDGET_CANVAS)))
+        .filter(|w| {
+            w.as_obj()
+                .is_some_and(|o| o.struct_name.ends_with(WIDGET_CANVAS))
+        })
         .filter_map(|w| resolve(w.get("canvas")))
         .find(|&r| d.record_name(r).is_ok_and(|n| n.contains(ATTRACT_NAME)))
 }
@@ -1223,17 +1791,34 @@ pub fn screen_key(class: String, canvas: Option<&str>, style: Option<&str>) -> S
 
 /// The default picture of the class's canvas as JSON (see the module doc), `None` when the class has no canvas.
 pub fn canvas_json(d: &Dcb, key: &str, loc: TextOf) -> Option<Json> {
-    let (class, own) = key.split_once(STYLE_MARK).map_or((key, None), |(c, g)| (c, Some(g)));
-    let (class, placed) = class.split_once(CANVAS_MARK).map_or((class, None), |(c, g)| (c, Some(g)));
+    let (class, own) = key
+        .split_once(STYLE_MARK)
+        .map_or((key, None), |(c, g)| (c, Some(g)));
+    let (class, placed) = class
+        .split_once(CANVAS_MARK)
+        .map_or((class, None), |(c, g)| (c, Some(g)));
     let guids = guid_index(d);
     let resolve = |v: Option<&Value>| v.and_then(ref_guid).and_then(|g| guids.get(g).copied());
-    let screen = class_screen(d, class, placed.and_then(|g| guids.get(g).copied()), &resolve)?;
+    let screen = class_screen(
+        d,
+        class,
+        placed.and_then(|g| guids.get(g).copied()),
+        &resolve,
+    )?;
     let mut rec_index = screen.canvas;
     let style = own.and_then(|g| guids.get(g).copied()).or(screen.style);
     let (mut canvas, mut ids) = read_canvas(d, rec_index)?;
     // the brand is the class's own style, else one picked from the canvas the class names
     let (brand_rec, brand) = match style {
-        Some(s) => (s, d.record_name(s).ok()?.rsplit('.').next().unwrap_or("").to_string()),
+        Some(s) => (
+            s,
+            d.record_name(s)
+                .ok()?
+                .rsplit('.')
+                .next()
+                .unwrap_or("")
+                .to_string(),
+        ),
         None => pick_brand(d, &canvas, &resolve)?,
     };
     if let Some(sub) = attract_of(d, &canvas, &resolve) {
@@ -1241,9 +1826,20 @@ pub fn canvas_json(d: &Dcb, key: &str, loc: TextOf) -> Option<Json> {
     }
     let pal = palette(d, brand_rec);
     let size = canvas.get("size");
-    let colours: Map<String, Json> = PALETTE_ORDER.iter().filter_map(|n| pal.get(n).map(|c| (n.to_string(), json!(c)))).collect();
+    let colours: Map<String, Json> = PALETTE_ORDER
+        .iter()
+        .filter_map(|n| pal.get(n).map(|c| (n.to_string(), json!(c))))
+        .collect();
     let mut widgets = vec![];
-    Reader { d, pal: &pal, loc, brand: brand_rec, resolve: &resolve, states: &screen.states }.widgets(&canvas, &ids, -1, 1.0, 0, &mut widgets);
+    Reader {
+        d,
+        pal: &pal,
+        loc,
+        brand: brand_rec,
+        resolve: &resolve,
+        states: &screen.states,
+    }
+    .widgets(&canvas, &ids, -1, 1.0, 0, &mut widgets);
     drop_doubled_texts(&mut widgets);
     drop_other_states(&mut widgets);
     if !draws_something(&widgets) {
@@ -1275,77 +1871,184 @@ pub(crate) mod tests {
 
     #[test]
     fn a_flex_layout_says_how_its_lines_break() {
-        let f = Value::Obj(Obj { struct_name: "Flex".into(), fields: [("direction", "Row"), ("wrap", "Wrap")].map(|(k, v)| (k.into(), Value::Str(v.into()))).into() });
+        let f = Value::Obj(Obj {
+            struct_name: "Flex".into(),
+            fields: [("direction", "Row"), ("wrap", "Wrap")]
+                .map(|(k, v)| (k.into(), Value::Str(v.into())))
+                .into(),
+        });
         assert_eq!(flex_json(&f, 1.0, true)["wrap"], "Wrap");
         assert_eq!(flex_json(&f, 1.0, false)["wrap"], "");
     }
 
     #[test]
     fn a_typed_modifier_value_says_which_field_it_writes() {
-        let typed = |name: &str| Value::Obj(Obj { struct_name: name.into(), fields: vec![("value".into(), Value::Str("Fixed".into()))] });
-        for (name, field) in [("X_WidthBehavior", "WidthBehavior"), ("X_HeightBehavior", "HeightBehavior"), ("X_SvgScalingBehavior", "SvgScalingBehavior")] {
-            assert_eq!(enumerated_field(&typed(name)).map(|(f, v)| (f, v.as_str())), Some((field, Some("Fixed"))), "{name}");
+        let typed = |name: &str| {
+            Value::Obj(Obj {
+                struct_name: name.into(),
+                fields: vec![("value".into(), Value::Str("Fixed".into()))],
+            })
+        };
+        for (name, field) in [
+            ("X_WidthBehavior", "WidthBehavior"),
+            ("X_HeightBehavior", "HeightBehavior"),
+            ("X_SvgScalingBehavior", "SvgScalingBehavior"),
+        ] {
+            assert_eq!(
+                enumerated_field(&typed(name)).map(|(f, v)| (f, v.as_str())),
+                Some((field, Some("Fixed"))),
+                "{name}"
+            );
         }
         assert!(enumerated_field(&typed("X_Other")).is_none());
     }
 
     #[test]
     fn a_clone_is_a_copy_of_its_target_with_its_children() {
-        let obj = |kind: &str, fields: Vec<(&str, Value)>| Value::Obj(Obj { struct_name: kind.into(), fields: fields.into_iter().map(|(k, v)| (k.into(), v)).collect() });
+        let obj = |kind: &str, fields: Vec<(&str, Value)>| {
+            Value::Obj(Obj {
+                struct_name: kind.into(),
+                fields: fields.into_iter().map(|(k, v)| (k.into(), v)).collect(),
+            })
+        };
         let size = |v: f64| {
-            let axis = || obj("V", vec![("value", Value::Float(v)), ("behavior", Value::Str("Fixed".into()))]);
+            let axis = || {
+                obj(
+                    "V",
+                    vec![
+                        ("value", Value::Float(v)),
+                        ("behavior", Value::Str("Fixed".into())),
+                    ],
+                )
+            };
             obj("Size", vec![("width", axis()), ("height", axis())])
         };
         let name = |n: &str| ("name", Value::Str(n.into()));
         let scene = [
             obj("Display", vec![name("Screen")]),
-            obj("BuildingBlocks_WidgetClone", vec![name("Copy"), ("parent", Value::Weak(1, 0)), ("target", Value::Weak(1, 9)), ("sizing", size(NEW_WIDGET_SIZE))]),
+            obj(
+                "BuildingBlocks_WidgetClone",
+                vec![
+                    name("Copy"),
+                    ("parent", Value::Weak(1, 0)),
+                    ("target", Value::Weak(1, 9)),
+                    ("sizing", size(NEW_WIDGET_SIZE)),
+                ],
+            ),
         ];
         let library = [obj("Panel", vec![name("Panel"), ("sizing", size(1920.0))])];
         let child = obj("Text", vec![name("Caption"), ("parent", Value::Weak(1, 9))]);
-        let (out, ids) = with_clones(&[scene[0].clone(), scene[1].clone(), child], &[Value::Strong(1, 0), Value::Strong(1, 1), Value::Strong(1, 2)], &library, &[Value::Strong(1, 9)]);
+        let (out, ids) = with_clones(
+            &[scene[0].clone(), scene[1].clone(), child],
+            &[
+                Value::Strong(1, 0),
+                Value::Strong(1, 1),
+                Value::Strong(1, 2),
+            ],
+            &library,
+            &[Value::Strong(1, 9)],
+        );
         assert_eq!(out.len(), 4);
         assert_eq!(ids.len(), 4);
         let copy = out[1].as_obj().unwrap();
-        assert_eq!((copy.struct_name.as_str(), text(copy.get("name"))), ("Panel", "Copy"));
-        assert_eq!(num(copy.get("sizing").and_then(|s| s.get("width")).and_then(|w| w.get("value")), 0.0), 1920.0);
+        assert_eq!(
+            (copy.struct_name.as_str(), text(copy.get("name"))),
+            ("Panel", "Copy")
+        );
+        assert_eq!(
+            num(
+                copy.get("sizing")
+                    .and_then(|s| s.get("width"))
+                    .and_then(|w| w.get("value")),
+                0.0
+            ),
+            1920.0
+        );
         assert_eq!(pointer_of(out[3].get("parent")), Some((1, 1)));
         assert_eq!(text(out[3].get("name")), "Caption");
     }
 
     #[test]
     fn a_clone_of_a_widget_of_the_scene_stays_a_clone() {
-        let obj = |kind: &str, fields: Vec<(&str, Value)>| Value::Obj(Obj { struct_name: kind.into(), fields: fields.into_iter().map(|(k, v)| (k.into(), v)).collect() });
-        let scene = [obj("Image", vec![]), obj(WIDGET_CLONE, vec![("target", Value::Weak(1, 0))])];
-        let (out, _) = with_clones(&scene, &[Value::Strong(1, 0), Value::Strong(1, 1)], &[], &[]);
+        let obj = |kind: &str, fields: Vec<(&str, Value)>| {
+            Value::Obj(Obj {
+                struct_name: kind.into(),
+                fields: fields.into_iter().map(|(k, v)| (k.into(), v)).collect(),
+            })
+        };
+        let scene = [
+            obj("Image", vec![]),
+            obj(WIDGET_CLONE, vec![("target", Value::Weak(1, 0))]),
+        ];
+        let (out, _) = with_clones(
+            &scene,
+            &[Value::Strong(1, 0), Value::Strong(1, 1)],
+            &[],
+            &[],
+        );
         assert_eq!(out.len(), 2);
         assert_eq!(out[1].as_obj().unwrap().struct_name, WIDGET_CLONE);
     }
 
     #[test]
     fn a_brands_own_attract_animation_replaces_the_plain_still_picture() {
-        let mut with = [widget(STILL_BASE, -1, false), widget(ATTRACT_ANIMATION, -1, false), widget("Picture", 1, true)];
+        let mut with = [
+            widget(STILL_BASE, -1, false),
+            widget(ATTRACT_ANIMATION, -1, false),
+            widget("Picture", 1, true),
+        ];
         drop_other_states(&mut with);
         assert_eq!(with[0]["active"], false);
-        let mut empty = [widget(STILL_BASE, -1, false), widget(ATTRACT_ANIMATION, -1, false), widget("Holder", 1, false)];
+        let mut empty = [
+            widget(STILL_BASE, -1, false),
+            widget(ATTRACT_ANIMATION, -1, false),
+            widget("Holder", 1, false),
+        ];
         drop_other_states(&mut empty);
         assert_eq!(empty[0]["active"], true);
     }
 
     #[test]
     fn a_login_terminal_waits_at_its_login() {
-        let mut w = [widget(LOGIN_STATE, -1, false), widget("Master_InfoScreen", -1, false), widget(FRAME_STATE, -1, false)];
+        let mut w = [
+            widget(LOGIN_STATE, -1, false),
+            widget("Master_InfoScreen", -1, false),
+            widget(FRAME_STATE, -1, false),
+        ];
         drop_other_states(&mut w);
         assert_eq!(w.map(|w| w["active"] == true), [true, false, true]);
     }
 
     #[test]
     fn an_animation_gives_a_track_per_property() {
-        let number = |v: f64| Value::Obj(p4k_formats::dcb::Obj { struct_name: "BuildingBlocks_FieldModifierNumber".into(), fields: vec![("value".into(), Value::Float(v))] });
-        let a = Looping { duration: 2.0, delay: 0.0, alternate: false, keys: vec![(0.0, "PosX".into(), number(10.0)), (1.0, "Alpha".into(), number(0.5)), (1.0, "Unknown".into(), number(1.0))] };
-        let base = Base { pos: [4.0, 0.0], offset: [0.0, 0.0], turn: 0.0, fixed: [true, true], scale: 2.0 };
+        let number = |v: f64| {
+            Value::Obj(p4k_formats::dcb::Obj {
+                struct_name: "BuildingBlocks_FieldModifierNumber".into(),
+                fields: vec![("value".into(), Value::Float(v))],
+            })
+        };
+        let a = Looping {
+            duration: 2.0,
+            delay: 0.0,
+            alternate: false,
+            keys: vec![
+                (0.0, "PosX".into(), number(10.0)),
+                (1.0, "Alpha".into(), number(0.5)),
+                (1.0, "Unknown".into(), number(1.0)),
+            ],
+        };
+        let base = Base {
+            pos: [4.0, 0.0],
+            offset: [0.0, 0.0],
+            turn: 0.0,
+            fixed: [true, true],
+            scale: 2.0,
+        };
         let got = animation_json(&a, &base, &|_| None).unwrap();
-        assert_eq!(got["tracks"], json!({"posX": [[0.0, 12.0]], "alpha": [[1.0, 0.5]]}));
+        assert_eq!(
+            got["tracks"],
+            json!({"posX": [[0.0, 12.0]], "alpha": [[1.0, 0.5]]})
+        );
     }
 
     #[test]
@@ -1358,7 +2061,11 @@ pub(crate) mod tests {
     #[test]
     fn a_prompt_said_twice_is_written_once() {
         let widget = |kind: &str, parent: i64| json!({"kind": kind, "parent": parent, "active": true, "label": {"key": "@a"}});
-        let mut all = [widget(WIDGET_TEXT, 1), widget(WIDGET_TEXT_FIELD, 1), widget(WIDGET_TEXT_FIELD, 2)];
+        let mut all = [
+            widget(WIDGET_TEXT, 1),
+            widget(WIDGET_TEXT_FIELD, 1),
+            widget(WIDGET_TEXT_FIELD, 2),
+        ];
         drop_doubled_texts(&mut all);
         assert_eq!(all.map(|w| w["active"] == true), [true, false, true]);
     }
@@ -1366,7 +2073,10 @@ pub(crate) mod tests {
     #[test]
     fn a_screen_of_an_entity_with_a_canvas_or_style_of_its_own_has_a_key_of_its_own() {
         assert_eq!(screen_key("Kiosk".into(), None, Some("a-b")), "Kiosk@a-b");
-        assert_eq!(screen_key("Kiosk".into(), Some("c-d"), Some("a-b")), "Kiosk+c-d@a-b");
+        assert_eq!(
+            screen_key("Kiosk".into(), Some("c-d"), Some("a-b")),
+            "Kiosk+c-d@a-b"
+        );
         assert_eq!(screen_key("Kiosk".into(), None, None), "Kiosk");
     }
 
@@ -1383,7 +2093,10 @@ pub(crate) mod tests {
         let pal: HashMap<&'static str, Rgba> = HashMap::from([("Base", [10.0, 20.0, 30.0, 1.0])]);
         let style = Value::Obj(p4k_formats::dcb::Obj {
             struct_name: "BuildingBlocks_ColorStyle".into(),
-            fields: vec![("color".into(), Value::Str("Base".into())), ("alpha".into(), Value::Float(0.5))],
+            fields: vec![
+                ("color".into(), Value::Str("Base".into())),
+                ("alpha".into(), Value::Float(0.5)),
+            ],
         });
         assert_eq!(colour_of(&style, &pal), Some([10.0, 20.0, 30.0, 0.5]));
         let unknown = Value::Obj(p4k_formats::dcb::Obj {
@@ -1409,58 +2122,124 @@ pub(crate) mod tests {
             })
         };
         let one = label_of(Some(&props("@a", true)), "label", &loc);
-        assert_eq!((one["en"].as_str(), one["es"].as_str(), one["upper"].as_bool()), (Some("Call"), Some("Llamar"), Some(true)));
-        assert_eq!(label_of(Some(&props(PLACEHOLDER_KEY, true)), "label", &loc)["en"], "");
-        assert_eq!(label_of(Some(&props("@missing", true)), "label", &loc)["es"], "");
+        assert_eq!(
+            (
+                one["en"].as_str(),
+                one["es"].as_str(),
+                one["upper"].as_bool()
+            ),
+            (Some("Call"), Some("Llamar"), Some(true))
+        );
+        assert_eq!(
+            label_of(Some(&props(PLACEHOLDER_KEY, true)), "label", &loc)["en"],
+            ""
+        );
+        assert_eq!(
+            label_of(Some(&props("@missing", true)), "label", &loc)["es"],
+            ""
+        );
         assert!(label_of(Some(&props("@a", false)), "label", &loc).is_null());
         assert!(label_of(None, "label", &loc).is_null());
     }
 
     #[test]
     fn only_a_plain_text_variable_gives_a_key() {
-        let obj = |name: &str, binding: &str| Value::Obj(p4k_formats::dcb::Obj { struct_name: name.into(), fields: vec![("binding".into(), Value::Str(binding.into()))] });
-        assert_eq!(variable_key(&obj(INPUT_LOCALIZED_VARIABLE, "place.name")), Some("place.name"));
-        assert_eq!(variable_key(&obj(INPUT_STRING_VARIABLE, "other")), Some("other"));
+        let obj = |name: &str, binding: &str| {
+            Value::Obj(p4k_formats::dcb::Obj {
+                struct_name: name.into(),
+                fields: vec![("binding".into(), Value::Str(binding.into()))],
+            })
+        };
+        assert_eq!(
+            variable_key(&obj(INPUT_LOCALIZED_VARIABLE, "place.name")),
+            Some("place.name")
+        );
+        assert_eq!(
+            variable_key(&obj(INPUT_STRING_VARIABLE, "other")),
+            Some("other")
+        );
         assert_eq!(variable_key(&obj(INPUT_STRING_VARIABLE, "")), None);
-        assert_eq!(variable_key(&obj("BuildingBlocks_BindingsLocalizedFromBoolean", "x")), None);
+        assert_eq!(
+            variable_key(&obj("BuildingBlocks_BindingsLocalizedFromBoolean", "x")),
+            None
+        );
         assert_eq!(variable_key(&Value::Null), None);
     }
 
     #[test]
     fn shapes_named_after_a_palette_colour_take_it() {
         let svg = r##"<svg><path id="colorstyle:Base_opacity:20" fill="#FFFFFF" d="M0"/><rect id="colorstyle_x3A_Accent1_opacity_x3A_50_0001" fill="none" stroke="#000" width="2"/><path fill="#111"/></svg>"##;
-        let colour = |name: &str| (name == "Base").then_some([10.0, 20.0, 30.0, 1.0]).or((name == "Accent1").then_some([1.0, 2.0, 3.0, 1.0]));
+        let colour = |name: &str| {
+            (name == "Base")
+                .then_some([10.0, 20.0, 30.0, 1.0])
+                .or((name == "Accent1").then_some([1.0, 2.0, 3.0, 1.0]))
+        };
         assert_eq!(
             recolour_svg(svg, colour).unwrap(),
             r##"<svg><path id="colorstyle:Base_opacity:20" d="M0" fill="rgb(10,20,30)" fill-opacity="0.2"/><rect id="colorstyle_x3A_Accent1_opacity_x3A_50_0001" width="2" fill="none" stroke="rgb(1,2,3)" stroke-opacity="0.5"/><path fill="#111"/></svg>"##
         );
-        assert_eq!(recolour_svg("<svg><path fill=\"#111\"/></svg>", colour), None);
+        assert_eq!(
+            recolour_svg("<svg><path fill=\"#111\"/></svg>", colour),
+            None
+        );
     }
 
     #[test]
     fn a_size_carries_the_limits_its_widget_enables() {
-        let size = |v: f32| Value::Obj(p4k_formats::dcb::Obj {
-            struct_name: "S".into(),
-            fields: vec![("value".into(), Value::Float(v.into())), ("behavior".into(), Value::Str("Percent".into()))],
-        });
+        let size = |v: f32| {
+            Value::Obj(p4k_formats::dcb::Obj {
+                struct_name: "S".into(),
+                fields: vec![
+                    ("value".into(), Value::Float(v.into())),
+                    ("behavior".into(), Value::Str("Percent".into())),
+                ],
+            })
+        };
         let sizing = Value::Obj(p4k_formats::dcb::Obj {
             struct_name: "S".into(),
-            fields: vec![("enableMinWidth".into(), Value::Bool(true)), ("minWidth".into(), size(0.5)), ("enableMaxWidth".into(), Value::Bool(false)), ("maxWidth".into(), size(1.0))],
+            fields: vec![
+                ("enableMinWidth".into(), Value::Bool(true)),
+                ("minWidth".into(), size(0.5)),
+                ("enableMaxWidth".into(), Value::Bool(false)),
+                ("maxWidth".into(), size(1.0)),
+            ],
         });
-        let got = with_limits(json!({"v": 0.0, "m": "Percent"}), Some(&sizing), "Width", 1.0);
-        assert_eq!(got, json!({"v": 0.0, "m": "Percent", "min": {"v": 0.5, "m": "Percent"}}));
+        let got = with_limits(
+            json!({"v": 0.0, "m": "Percent"}),
+            Some(&sizing),
+            "Width",
+            1.0,
+        );
+        assert_eq!(
+            got,
+            json!({"v": 0.0, "m": "Percent", "min": {"v": 0.5, "m": "Percent"}})
+        );
     }
 
     #[test]
     fn sizes_and_vectors_read_with_defaults() {
         let sz = Value::Obj(p4k_formats::dcb::Obj {
             struct_name: "S".into(),
-            fields: vec![("value".into(), Value::Float(0.5)), ("behavior".into(), Value::Str("Percent".into()))],
+            fields: vec![
+                ("value".into(), Value::Float(0.5)),
+                ("behavior".into(), Value::Str("Percent".into())),
+            ],
         });
-        assert_eq!(size_of(Some(&sz), None, None, 0.5), json!({"v": 0.5, "m": "Percent"}));
+        assert_eq!(
+            size_of(Some(&sz), None, None, 0.5),
+            json!({"v": 0.5, "m": "Percent"})
+        );
         assert_eq!(size_of(None, None, None, 1.0), json!({"v": 0.0, "m": ""}));
         // a style's value and behaviour win, and only fixed sizes are scaled
-        assert_eq!(size_of(Some(&sz), Some(&Value::Float(200.0)), Some(&Value::Str("Fixed".into())), 0.5), json!({"v": 100.0, "m": "Fixed"}));
+        assert_eq!(
+            size_of(
+                Some(&sz),
+                Some(&Value::Float(200.0)),
+                Some(&Value::Str("Fixed".into())),
+                0.5
+            ),
+            json!({"v": 100.0, "m": "Fixed"})
+        );
         assert_eq!(vec_of(None, ["x", "y"]), [0.0, 0.0]);
     }
 
@@ -1472,15 +2251,42 @@ pub(crate) mod tests {
     }
 
     fn obj(name: &str, fields: &[(&str, Value)]) -> Value {
-        Value::Obj(p4k_formats::dcb::Obj { struct_name: name.into(), fields: fields.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() })
+        Value::Obj(p4k_formats::dcb::Obj {
+            struct_name: name.into(),
+            fields: fields
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
+        })
     }
 
     #[test]
     fn style_conditions_look_at_the_widget_and_its_parents() {
         let d = empty_dcb();
-        let all = [Face { kind: "WidgetCard", tags: vec![], parent: None }, Face { kind: "WidgetTextField", tags: vec![], parent: Some(0) }];
-        let kind = |k: &str| obj("BuildingBlocks_StyleSelectorConditionType", &[("type", Value::Str(k.into()))]);
-        let under = |name: &str, k: &str| obj(&format!("{CONDITION_PREFIX}{name}"), &[("conditions", Value::List(vec![kind(k)]))]);
+        let all = [
+            Face {
+                kind: "WidgetCard",
+                tags: vec![],
+                parent: None,
+            },
+            Face {
+                kind: "WidgetTextField",
+                tags: vec![],
+                parent: Some(0),
+            },
+        ];
+        let kind = |k: &str| {
+            obj(
+                "BuildingBlocks_StyleSelectorConditionType",
+                &[("type", Value::Str(k.into()))],
+            )
+        };
+        let under = |name: &str, k: &str| {
+            obj(
+                &format!("{CONDITION_PREFIX}{name}"),
+                &[("conditions", Value::List(vec![kind(k)]))],
+            )
+        };
         assert!(holds(&d, &kind("TextField"), &all[1], &all));
         assert!(!holds(&d, &kind("Card"), &all[1], &all));
         assert!(holds(&d, &under("Parent", "Card"), &all[1], &all));
@@ -1493,59 +2299,174 @@ pub(crate) mod tests {
     fn a_modifier_sets_its_field() {
         let d = empty_dcb();
         let mut out = Given::new();
-        apply(&d, &obj("BuildingBlocks_FieldModifierNumber", &[("field", Value::Str("Alpha".into())), ("value", Value::Float(0.5))]), &mut out);
-        let canvas = obj("BuildingBlocks_FieldCanvasReferenceRecord", &[("value", Value::Str("x".into()))]);
-        apply(&d, &obj("BuildingBlocks_FieldModifierRecordRef", &[("field", canvas)]), &mut out);
-        assert_eq!((out.get("Alpha"), out.get("canvas")), (Some(&Value::Float(0.5)), Some(&Value::Str("x".into()))));
+        apply(
+            &d,
+            &obj(
+                "BuildingBlocks_FieldModifierNumber",
+                &[
+                    ("field", Value::Str("Alpha".into())),
+                    ("value", Value::Float(0.5)),
+                ],
+            ),
+            &mut out,
+        );
+        let canvas = obj(
+            "BuildingBlocks_FieldCanvasReferenceRecord",
+            &[("value", Value::Str("x".into()))],
+        );
+        apply(
+            &d,
+            &obj(
+                "BuildingBlocks_FieldModifierRecordRef",
+                &[("field", canvas)],
+            ),
+            &mut out,
+        );
+        assert_eq!(
+            (out.get("Alpha"), out.get("canvas")),
+            (Some(&Value::Float(0.5)), Some(&Value::Str("x".into())))
+        );
     }
 
     #[test]
     fn a_widget_bound_to_a_state_has_no_default() {
         let d = empty_dcb();
         let op = |widget: u32, input: Value| {
-            let fields = [("field", Value::Str("IsActive".into())), ("widget", Value::Weak(1, widget)), ("input", input)];
+            let fields = [
+                ("field", Value::Str("IsActive".into())),
+                ("widget", Value::Weak(1, widget)),
+                ("input", input),
+            ];
             obj("BuildingBlocks_BindingsBooleanField", &fields)
         };
         let switch = obj(INPUT_TAG_SWITCH, &[("defaultValue", Value::Bool(true))]);
-        let out = default_active(&d, &[op(1, switch), op(2, obj("Other", &[]))], &States::default());
-        assert_eq!((out.get(&(1, 1)), out.get(&(1, 2))), (Some(&Some(true)), Some(&None)));
+        let out = default_active(
+            &d,
+            &[op(1, switch), op(2, obj("Other", &[]))],
+            &States::default(),
+        );
+        assert_eq!(
+            (out.get(&(1, 1)), out.get(&(1, 2))),
+            (Some(&Some(true)), Some(&None))
+        );
     }
 
     #[test]
     fn bindings_read_the_states_the_machine_starts_in() {
         let str_ = |s: &str| Value::Str(s.into());
-        let state = |name: &str, tag: &str| obj("S", &[("StateName", str_(name)), ("uiBindingsTag", Value::Ref(0, tag.into()))]);
-        let kind = |name: &str, method: &str, start: Value| obj("T", &[("StateTypeName", str_(name)), ("bindingsMethod", str_(method)), ("DefaultState", start)]);
-        let types = vec![kind("Power", "UiTag", state("Off", "a1")), kind("Login", METHOD_STATES, state("Out", "00"))];
+        let state = |name: &str, tag: &str| {
+            obj(
+                "S",
+                &[
+                    ("StateName", str_(name)),
+                    ("uiBindingsTag", Value::Ref(0, tag.into())),
+                ],
+            )
+        };
+        let kind = |name: &str, method: &str, start: Value| {
+            obj(
+                "T",
+                &[
+                    ("StateTypeName", str_(name)),
+                    ("bindingsMethod", str_(method)),
+                    ("DefaultState", start),
+                ],
+            )
+        };
+        let types = vec![
+            kind("Power", "UiTag", state("Off", "a1")),
+            kind("Login", METHOD_STATES, state("Out", "00")),
+        ];
         let states = States::of(&obj("M", &[("StateTypes", Value::List(types))]));
-        let read = |key: &str| obj("BuildingBlocks_BindingsStringVariable", &[("binding", str_(key))]);
+        let read = |key: &str| {
+            obj(
+                "BuildingBlocks_BindingsStringVariable",
+                &[("binding", str_(key))],
+            )
+        };
         let switch = |default: bool| {
-            let fields = [("defaultValue", Value::Bool(default)), ("exceptions", Value::List(vec![Value::Ref(1, "a1".into())])), ("input", read("Terminal/StateType.Power.TagGUID"))];
+            let fields = [
+                ("defaultValue", Value::Bool(default)),
+                ("exceptions", Value::List(vec![Value::Ref(1, "a1".into())])),
+                ("input", read("Terminal/StateType.Power.TagGUID")),
+            ];
             obj(INPUT_TAG_SWITCH, &fields)
         };
-        assert_eq!((states.value(&switch(false)), states.value(&switch(true))), (Some(true), Some(false)));
-        let lower = [("exceptions", Value::List(vec![Value::Ref(1, "a1".into())])), ("input", read("statetype.power.tagguid"))];
+        assert_eq!(
+            (states.value(&switch(false)), states.value(&switch(true))),
+            (Some(true), Some(false))
+        );
+        let lower = [
+            ("exceptions", Value::List(vec![Value::Ref(1, "a1".into())])),
+            ("input", read("statetype.power.tagguid")),
+        ];
         assert_eq!(states.value(&obj(INPUT_TAG_SWITCH, &lower)), Some(true));
         let flagged = |key: &str| obj(INPUT_FLAG, &[("binding", str_(key))]);
         assert_eq!(states.value(&flagged("state.Login.Out")), Some(true));
-        assert_eq!(states.value(&flagged("Terminal/state.login.In")), Some(false));
+        assert_eq!(
+            states.value(&flagged("Terminal/state.login.In")),
+            Some(false)
+        );
         let unknown = flagged("state.Bar.Done");
         assert_eq!(states.value(&unknown), None);
-        let join = |name: &str, parts: [Value; 2]| states.value(&obj(name, &[("inputs", Value::List(parts.to_vec()))]));
-        assert_eq!(join(INPUT_AND, [switch(true), unknown.clone()]), Some(false));
+        let join = |name: &str, parts: [Value; 2]| {
+            states.value(&obj(name, &[("inputs", Value::List(parts.to_vec()))]))
+        };
+        assert_eq!(
+            join(INPUT_AND, [switch(true), unknown.clone()]),
+            Some(false)
+        );
         assert_eq!(join(INPUT_AND, [switch(false), unknown.clone()]), None);
         assert_eq!(join(INPUT_OR, [switch(false), unknown.clone()]), Some(true));
         assert_eq!(join(INPUT_OR, [switch(true), switch(true)]), Some(false));
-        assert_eq!(states.value(&obj(INPUT_INVERT, &[("input", switch(true))])), Some(true));
+        assert_eq!(
+            states.value(&obj(INPUT_INVERT, &[("input", switch(true))])),
+            Some(true)
+        );
     }
 
     #[test]
     fn a_text_switch_picks_the_idle_case() {
         let flag_of = |name: &str| obj(INPUT_FLAG, &[("binding", Value::Str(name.into()))]);
-        let count = |yes: f64, name: &str| obj(INPUT_NUMBER_OF_FLAG, &[("isTrue", Value::Float(yes)), ("isFalse", Value::Float(0.0)), ("input", flag_of(name))]);
-        let sum = obj(INPUT_ARITHMETIC, &[("type", Value::Str(ADD.into())), ("amount", Value::Float(5.0)), ("inputL", count(0.0, "state.a.ready")), ("inputR", count(1.0, "state.a.cycling"))]);
-        let case = |first: f64, second: &str| obj("Pair", &[("first", Value::Float(first)), ("second", Value::Str(second.into()))]);
-        let switch = obj(INPUT_TEXT_SWITCH, &[("input", sum), ("defaultValue", Value::Str("@none".into())), ("values", Value::List(vec![case(0.0, "@go"), case(1.0, "@busy")]))]);
+        let count = |yes: f64, name: &str| {
+            obj(
+                INPUT_NUMBER_OF_FLAG,
+                &[
+                    ("isTrue", Value::Float(yes)),
+                    ("isFalse", Value::Float(0.0)),
+                    ("input", flag_of(name)),
+                ],
+            )
+        };
+        let sum = obj(
+            INPUT_ARITHMETIC,
+            &[
+                ("type", Value::Str(ADD.into())),
+                ("amount", Value::Float(5.0)),
+                ("inputL", count(0.0, "state.a.ready")),
+                ("inputR", count(1.0, "state.a.cycling")),
+            ],
+        );
+        let case = |first: f64, second: &str| {
+            obj(
+                "Pair",
+                &[
+                    ("first", Value::Float(first)),
+                    ("second", Value::Str(second.into())),
+                ],
+            )
+        };
+        let switch = obj(
+            INPUT_TEXT_SWITCH,
+            &[
+                ("input", sum),
+                ("defaultValue", Value::Str("@none".into())),
+                (
+                    "values",
+                    Value::List(vec![case(0.0, "@go"), case(1.0, "@busy")]),
+                ),
+            ],
+        );
         let states = States::default();
         assert_eq!(states.switched_text(&switch), Some("@go"));
         assert_eq!(states.value(&flag_of("ui_HideDoorButton")), Some(false));
@@ -1554,16 +2475,40 @@ pub(crate) mod tests {
 
     #[test]
     fn a_designers_helper_is_one_that_is_not_exported_and_named_so() {
-        assert!(is_helper("_debug", false) && is_helper("REF___Magenta", false) && is_helper("Debug Edge", false));
+        assert!(
+            is_helper("_debug", false)
+                && is_helper("REF___Magenta", false)
+                && is_helper("Debug Edge", false)
+        );
         assert!(!is_helper("_debug", true) && !is_helper("Tote Bag Base", false));
     }
 
     #[test]
     fn a_new_sized_box_around_a_larger_one_fills_its_parent() {
-        let size = |v: f32| obj("S", &[("value", Value::Float(v.into())), ("behavior", Value::Str("Fixed".into()))]);
-        let boxed = |v: f32| obj("W", &[("sizing", obj("S", &[("width", size(v)), ("height", size(v))]))]);
+        let size = |v: f32| {
+            obj(
+                "S",
+                &[
+                    ("value", Value::Float(v.into())),
+                    ("behavior", Value::Str("Fixed".into())),
+                ],
+            )
+        };
+        let boxed = |v: f32| {
+            obj(
+                "W",
+                &[(
+                    "sizing",
+                    obj("S", &[("width", size(v)), ("height", size(v))]),
+                )],
+            )
+        };
         let items = [boxed(64.0), boxed(500.0)];
-        let face = |parent| Face { kind: WIDGET_DISPLAY, tags: vec![], parent };
+        let face = |parent| Face {
+            kind: WIDGET_DISPLAY,
+            tags: vec![],
+            parent,
+        };
         let faces = [face(None), face(Some(0))];
         assert!(holds_a_larger_box(&items, &faces, 0));
         assert!(!holds_a_larger_box(&items, &faces, 1));
@@ -1574,16 +2519,32 @@ pub(crate) mod tests {
     fn choices_of_one_sheet_are_those_only_the_game_switches() {
         let of = |image: &str| obj("W", &[("imagePath", Value::Str(image.into()))]);
         let items = [of("a"), of("a"), of("b"), of("a")];
-        let face = || Face { kind: WIDGET_IMAGE, tags: vec![], parent: None };
+        let face = || Face {
+            kind: WIDGET_IMAGE,
+            tags: vec![],
+            parent: None,
+        };
         let faces = [face(), face(), face(), face()];
-        assert_eq!(alternatives(&items, &faces, |n| n < 3), HashSet::from([0, 1]));
+        assert_eq!(
+            alternatives(&items, &faces, |n| n < 3),
+            HashSet::from([0, 1])
+        );
     }
 
     #[test]
     fn a_debug_text_marks_what_holds_it() {
         let text_of = |k: &str| obj("W", &[("locString", Value::Str(k.into()))]);
-        let face = |parent| Face { kind: WIDGET_TEXT, tags: vec![], parent };
-        let items = [text_of(""), text_of(""), text_of("@a_DEBUG_1"), text_of("@b")];
+        let face = |parent| Face {
+            kind: WIDGET_TEXT,
+            tags: vec![],
+            parent,
+        };
+        let items = [
+            text_of(""),
+            text_of(""),
+            text_of("@a_DEBUG_1"),
+            text_of("@b"),
+        ];
         let faces = [face(None), face(Some(0)), face(Some(1)), face(None)];
         assert_eq!(debug_holders(&items, &faces), HashSet::from([0, 1]));
     }

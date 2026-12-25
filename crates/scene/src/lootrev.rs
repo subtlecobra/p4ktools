@@ -119,7 +119,11 @@ pub struct Where {
 impl Rev {
     /// `tables` = the `tables` object of the loot index, `locations` its `locations` array.  `pool(p, n)` returns the full class list of
     /// a pool the table JSON cut at its cap (`q.p`, `q.n` = comma separated tag guids).
-    pub fn build(tables: &Value, locations: &Value, pool: &dyn Fn(&str, &str) -> Vec<String>) -> Rev {
+    pub fn build(
+        tables: &Value,
+        locations: &Value,
+        pool: &dyn Fn(&str, &str) -> Vec<String>,
+    ) -> Rev {
         let mut r = Rev::default();
         let mut tix: HashMap<&str, u32> = HashMap::new();
         if let Some(o) = tables.as_object() {
@@ -129,23 +133,46 @@ impl Rev {
                 r.uses.push(vec![]);
                 tix.insert(name, ti);
                 for (ai, ar) in t["arch"].as_array().into_iter().flatten().enumerate() {
-                    let ac = ar["eff_chance"].as_f64().or_else(|| ar["chance"].as_f64()).unwrap_or(0.0);
-                    for (ei, en) in ar["body"]["entries"].as_array().into_iter().flatten().enumerate() {
+                    let ac = ar["eff_chance"]
+                        .as_f64()
+                        .or_else(|| ar["chance"].as_f64())
+                        .unwrap_or(0.0);
+                    for (ei, en) in ar["body"]["entries"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .enumerate()
+                    {
                         let n = en["n"].as_u64().unwrap_or(0) as usize;
                         if n == 0 {
                             continue;
                         }
                         let p = (ac * en["chance"].as_f64().unwrap_or(0.0) / n as f64) as f32;
-                        let listed: Vec<&str> = en["items"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).collect();
+                        let listed: Vec<&str> = en["items"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|x| x.as_str())
+                            .collect();
                         let full: Vec<String>;
                         let cls: Vec<&str> = if n > listed.len() && en["q"].is_object() {
-                            full = pool(en["q"]["p"].as_str().unwrap_or(""), en["q"]["n"].as_str().unwrap_or(""));
+                            full = pool(
+                                en["q"]["p"].as_str().unwrap_or(""),
+                                en["q"]["n"].as_str().unwrap_or(""),
+                            );
                             full.iter().map(String::as_str).collect()
                         } else {
                             listed
                         };
-                        let tag_sel = en["selector"].as_str() != Some("LootArchetypeV3Selector_EntityClasses");
-                        let hit = Hit { table: ti, arch: ai as u16, entry: ei as u16, p, tag_sel };
+                        let tag_sel = en["selector"].as_str()
+                            != Some("LootArchetypeV3Selector_EntityClasses");
+                        let hit = Hit {
+                            table: ti,
+                            arch: ai as u16,
+                            entry: ei as u16,
+                            p,
+                            tag_sel,
+                        };
                         for c in cls {
                             let id = r.intern(c);
                             r.hits[id as usize].push(hit);
@@ -167,26 +194,48 @@ impl Rev {
                     let init = gr["init"].as_f64().unwrap_or(1.0) as f32;
                     for sl in gr["slots"].as_array().into_iter().flatten() {
                         r.add_fixed(sl, loc, ent, gi, points, init, &mut cix);
-                        let Some(&ti) = sl["table"].as_str().and_then(|t| tix.get(t)) else { continue };
-                        let cname = sl["entity"].as_str().or_else(|| sl["preset"].as_str()).unwrap_or("?");
+                        let Some(&ti) = sl["table"].as_str().and_then(|t| tix.get(t)) else {
+                            continue;
+                        };
+                        let cname = sl["entity"]
+                            .as_str()
+                            .or_else(|| sl["preset"].as_str())
+                            .unwrap_or("?");
                         let crate_id = *cix.entry(cname.to_string()).or_insert_with(|| {
                             r.crates.push(cname.to_string());
                             r.crates.len() as u32 - 1
                         });
                         let share = sl["share"].as_f64().unwrap_or(0.0) as f32;
                         let fl = &sl["cons"]["fullness"];
-                        let full = [fl[0].as_f64().unwrap_or(0.0) as f32, fl[1].as_f64().unwrap_or(1.0) as f32];
+                        let full = [
+                            fl[0].as_f64().unwrap_or(0.0) as f32,
+                            fl[1].as_f64().unwrap_or(1.0) as f32,
+                        ];
                         let limit = sl["cons"]["total_limit"].as_f64().unwrap_or(0.0) as f32;
                         let prevent = sl["cons"]["fullness_mode"].as_str() == Some("preventExceed");
                         let pf = &sl["cons"]["pool_filter"];
                         let filter = match pf["name"].as_str() {
-                            Some(n) if pf["expr"].is_object() => *fix.entry(n.to_string()).or_insert_with(|| {
-                                r.filters.push(pf["expr"].clone());
-                                r.filters.len() as u16
-                            }),
+                            Some(n) if pf["expr"].is_object() => {
+                                *fix.entry(n.to_string()).or_insert_with(|| {
+                                    r.filters.push(pf["expr"].clone());
+                                    r.filters.len() as u16
+                                })
+                            }
                             _ => 0,
                         };
-                        r.uses[ti as usize].push(Use { loc, ent: ent as u16, group: gi as u16, crate_id, share, init, points, full, limit, prevent, filter });
+                        r.uses[ti as usize].push(Use {
+                            loc,
+                            ent: ent as u16,
+                            group: gi as u16,
+                            crate_id,
+                            share,
+                            init,
+                            points,
+                            full,
+                            limit,
+                            prevent,
+                            filter,
+                        });
                     }
                 }
             }
@@ -196,12 +245,24 @@ impl Rev {
 
     /// Registers the fixed loadout items of a slot (`slot.class.fixed`, `lootclass::to_json`) as certain contents of the slot's crate.
     #[allow(clippy::too_many_arguments)]
-    fn add_fixed(&mut self, sl: &Value, loc: u32, ent: usize, gi: usize, points: u32, init: f32, cix: &mut HashMap<String, u32>) {
+    fn add_fixed(
+        &mut self,
+        sl: &Value,
+        loc: u32,
+        ent: usize,
+        gi: usize,
+        points: u32,
+        init: f32,
+        cix: &mut HashMap<String, u32>,
+    ) {
         let items = sl["class"]["fixed"].as_array();
         if items.is_none_or(|i| i.is_empty()) {
             return;
         }
-        let cname = sl["entity"].as_str().or_else(|| sl["preset"].as_str()).unwrap_or("?");
+        let cname = sl["entity"]
+            .as_str()
+            .or_else(|| sl["preset"].as_str())
+            .unwrap_or("?");
         let crate_id = *cix.entry(cname.to_string()).or_insert_with(|| {
             self.crates.push(cname.to_string());
             self.crates.len() as u32 - 1
@@ -215,7 +276,16 @@ impl Rev {
         }
         for (c, amount) in per {
             let id = self.intern(c);
-            self.fixed[id as usize].push(FixedUse { loc, ent: ent as u16, group: gi as u16, crate_id, share, init, points, amount });
+            self.fixed[id as usize].push(FixedUse {
+                loc,
+                ent: ent as u16,
+                group: gi as u16,
+                crate_id,
+                share,
+                init,
+                points,
+                amount,
+            });
         }
     }
 
@@ -237,13 +307,23 @@ impl Rev {
     }
 
     /// Where `cls` can spawn: tables (best first) and locations (most spawn points first).  `None` when the class is in no pool.
-    pub fn where_is(&self, cls: &str, rolls: &dyn Fn(&Use, &str) -> f64, pass: &dyn Fn(&Value, &str) -> bool) -> Option<Where> {
+    pub fn where_is(
+        &self,
+        cls: &str,
+        rolls: &dyn Fn(&Use, &str) -> f64,
+        pass: &dyn Fn(&Value, &str) -> bool,
+    ) -> Option<Where> {
         let cid = *self.ids.get(cls)? as usize;
         let hits = &self.hits[cid];
         let fixed = &self.fixed[cid];
         let mut by_table: BTreeMap<u32, TableHit> = BTreeMap::new();
         for h in hits {
-            let t = by_table.entry(h.table).or_insert(TableHit { table: h.table, p: 0.0, entries: vec![], tag_sel: vec![] });
+            let t = by_table.entry(h.table).or_insert(TableHit {
+                table: h.table,
+                p: 0.0,
+                entries: vec![],
+                tag_sel: vec![],
+            });
             t.p += h.p as f64;
             t.entries.push((h.arch, h.entry, h.p as f64));
             t.tag_sel.push(h.tag_sel);
@@ -256,11 +336,29 @@ impl Rev {
                 // the slot's pool filter removes the item from every tag-selected entry; an item only reachable that way is not placed by this slot.
                 // The per-roll p is summed over the entries that remain (the pool sizes are those of the unfiltered pools: a filter only shrinks them)
                 let passes = u.filter == 0 || pass(&self.filters[u.filter as usize - 1], cls);
-                let tp: f64 = if passes { t.p } else { t.entries.iter().zip(&t.tag_sel).filter(|(_, ts)| !**ts).map(|(e, _)| e.2).sum() };
+                let tp: f64 = if passes {
+                    t.p
+                } else {
+                    t.entries
+                        .iter()
+                        .zip(&t.tag_sel)
+                        .filter(|(_, ts)| !**ts)
+                        .map(|(e, _)| e.2)
+                        .sum()
+                };
                 if tp <= 0.0 {
                     continue;
                 }
-                let l = locs.entry(u.loc).or_insert(LocHit { loc: u.loc, points: 0, crates: BTreeMap::new(), groups: vec![], p: 0.0, exp: 0.0, exp_items: 0.0, fixed: 0.0 });
+                let l = locs.entry(u.loc).or_insert(LocHit {
+                    loc: u.loc,
+                    points: 0,
+                    crates: BTreeMap::new(),
+                    groups: vec![],
+                    p: 0.0,
+                    exp: 0.0,
+                    exp_items: 0.0,
+                    fixed: 0.0,
+                });
                 if seen.insert((u.loc, u.ent, u.group)) {
                     l.points += u.points;
                     l.groups.push((u.ent, u.group));
@@ -271,12 +369,25 @@ impl Rev {
                 l.p = l.p.max(u.init as f64 * u.share as f64 * tp);
                 l.exp += u.points as f64 * u.init as f64 * u.share as f64 * tp;
                 // rolls of the crate (stacks until the fill target, see `lootcount`) x per-roll probability = expected copies (stack size 1)
-                l.exp_items += u.points as f64 * u.init as f64 * u.share as f64 * tp * rolls(u, &self.tables[t.table as usize]);
+                l.exp_items += u.points as f64
+                    * u.init as f64
+                    * u.share as f64
+                    * tp
+                    * rolls(u, &self.tables[t.table as usize]);
             }
         }
         // fixed loadout contents: certain once the slot is picked (probability 1), so the group p is fill x pick share
         for u in fixed {
-            let l = locs.entry(u.loc).or_insert(LocHit { loc: u.loc, points: 0, crates: BTreeMap::new(), groups: vec![], p: 0.0, exp: 0.0, exp_items: 0.0, fixed: 0.0 });
+            let l = locs.entry(u.loc).or_insert(LocHit {
+                loc: u.loc,
+                points: 0,
+                crates: BTreeMap::new(),
+                groups: vec![],
+                p: 0.0,
+                exp: 0.0,
+                exp_items: 0.0,
+                fixed: 0.0,
+            });
             if seen.insert((u.loc, u.ent, u.group)) {
                 l.points += u.points;
                 l.groups.push((u.ent, u.group));
@@ -308,7 +419,9 @@ pub fn kind_of(type_name: &str, cls: &str) -> &'static str {
         "armor"
     } else if t.starts_with("Char_Clothing") || t.starts_with("Char_Accessory") {
         "clothing"
-    } else if t == "WeaponAttachment" && (cls.ends_with("_mag") || cls.to_lowercase().contains("magazine")) {
+    } else if t == "WeaponAttachment"
+        && (cls.ends_with("_mag") || cls.to_lowercase().contains("magazine"))
+    {
         "ammo"
     } else if t == "WeaponAttachment" {
         "attachment"
@@ -370,7 +483,10 @@ mod tests {
         let r = Rev::build(&t, &l, &pool);
         let w = r.where_is("vest", &|_, _| 2.0, &|_, _| true).unwrap();
         // vest is in t1 and t2; location 0 uses both in group 0 (counted once: 4 points) and t1 in group 1 (2 points); location 1 has 7
-        assert_eq!(w.locs.iter().map(|x| (x.loc, x.points)).collect::<Vec<_>>(), vec![(1, 7), (0, 6)]);
+        assert_eq!(
+            w.locs.iter().map(|x| (x.loc, x.points)).collect::<Vec<_>>(),
+            vec![(1, 7), (0, 6)]
+        );
         let l0 = &w.locs[1];
         assert_eq!(l0.groups, vec![(0, 1), (0, 2)]);
         assert_eq!(l0.crates.len(), 3);
@@ -416,13 +532,20 @@ mod tests {
             {"points": 0, "init": 1.0, "slots": [slot(1.0)]},
             {"points": 4, "init": 0.5, "slots": [slot(0.5), {"table": null, "entity": "bare", "share": 0.5}]}]}]}]);
         let r = Rev::build(&json!({}), &locs, &|_, _| vec![]);
-        assert!(r.classes().contains(&"rifle".to_string()) && r.classes().contains(&"mag".to_string()));
+        assert!(
+            r.classes().contains(&"rifle".to_string()) && r.classes().contains(&"mag".to_string())
+        );
         let w = r.where_is("rifle", &|_, _| 9.0, &|_, _| true).unwrap();
         assert!(w.tables.is_empty());
         let l = &w.locs[0];
         // 4 points x fill 0.5 x pick share 0.5 = 1 crate carries it; the two entries of the same class add up to 3 copies per crate
         assert_eq!((l.loc, l.points, l.crates.len()), (3, 4, 1));
-        assert!((l.p - 0.25).abs() < 1e-9 && (l.exp - 1.0).abs() < 1e-9 && (l.fixed - 3.0).abs() < 1e-9 && (l.exp_items - 3.0).abs() < 1e-9);
+        assert!(
+            (l.p - 0.25).abs() < 1e-9
+                && (l.exp - 1.0).abs() < 1e-9
+                && (l.fixed - 3.0).abs() < 1e-9
+                && (l.exp_items - 3.0).abs() < 1e-9
+        );
         assert!(r.where_is("bare", &|_, _| 1.0, &|_, _| true).is_none());
     }
 

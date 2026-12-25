@@ -4,7 +4,9 @@ use std::path::PathBuf;
 fn corpus_dir() -> Option<PathBuf> {
     let p = match std::env::var("DXBC_CORPUS") {
         Ok(p) => PathBuf::from(p),
-        Err(_) => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/shader-samples/dxbc"),
+        Err(_) => {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/shader-samples/dxbc")
+        }
     };
     p.is_dir().then_some(p)
 }
@@ -20,7 +22,12 @@ fn corpus_decodes_without_failures() {
         eprintln!("dxbc corpus not found, skipping");
         return;
     };
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().map(|e| e == "dxbc").unwrap_or(false)).collect();
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().map(|e| e == "dxbc").unwrap_or(false))
+        .collect();
     files.sort();
     if let Ok(n) = std::env::var("DXBC_LIMIT").map(|v| v.parse::<usize>().unwrap_or(5000)) {
         let step = (files.len() / n.max(1)).max(1);
@@ -29,21 +36,32 @@ fn corpus_decodes_without_failures() {
     if let Ok(stem) = std::env::var("DXBC_DUMP") {
         let p = dir.join(format!("{}.dxbc", stem));
         let s = decode(&std::fs::read(p).unwrap()).unwrap();
-        println!("{}\n=====\n{}\n=====\nwarnings: {:?}", s.disassembly, s.hlsl, s.warnings);
+        println!(
+            "{}\n=====\n{}\n=====\nwarnings: {:?}",
+            s.disassembly, s.hlsl, s.warnings
+        );
         return;
     }
     if let Ok(list) = std::env::var("DXBC_FIND") {
         // print the smallest sample files containing each mnemonic (development aid)
         let wanted: Vec<String> = list.split(',').map(|s| s.to_string()).collect();
-        let found = std::sync::Mutex::new(std::collections::BTreeMap::<String, Vec<(usize, String)>>::new());
+        let found = std::sync::Mutex::new(
+            std::collections::BTreeMap::<String, Vec<(usize, String)>>::new(),
+        );
         files.par_iter().for_each(|f| {
             let d = std::fs::read(f).unwrap();
             if let Ok(s) = decode(&d) {
                 for w in &wanted {
-                    if s.disassembly.lines().any(|l| l.trim_start().starts_with(w.as_str())) {
+                    if s.disassembly
+                        .lines()
+                        .any(|l| l.trim_start().starts_with(w.as_str()))
+                    {
                         let mut g = found.lock().unwrap();
                         let v = g.entry(w.clone()).or_default();
-                        v.push((d.len(), f.file_stem().unwrap().to_string_lossy().into_owned()));
+                        v.push((
+                            d.len(),
+                            f.file_stem().unwrap().to_string_lossy().into_owned(),
+                        ));
                         v.sort();
                         v.truncate(3);
                     }
@@ -53,7 +71,14 @@ fn corpus_decodes_without_failures() {
         println!("FIND {:?}", found.lock().unwrap());
         return;
     }
-    let (fail, unk, warn, panic, ok, bad_instr) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0));
+    let (fail, unk, warn, panic, ok, bad_instr) = (
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+    );
     let by_stage = std::sync::Mutex::new(std::collections::BTreeMap::<String, usize>::new());
     let examples = std::sync::Mutex::new(Vec::<String>::new());
     let ops = std::sync::Mutex::new(std::collections::BTreeMap::<String, usize>::new());
@@ -67,7 +92,11 @@ fn corpus_decodes_without_failures() {
                     let body = s.disassembly.rsplit("\n// ").next().unwrap_or("");
                     for l in body.lines().skip(1) {
                         let l = l.trim_start();
-                        if l.is_empty() || l.starts_with("//") || l.starts_with('{') || l.starts_with('}') {
+                        if l.is_empty()
+                            || l.starts_with("//")
+                            || l.starts_with('{')
+                            || l.starts_with('}')
+                        {
                             continue;
                         }
                         let w = l.split([' ', '(']).next().unwrap_or("");
@@ -84,13 +113,20 @@ fn corpus_decodes_without_failures() {
                     warn.fetch_add(1, Relaxed);
                     let mut ex = examples.lock().unwrap();
                     if ex.len() < 20 {
-                        ex.push(format!("{}: {:?}", f.display(), &s.warnings[..s.warnings.len().min(3)]));
+                        ex.push(format!(
+                            "{}: {:?}",
+                            f.display(),
+                            &s.warnings[..s.warnings.len().min(3)]
+                        ));
                     }
                 }
                 if s.warnings.iter().any(|w| w.contains("unknown opcode")) {
                     unk.fetch_add(1, Relaxed);
                 }
-                if s.warnings.iter().any(|w| w.contains("printed raw") || w.contains("bad length")) {
+                if s.warnings
+                    .iter()
+                    .any(|w| w.contains("printed raw") || w.contains("bad length"))
+                {
                     bad_instr.fetch_add(1, Relaxed);
                 }
             }

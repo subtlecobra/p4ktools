@@ -102,14 +102,23 @@ pub fn fmt_g(x: f64, prec: usize) -> String {
     }
     let prec = prec.max(1);
     if x == 0.0 {
-        return if x.is_sign_negative() { "-0".into() } else { "0".into() };
+        return if x.is_sign_negative() {
+            "-0".into()
+        } else {
+            "0".into()
+        };
     }
     let e = format!("{:.*e}", prec - 1, x);
     let (mant, exp) = e.split_once('e').unwrap();
     let exp: i32 = exp.parse().unwrap();
     if exp < -4 || exp >= prec as i32 {
         let mant = trim_zeros(mant);
-        format!("{}e{}{:02}", mant, if exp < 0 { '-' } else { '+' }, exp.abs())
+        format!(
+            "{}e{}{:02}",
+            mant,
+            if exp < 0 { '-' } else { '+' },
+            exp.abs()
+        )
     } else {
         let dec = (prec as i32 - 1 - exp).max(0) as usize;
         trim_zeros(&format!("{:.*}", dec, x)).to_string()
@@ -183,8 +192,12 @@ pub fn float_text(x: f64) -> String {
 pub fn jeq(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Number(x), Value::Number(y)) => x.as_f64() == y.as_f64(),
-        (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| jeq(p, q)),
-        (Value::Object(x), Value::Object(y)) => x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| jeq(v, w))),
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(p, q)| jeq(p, q))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| jeq(v, w)))
+        }
         _ => a == b,
     }
 }
@@ -220,7 +233,11 @@ pub fn row1(label: &str, value: Value) -> Value {
 
 /// A section: rows that are not None and whose value is not None; None when nothing is left.
 pub fn section(title: &str, rows: Vec<Option<Value>>) -> Option<Value> {
-    let rows: Vec<Value> = rows.into_iter().flatten().filter(|r| !g(r, "value").is_null()).collect();
+    let rows: Vec<Value> = rows
+        .into_iter()
+        .flatten()
+        .filter(|r| !g(r, "value").is_null())
+        .collect();
     if rows.is_empty() {
         None
     } else {

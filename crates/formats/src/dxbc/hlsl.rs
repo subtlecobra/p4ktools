@@ -71,13 +71,30 @@ fn vtype_ty(v: u16) -> Ty {
 }
 
 enum Stmt {
-    Assign { reg: u32, mask: u8, e: Ex, pure: bool, rid1: usize },
+    Assign {
+        reg: u32,
+        mask: u8,
+        e: Ex,
+        pure: bool,
+        rid1: usize,
+    },
     Eff(Ex),
-    If { cond: Ex, nz: bool, then: Vec<Stmt>, els: Vec<Stmt> },
+    If {
+        cond: Ex,
+        nz: bool,
+        then: Vec<Stmt>,
+        els: Vec<Stmt>,
+    },
     Loop(Vec<Stmt>),
-    Switch { sel: Ex, body: Vec<Stmt> },
+    Switch {
+        sel: Ex,
+        body: Vec<Stmt>,
+    },
     Label(String),
-    Jump { kind: &'static str, cond: Option<(Ex, bool)> },
+    Jump {
+        kind: &'static str,
+        cond: Option<(Ex, bool)>,
+    },
     Comment(String),
 }
 
@@ -91,7 +108,9 @@ fn comps_of(mask: u8) -> Vec<u8> {
 }
 
 fn letters(c: &[u8]) -> String {
-    c.iter().map(|&x| ['x', 'y', 'z', 'w'][x as usize & 3]).collect()
+    c.iter()
+        .map(|&x| ['x', 'y', 'z', 'w'][x as usize & 3])
+        .collect()
 }
 
 struct TexInfo {
@@ -185,11 +204,18 @@ fn sig_field(e: &SigElem) -> Field {
         2 => Ty::I,
         _ => Ty::F,
     };
-    Field { name: field_name(e), lo, width: hi.saturating_sub(lo) + 1, ty }
+    Field {
+        name: field_name(e),
+        lo,
+        width: hi.saturating_sub(lo) + 1,
+        ty,
+    }
 }
 
 fn find_field(sig: &[SigElem], reg: u32, comp: u8) -> Option<Field> {
-    sig.iter().find(|e| e.reg == reg && e.mask & (1 << comp) != 0).map(sig_field)
+    sig.iter()
+        .find(|e| e.reg == reg && e.mask & (1 << comp) != 0)
+        .map(sig_field)
 }
 
 /// One resolved component before grouping.
@@ -221,7 +247,12 @@ fn compose(refs: Vec<CompRef>, want: Ty) -> Ex {
             }
         } else if comps.iter().all(|c| c.starts_with('_')) {
             format!("{}.{}", base, comps.concat())
-        } else if bw == n && comps.iter().enumerate().all(|(i, c)| c == ["x", "y", "z", "w"][i]) {
+        } else if bw == n
+            && comps
+                .iter()
+                .enumerate()
+                .all(|(i, c)| c == ["x", "y", "z", "w"][i])
+        {
             base
         } else {
             format!("{}.{}", base, comps.concat())
@@ -332,7 +363,11 @@ impl<'a> Tr<'a> {
 
     fn rdef_res(&self, classes: &[u32], idx: u32) -> Option<String> {
         let r = self.p.rdef.as_ref()?;
-        let b = r.resources.iter().find(|b| classes.contains(&b.kind) && idx >= b.bind_point && idx < b.bind_point + b.bind_count.max(1))?;
+        let b = r.resources.iter().find(|b| {
+            classes.contains(&b.kind)
+                && idx >= b.bind_point
+                && idx < b.bind_point + b.bind_count.max(1)
+        })?;
         if b.bind_count > 1 {
             Some(format!("{}[{}]", b.name, idx - b.bind_point))
         } else {
@@ -340,33 +375,61 @@ impl<'a> Tr<'a> {
         }
     }
     fn tex_name(&self, i: u32) -> String {
-        self.rdef_res(&[1, 2, 5, 7], i).unwrap_or_else(|| format!("t{}", i))
+        self.rdef_res(&[1, 2, 5, 7], i)
+            .unwrap_or_else(|| format!("t{}", i))
     }
     fn smp_name(&self, i: u32) -> String {
         self.rdef_res(&[3], i).unwrap_or_else(|| format!("s{}", i))
     }
     fn uav_name(&self, i: u32) -> String {
-        self.rdef_res(&[4, 6, 8, 9, 10, 11], i).unwrap_or_else(|| format!("u{}", i))
+        self.rdef_res(&[4, 6, 8, 9, 10, 11], i)
+            .unwrap_or_else(|| format!("u{}", i))
     }
     fn cb_for_slot(&self, slot: u32) -> Option<&'a CBuffer> {
         let r = self.p.rdef.as_ref()?;
-        let b = r.resources.iter().find(|b| b.kind == 0 && b.bind_point == slot)?;
+        let b = r
+            .resources
+            .iter()
+            .find(|b| b.kind == 0 && b.bind_point == slot)?;
         r.cbuffers.iter().find(|c| c.name == b.name)
     }
 
     fn tex_info(&mut self, t: u32) -> TexInfo {
         let (dim, ret, ms) = match self.res.dims.get(&t) {
             Some((d, rt, _)) => (*d, ret_ty(*rt), false),
-            None => match self.p.rdef.as_ref().and_then(|r| r.resources.iter().find(|b| (b.kind == 2 || b.kind == 1) && b.bind_point == t)) {
-                Some(b) => (srv_dim_to_sb(b.dim), if b.ret == 3 { Ty::I } else if b.ret == 4 { Ty::U } else { Ty::F }, false),
+            None => match self.p.rdef.as_ref().and_then(|r| {
+                r.resources
+                    .iter()
+                    .find(|b| (b.kind == 2 || b.kind == 1) && b.bind_point == t)
+            }) {
+                Some(b) => (
+                    srv_dim_to_sb(b.dim),
+                    if b.ret == 3 {
+                        Ty::I
+                    } else if b.ret == 4 {
+                        Ty::U
+                    } else {
+                        Ty::F
+                    },
+                    false,
+                ),
                 None => {
-                    self.warn("texinfo", format!("no declaration for texture t{}; assuming Texture2D", t));
+                    self.warn(
+                        "texinfo",
+                        format!("no declaration for texture t{}; assuming Texture2D", t),
+                    );
                     (3, Ty::F, false)
                 }
             },
         };
         let (nc, ng) = dim_coords(dim);
-        TexInfo { dim, ret, ncoord: nc, ngrad: ng, ms: ms || dim == 4 || dim == 9 }
+        TexInfo {
+            dim,
+            ret,
+            ncoord: nc,
+            ngrad: ng,
+            ms: ms || dim == 4 || dim == 9,
+        }
     }
 
     // ---------------------------------------------------------------- operand reading
@@ -400,7 +463,15 @@ impl<'a> Tr<'a> {
         }
     }
 
-    fn sig_read(&mut self, sig_kind: u8, reg: u32, comps: &[u8], vtx: Option<Ex>, prefix: &str, want: Ty) -> Ex {
+    fn sig_read(
+        &mut self,
+        sig_kind: u8,
+        reg: u32,
+        comps: &[u8],
+        vtx: Option<Ex>,
+        prefix: &str,
+        want: Ty,
+    ) -> Ex {
         let sig: &[SigElem] = match sig_kind {
             0 => &self.p.isg,
             1 => &self.p.osg,
@@ -411,9 +482,19 @@ impl<'a> Tr<'a> {
             match find_field(sig, reg, c) {
                 Some(f) => {
                     let base = format!("{}.{}", prefix, f.name);
-                    refs.push(CompRef { base, comp: ["x", "y", "z", "w"][(c - f.lo.min(c)) as usize & 3].to_string(), bw: f.width, ty: f.ty });
+                    refs.push(CompRef {
+                        base,
+                        comp: ["x", "y", "z", "w"][(c - f.lo.min(c)) as usize & 3].to_string(),
+                        bw: f.width,
+                        ty: f.ty,
+                    });
                 }
-                None => refs.push(CompRef { base: format!("{}.v{}", prefix, reg), comp: ["x", "y", "z", "w"][c as usize & 3].to_string(), bw: 4, ty: Ty::F }),
+                None => refs.push(CompRef {
+                    base: format!("{}.v{}", prefix, reg),
+                    comp: ["x", "y", "z", "w"][c as usize & 3].to_string(),
+                    bw: 4,
+                    ty: Ty::F,
+                }),
             }
         }
         if let Some(v) = vtx {
@@ -421,7 +502,15 @@ impl<'a> Tr<'a> {
             let ex = compose(refs, want);
             if let Node::Raw(s) = &ex.n {
                 let (a, b) = s.split_once('.').unwrap_or((s.as_str(), ""));
-                return Ex::new(Node::Fmt(vec![Piece::S(format!("{}[", a)), Piece::E(v), Piece::S(format!("].{}", b))]), ex.ty, ex.w);
+                return Ex::new(
+                    Node::Fmt(vec![
+                        Piece::S(format!("{}[", a)),
+                        Piece::E(v),
+                        Piece::S(format!("].{}", b)),
+                    ]),
+                    ex.ty,
+                    ex.w,
+                );
             }
             return ex;
         }
@@ -440,11 +529,21 @@ impl<'a> Tr<'a> {
                         Some(r) => {
                             let root = r.base.split(['.', '[']).next().unwrap_or("").to_string();
                             self.cb_used.insert((slot, root));
-                            refs.push(CompRef { bw: r.width, base: r.base, comp: r.comp, ty: vtype_ty(r.vtype) })
+                            refs.push(CompRef {
+                                bw: r.width,
+                                base: r.base,
+                                comp: r.comp,
+                                ty: vtype_ty(r.vtype),
+                            })
                         }
                         None => {
                             self.raw_cbs.insert(slot);
-                            refs.push(CompRef { base: format!("cb{}[{}]", slot, reg), comp: ["x", "y", "z", "w"][c as usize & 3].to_string(), bw: 4, ty: Ty::F });
+                            refs.push(CompRef {
+                                base: format!("cb{}[{}]", slot, reg),
+                                comp: ["x", "y", "z", "w"][c as usize & 3].to_string(),
+                                bw: 4,
+                                ty: Ty::F,
+                            });
                         }
                     }
                 }
@@ -456,24 +555,58 @@ impl<'a> Tr<'a> {
                 let sw = letters(comps);
                 // array of 16-byte elements in reflection: g_Array[idx + k]
                 if let (Some(cb), Idx::Rel(imm, _)) = (cb, &last) {
-                    if let Some(v) = cb.vars.iter().find(|v| v.ty.elements > 1 && v.ty.class <= 1 && v.offset % 16 == 0 && *imm * 16 >= v.offset && *imm * 16 < v.offset + type_size(&v.ty).max(1)) {
+                    if let Some(v) = cb.vars.iter().find(|v| {
+                        v.ty.elements > 1
+                            && v.ty.class <= 1
+                            && v.offset % 16 == 0
+                            && *imm * 16 >= v.offset
+                            && *imm * 16 < v.offset + type_size(&v.ty).max(1)
+                    }) {
                         let first = v.offset / 16;
                         let idx_only = if let Idx::Rel(_, r) = &last {
                             let x = self.read(r, &[0], Ty::Any);
-                            if x.ty == Ty::F { coerce(x, Ty::U) } else { x }
+                            if x.ty == Ty::F {
+                                coerce(x, Ty::U)
+                            } else {
+                                x
+                            }
                         } else {
                             ix.clone()
                         };
                         let rel = *imm - first;
-                        let it = if idx_only.ty == Ty::Any { Ty::U } else { idx_only.ty };
-                        let idxe = if rel == 0 { idx_only } else { Ex::bin("+", 60, idx_only, lit(vec![rel], it), it) };
+                        let it = if idx_only.ty == Ty::Any {
+                            Ty::U
+                        } else {
+                            idx_only.ty
+                        };
+                        let idxe = if rel == 0 {
+                            idx_only
+                        } else {
+                            Ex::bin("+", 60, idx_only, lit(vec![rel], it), it)
+                        };
                         let ty = vtype_ty(v.ty.vtype);
-                        let ex = Ex::new(Node::Fmt(vec![Piece::S(format!("{}[", v.name)), Piece::E(idxe), Piece::S(format!("].{}", sw))]), ty, comps.len() as u8);
+                        let ex = Ex::new(
+                            Node::Fmt(vec![
+                                Piece::S(format!("{}[", v.name)),
+                                Piece::E(idxe),
+                                Piece::S(format!("].{}", sw)),
+                            ]),
+                            ty,
+                            comps.len() as u8,
+                        );
                         return coerce(ex, want);
                     }
                 }
                 self.raw_cbs.insert(slot);
-                let ex = Ex::new(Node::Fmt(vec![Piece::S(format!("cb{}[", slot)), Piece::E(ix), Piece::S(format!("].{}", sw))]), Ty::F, comps.len() as u8);
+                let ex = Ex::new(
+                    Node::Fmt(vec![
+                        Piece::S(format!("cb{}[", slot)),
+                        Piece::E(ix),
+                        Piece::S(format!("].{}", sw)),
+                    ]),
+                    Ty::F,
+                    comps.len() as u8,
+                );
                 coerce(ex, want)
             }
         }
@@ -481,7 +614,11 @@ impl<'a> Tr<'a> {
 
     /// Read an operand as `want` for the destination components `dc` (selecting swizzle positions).
     fn read(&mut self, o: &Operand, dc: &[u8], want: Ty) -> Ex {
-        let want = if want == Ty::Any && (o.abs || o.neg) { Ty::F } else { want };
+        let want = if want == Ty::Any && (o.abs || o.neg) {
+            Ty::F
+        } else {
+            want
+        };
         let sw = o.swizzle();
         let comps: Vec<u8> = dc.iter().map(|&c| sw[c as usize & 3]).collect();
         let w = comps.len();
@@ -490,11 +627,24 @@ impl<'a> Tr<'a> {
                 let reg = o.index(0).unwrap_or(0);
                 let want_eff = if want == Ty::Any { self.rty(reg) } else { want };
                 let id = self.reads.len();
-                self.reads.push(ReadInfo { reg, comps: comps.clone(), want: want_eff });
+                self.reads.push(ReadInfo {
+                    reg,
+                    comps: comps.clone(),
+                    want: want_eff,
+                });
                 Ex::new(Node::Reg(id), want_eff, w as u8)
             }
             4 => {
-                let v: Vec<u32> = comps.iter().map(|&c| if o.imm.len() == 1 { o.imm[0] } else { o.imm.get(c as usize).copied().unwrap_or(0) }).collect();
+                let v: Vec<u32> = comps
+                    .iter()
+                    .map(|&c| {
+                        if o.imm.len() == 1 {
+                            o.imm[0]
+                        } else {
+                            o.imm.get(c as usize).copied().unwrap_or(0)
+                        }
+                    })
+                    .collect();
                 lit(v, Ty::Any)
             }
             1 => {
@@ -534,14 +684,36 @@ impl<'a> Tr<'a> {
                 let ix = o.idx.first().cloned().unwrap_or(Idx::Imm(0));
                 let ixe = self.idx_ex(&ix);
                 let ty = self.icb_ty();
-                coerce(Ex::new(Node::Fmt(vec![Piece::S("icb[".into()), Piece::E(ixe), Piece::S(format!("].{}", letters(&comps)))]), ty, w as u8), want)
+                coerce(
+                    Ex::new(
+                        Node::Fmt(vec![
+                            Piece::S("icb[".into()),
+                            Piece::E(ixe),
+                            Piece::S(format!("].{}", letters(&comps))),
+                        ]),
+                        ty,
+                        w as u8,
+                    ),
+                    want,
+                )
             }
             3 => {
                 self.impure = true;
                 let n = o.index(0).unwrap_or(0);
                 let ix = o.idx.get(1).cloned().unwrap_or(Idx::Imm(0));
                 let ixe = self.idx_ex(&ix);
-                coerce(Ex::new(Node::Fmt(vec![Piece::S(format!("x{}[", n)), Piece::E(ixe), Piece::S(format!("].{}", letters(&comps)))]), Ty::F, w as u8), want)
+                coerce(
+                    Ex::new(
+                        Node::Fmt(vec![
+                            Piece::S(format!("x{}[", n)),
+                            Piece::E(ixe),
+                            Piece::S(format!("].{}", letters(&comps))),
+                        ]),
+                        Ty::F,
+                        w as u8,
+                    ),
+                    want,
+                )
             }
             t @ (11 | 22 | 23 | 24 | 28 | 32..=37) => {
                 let (name, sem, ty, nw) = match t {
@@ -557,12 +729,22 @@ impl<'a> Tr<'a> {
                     36 => ("vThreadIDInGroupFlattened", "SV_GroupIndex", Ty::U, 1),
                     _ => ("vGSInstanceID", "SV_GSInstanceID", Ty::U, 1),
                 };
-                self.builtins.insert(name.to_string(), format!("{} {} : {}", ty.vec(nw), name, sem));
-                let text = if nw == 1 { name.to_string() } else { format!("{}.{}", name, letters(&comps)) };
+                self.builtins.insert(
+                    name.to_string(),
+                    format!("{} {} : {}", ty.vec(nw), name, sem),
+                );
+                let text = if nw == 1 {
+                    name.to_string()
+                } else {
+                    format!("{}.{}", name, letters(&comps))
+                };
                 coerce(Ex::raw(text, ty, w as u8), want)
             }
             t => {
-                self.warn(&format!("opnd{}", t), format!("operand type {} is not supported as a source", t));
+                self.warn(
+                    &format!("opnd{}", t),
+                    format!("operand type {} is not supported as a source", t),
+                );
                 Ex::raw(format!("operand{}", t), Ty::F, w as u8)
             }
         };
@@ -595,7 +777,9 @@ impl<'a> Tr<'a> {
     }
     fn icb_is_float(&self) -> bool {
         match self.icb_data() {
-            Some(d) => d.iter().all(|&v| v == 0 || ((v >> 23) & 0xff >= 0x40 && (v >> 23) & 0xff < 0xc0)),
+            Some(d) => d
+                .iter()
+                .all(|&v| v == 0 || ((v >> 23) & 0xff >= 0x40 && (v >> 23) & 0xff < 0xc0)),
             None => true,
         }
     }
@@ -618,13 +802,27 @@ impl<'a> Tr<'a> {
                     Ty::U => self.votes[reg as usize][2] += dc.len() as u32,
                     Ty::Any => {}
                 }
-                out.push(Stmt::Assign { reg, mask, e, pure, rid1: usize::MAX });
+                out.push(Stmt::Assign {
+                    reg,
+                    mask,
+                    e,
+                    pure,
+                    rid1: usize::MAX,
+                });
             }
             13 => {}
             2 | 12 | 15 | 38 | 39 => {
-                let sig: &[SigElem] = if self.phase >= 1 { &self.p.psg } else { &self.p.osg };
+                let sig: &[SigElem] = if self.phase >= 1 {
+                    &self.p.psg
+                } else {
+                    &self.p.osg
+                };
                 if o.ty == 2 {
-                    let reg = o.idx.last().and_then(|i| if let Idx::Imm(v) = i { Some(*v) } else { None }).unwrap_or(0);
+                    let reg = o
+                        .idx
+                        .last()
+                        .and_then(|i| if let Idx::Imm(v) = i { Some(*v) } else { None })
+                        .unwrap_or(0);
                     // group destination components by field
                     let mut groups: Vec<FieldGroup> = Vec::new();
                     for (k, &c) in dc.iter().enumerate() {
@@ -647,9 +845,23 @@ impl<'a> Tr<'a> {
                         let src: Vec<u8> = pos.iter().map(|p| p.0).collect();
                         let fcs: Vec<u8> = pos.iter().map(|p| p.1).collect();
                         let rhs = coerce(swz(e.clone(), &src), ty);
-                        let sw = if fcs.len() as u8 == fw && fcs.iter().enumerate().all(|(i, &c)| c as usize == i) { String::new() } else { format!(".{}", letters(&fcs)) };
+                        let sw = if fcs.len() as u8 == fw
+                            && fcs.iter().enumerate().all(|(i, &c)| c as usize == i)
+                        {
+                            String::new()
+                        } else {
+                            format!(".{}", letters(&fcs))
+                        };
                         let lhs = match &pre {
-                            Some(ix) => Ex::new(Node::Fmt(vec![Piece::S("o[".into()), Piece::E(ix.clone()), Piece::S(format!("].{}{}", name, sw))]), ty, fcs.len() as u8),
+                            Some(ix) => Ex::new(
+                                Node::Fmt(vec![
+                                    Piece::S("o[".into()),
+                                    Piece::E(ix.clone()),
+                                    Piece::S(format!("].{}{}", name, sw)),
+                                ]),
+                                ty,
+                                fcs.len() as u8,
+                            ),
                             None => Ex::raw(format!("o.{}{}", name, sw), ty, fcs.len() as u8),
                         };
                         out.push(Stmt::Eff(Ex::bin("=", 0, lhs, rhs, ty)));
@@ -663,9 +875,21 @@ impl<'a> Tr<'a> {
                     };
                     let _ = want_name;
                     let ty = if o.ty == 15 { Ty::U } else { Ty::F };
-                    let fname = self.p.osg.iter().find(|s| s.reg == u32::MAX).map(field_name).unwrap_or_else(|| nm.to_string());
+                    let fname = self
+                        .p
+                        .osg
+                        .iter()
+                        .find(|s| s.reg == u32::MAX)
+                        .map(field_name)
+                        .unwrap_or_else(|| nm.to_string());
                     let lhs = Ex::raw(format!("o.{}", fname), ty, 1);
-                    out.push(Stmt::Eff(Ex::bin("=", 0, lhs, coerce(swz(e, &[0]), ty), ty)));
+                    out.push(Stmt::Eff(Ex::bin(
+                        "=",
+                        0,
+                        lhs,
+                        coerce(swz(e, &[0]), ty),
+                        ty,
+                    )));
                 }
             }
             3 => {
@@ -673,20 +897,46 @@ impl<'a> Tr<'a> {
                 let ix = o.idx.get(1).cloned().unwrap_or(Idx::Imm(0));
                 let ixe = self.idx_ex(&ix);
                 let full = mask == 0xf;
-                let sw = if full { String::new() } else { format!(".{}", letters(&dc)) };
-                let lhs = Ex::new(Node::Fmt(vec![Piece::S(format!("x{}[", n)), Piece::E(ixe), Piece::S(format!("]{}", sw))]), Ty::F, dc.len() as u8);
+                let sw = if full {
+                    String::new()
+                } else {
+                    format!(".{}", letters(&dc))
+                };
+                let lhs = Ex::new(
+                    Node::Fmt(vec![
+                        Piece::S(format!("x{}[", n)),
+                        Piece::E(ixe),
+                        Piece::S(format!("]{}", sw)),
+                    ]),
+                    Ty::F,
+                    dc.len() as u8,
+                );
                 out.push(Stmt::Eff(Ex::bin("=", 0, lhs, coerce(e, Ty::F), Ty::F)));
             }
             31 => {
                 let n = o.index(0).unwrap_or(0);
                 let ix = o.idx.get(1).cloned().unwrap_or(Idx::Imm(0));
                 let ixe = self.idx_ex(&ix);
-                let lhs = Ex::new(Node::Fmt(vec![Piece::S(format!("g{}[", n)), Piece::E(ixe), Piece::S(format!("].{}", letters(&dc)))]), Ty::U, dc.len() as u8);
+                let lhs = Ex::new(
+                    Node::Fmt(vec![
+                        Piece::S(format!("g{}[", n)),
+                        Piece::E(ixe),
+                        Piece::S(format!("].{}", letters(&dc))),
+                    ]),
+                    Ty::U,
+                    dc.len() as u8,
+                );
                 out.push(Stmt::Eff(Ex::bin("=", 0, lhs, coerce(e, Ty::U), Ty::U)));
             }
             t => {
-                self.warn(&format!("dst{}", t), format!("operand type {} is not supported as a destination", t));
-                out.push(Stmt::Comment(format!("write to unsupported operand type {} dropped", t)));
+                self.warn(
+                    &format!("dst{}", t),
+                    format!("operand type {} is not supported as a destination", t),
+                );
+                out.push(Stmt::Comment(format!(
+                    "write to unsupported operand type {} dropped",
+                    t
+                )));
             }
         }
     }
@@ -708,7 +958,12 @@ impl<'a> Tr<'a> {
         if !ins.has_offset {
             return None;
         }
-        let v: Vec<u32> = ins.offset.iter().take(ng.max(1)).map(|&x| x as i32 as u32).collect();
+        let v: Vec<u32> = ins
+            .offset
+            .iter()
+            .take(ng.max(1))
+            .map(|&x| x as i32 as u32)
+            .collect();
         Some(lit(v, Ty::I))
     }
 
@@ -716,7 +971,12 @@ impl<'a> Tr<'a> {
         use Ty::*;
         let op = ins.op;
         let nd = ndst(op);
-        let dc: Vec<u8> = ins.ops.first().filter(|_| nd >= 1).map(|o| comps_of(o.mask())).unwrap_or_default();
+        let dc: Vec<u8> = ins
+            .ops
+            .first()
+            .filter(|_| nd >= 1)
+            .map(|o| comps_of(o.mask()))
+            .unwrap_or_default();
         let w = dc.len() as u8;
         self.impure = false;
         macro_rules! s {
@@ -780,7 +1040,11 @@ impl<'a> Tr<'a> {
                 let dd: Vec<u8> = (0..n as u8).collect();
                 let a = self.src(ins, nd, &dd, F);
                 let b = self.src(ins, nd + 1, &dd, F);
-                let e = if n == 1 { Ex::bin("*", 70, a, b, F) } else { Ex::call("dot", vec![a, b], F, 1) };
+                let e = if n == 1 {
+                    Ex::bin("*", 70, a, b, F)
+                } else {
+                    Ex::call("dot", vec![a, b], F, 1)
+                };
                 fin!(e)
             }
             25 => fin!(un!("exp2", F)),
@@ -861,7 +1125,12 @@ impl<'a> Tr<'a> {
                     let dc0 = comps_of(ins.ops[0].mask());
                     let a0 = self.src(ins, 2, &dc0, t);
                     let b0 = self.src(ins, 3, &dc0, t);
-                    let e = Ex::call(if op == 38 { "imul_hi" } else { "umul_hi" }, vec![a0, b0], t, dc0.len() as u8);
+                    let e = Ex::call(
+                        if op == 38 { "imul_hi" } else { "umul_hi" },
+                        vec![a0, b0],
+                        t,
+                        dc0.len() as u8,
+                    );
                     self.impure = false;
                     let d0 = ins.ops[0].clone();
                     self.write(&d0, e, out);
@@ -916,7 +1185,11 @@ impl<'a> Tr<'a> {
                 }
             }
             132 | 133 => {
-                let (sum_op, carry_name) = if op == 132 { ("+", "uaddc_carry") } else { ("-", "usubb_borrow") };
+                let (sum_op, carry_name) = if op == 132 {
+                    ("+", "uaddc_carry")
+                } else {
+                    ("-", "usubb_borrow")
+                };
                 if ins.ops.first().map(|o| o.ty != 13).unwrap_or(false) {
                     let d0 = ins.ops[0].clone();
                     let c0 = comps_of(d0.mask());
@@ -931,7 +1204,11 @@ impl<'a> Tr<'a> {
                     let a = self.src(ins, 2, &c1, U);
                     let b = self.src(ins, 3, &c1, U);
                     self.impure = false;
-                    self.write(&d1, Ex::call(carry_name, vec![a, b], U, c1.len() as u8), out);
+                    self.write(
+                        &d1,
+                        Ex::call(carry_name, vec![a, b], U, c1.len() as u8),
+                        out,
+                    );
                 }
             }
             27 => fin!({
@@ -968,7 +1245,16 @@ impl<'a> Tr<'a> {
             141 => fin!(un!("reversebits", U)),
             138..=140 => fin!({
                 let n = if op == 140 { 4 } else { 3 };
-                let args: Vec<Ex> = (0..n).map(|k| self.src(ins, nd + k, &dc, if op == 139 && k == n - 1 { I } else { U })).collect();
+                let args: Vec<Ex> = (0..n)
+                    .map(|k| {
+                        self.src(
+                            ins,
+                            nd + k,
+                            &dc,
+                            if op == 139 && k == n - 1 { I } else { U },
+                        )
+                    })
+                    .collect();
                 let t = if op == 139 { I } else { U };
                 Ex::call(["ubfe", "ibfe", "bfi"][(op - 138) as usize], args, t, w)
             }),
@@ -997,7 +1283,15 @@ impl<'a> Tr<'a> {
                         let (a, b) = (coerce(a, t), coerce(b, t));
                         let (x, y) = if flip { (b, a) } else { (a, b) };
                         self.impure = false;
-                        self.write(&d, Ex::new(Node::Cond(Box::new(c), Box::new(x), Box::new(y)), t, cc.len() as u8), out);
+                        self.write(
+                            &d,
+                            Ex::new(
+                                Node::Cond(Box::new(c), Box::new(x), Box::new(y)),
+                                t,
+                                cc.len() as u8,
+                            ),
+                            out,
+                        );
                     }
                 }
             }
@@ -1039,7 +1333,11 @@ impl<'a> Tr<'a> {
             9 | 19 | 20 | 117 | 118 | 119 => {
                 self.gs_stream = true;
                 let sn = ins.ops.first().and_then(|o| o.index(0)).unwrap_or(0);
-                let sname = if op >= 117 && sn != 0 { format!("stream{}", sn) } else { "stream".to_string() };
+                let sname = if op >= 117 && sn != 0 {
+                    format!("stream{}", sn)
+                } else {
+                    "stream".to_string()
+                };
                 let call = match op {
                     9 | 118 => format!("{}.RestartStrip()", sname),
                     19 | 117 => format!("{}.Append(o)", sname),
@@ -1065,20 +1363,37 @@ impl<'a> Tr<'a> {
                 out.push(Stmt::Eff(Ex::raw(format!("{}()", n), U, 1)));
             }
             4 | 5 | 44 => {
-                self.warn("call", "subroutine call/label instructions are printed as comments".into());
+                self.warn(
+                    "call",
+                    "subroutine call/label instructions are printed as comments".into(),
+                );
                 out.push(Stmt::Comment(instr_text(ins, &self.res)));
             }
             _ => {
                 // generic fallback: pseudo-function named like the instruction, kept impure so it is never folded
                 let name = opname(op).unwrap_or("unknown").to_string();
                 if opname(op).is_some() && !is_decl(op) {
-                    self.warn(&format!("op{}", op), format!("{}: no HLSL rendering, printed as a pseudo-call", name));
+                    self.warn(
+                        &format!("op{}", op),
+                        format!("{}: no HLSL rendering, printed as a pseudo-call", name),
+                    );
                 }
                 let mut args = Vec::new();
-                let dcs = if nd >= 1 { dc.clone() } else { vec![0, 1, 2, 3] };
+                let dcs = if nd >= 1 {
+                    dc.clone()
+                } else {
+                    vec![0, 1, 2, 3]
+                };
                 for k in nd..ins.ops.len() {
                     if matches!(ins.ops[k].ty, 6 | 7 | 30 | 31) {
-                        args.push(Ex::raw(crate::dxbc::disasm::operand_str(&ins.ops[k], crate::dxbc::disasm::Kind::X), Any, 1));
+                        args.push(Ex::raw(
+                            crate::dxbc::disasm::operand_str(
+                                &ins.ops[k],
+                                crate::dxbc::disasm::Kind::X,
+                            ),
+                            Any,
+                            1,
+                        ));
                     } else {
                         args.push(self.src(ins, k, &dcs, Any));
                     }
@@ -1088,7 +1403,11 @@ impl<'a> Tr<'a> {
                 if nd >= 1 {
                     for (k, op) in ins.ops.iter().enumerate().take(nd) {
                         let d = op.clone();
-                        let e2 = if k == 0 { e.clone() } else { Ex::call(&format!("{}_{}", name, k), vec![], Any, 1) };
+                        let e2 = if k == 0 {
+                            e.clone()
+                        } else {
+                            Ex::call(&format!("{}_{}", name, k), vec![], Any, 1)
+                        };
                         let e2 = coerce(e2, F);
                         self.impure = true;
                         self.write(&d, e2, out);
@@ -1105,8 +1424,13 @@ impl<'a> Tr<'a> {
         let op = ins.op;
         let po = op == 127 || op == 128;
         let (ti_idx, si_idx) = if po { (3, 4) } else { (2, 3) };
-        let (Some(dst), Some(tex), Some(smp)) = (ins.ops.first(), ins.ops.get(ti_idx), ins.ops.get(si_idx)) else {
-            self.warn("sample-short", format!("{}: too few operands", opname(op).unwrap_or("?")));
+        let (Some(dst), Some(tex), Some(smp)) =
+            (ins.ops.first(), ins.ops.get(ti_idx), ins.ops.get(si_idx))
+        else {
+            self.warn(
+                "sample-short",
+                format!("{}: too few operands", opname(op).unwrap_or("?")),
+            );
             return;
         };
         let dc = comps_of(dst.mask());
@@ -1176,7 +1500,14 @@ impl<'a> Tr<'a> {
                     let r = sc(self, 4, 1, F);
                     args.push(r);
                 }
-                (if cmp { format!("GatherCmp{}", &base[6..]) } else { base.to_string() }, 4)
+                (
+                    if cmp {
+                        format!("GatherCmp{}", &base[6..])
+                    } else {
+                        base.to_string()
+                    },
+                    4,
+                )
             }
             _ => ("Sample".to_string(), 4),
         };
@@ -1188,11 +1519,36 @@ impl<'a> Tr<'a> {
         let e = if op == 108 {
             let c = args.remove(1);
             let s0 = args.remove(0);
-            let a = Ex::call(&format!("{}.CalculateLevelOfDetail", tname), vec![s0.clone(), c.clone()], F, 1);
-            let b = Ex::call(&format!("{}.CalculateLevelOfDetailUnclamped", tname), vec![s0, c], F, 1);
-            let items: Vec<Ex> = pos.iter().map(|&p| if p == 0 { a.clone() } else if p == 1 { b.clone() } else { lit(vec![0], F) }).collect();
+            let a = Ex::call(
+                &format!("{}.CalculateLevelOfDetail", tname),
+                vec![s0.clone(), c.clone()],
+                F,
+                1,
+            );
+            let b = Ex::call(
+                &format!("{}.CalculateLevelOfDetailUnclamped", tname),
+                vec![s0, c],
+                F,
+                1,
+            );
+            let items: Vec<Ex> = pos
+                .iter()
+                .map(|&p| {
+                    if p == 0 {
+                        a.clone()
+                    } else if p == 1 {
+                        b.clone()
+                    } else {
+                        lit(vec![0], F)
+                    }
+                })
+                .collect();
             let wn = items.len() as u8;
-            if wn == 1 { items.into_iter().next().unwrap() } else { Ex::new(Node::Vecn(items), F, wn) }
+            if wn == 1 {
+                items.into_iter().next().unwrap()
+            } else {
+                Ex::new(Node::Vecn(items), F, wn)
+            }
         } else {
             let call = Ex::call(&format!("{}.{}", tname, method), args, rty, rw);
             swz(call, if rw == 1 { &[0u8][..] } else { &pos })
@@ -1210,10 +1566,18 @@ impl<'a> Tr<'a> {
         let dc = comps_of(dst.mask());
         match op {
             45 | 46 => {
-                let (Some(tex),) = (ins.ops.get(2),) else { return };
+                let (Some(tex),) = (ins.ops.get(2),) else {
+                    return;
+                };
                 let ti = self.tex_info(tex.index(0).unwrap_or(0));
                 let tname = self.tex_expr_name(tex);
-                let n = if ti.dim == 1 || ti.dim == 11 { 1 } else if ti.ms { ti.ncoord } else { ti.ncoord + 1 };
+                let n = if ti.dim == 1 || ti.dim == 11 {
+                    1
+                } else if ti.ms {
+                    ti.ncoord
+                } else {
+                    ti.ncoord + 1
+                };
                 let cc: Vec<u8> = (0..n as u8).collect();
                 let addr = self.src(ins, 1, &cc, I);
                 let mut args = vec![addr];
@@ -1239,7 +1603,12 @@ impl<'a> Tr<'a> {
                 let mip = self.src(ins, 1, &[0], U);
                 let kind = ["", "_rcpFloat", "_uint"][(ins.control & 3).min(2) as usize];
                 let ty = if kind == "_uint" { U } else { F };
-                let call = Ex::call(&format!("resinfo{}", kind), vec![Ex::raw(tname, U, 1), mip], ty, 4);
+                let call = Ex::call(
+                    &format!("resinfo{}", kind),
+                    vec![Ex::raw(tname, U, 1), mip],
+                    ty,
+                    4,
+                );
                 self.impure = false;
                 let d = dst.clone();
                 self.write(&d, swz(call, &pos), out);
@@ -1285,13 +1654,23 @@ impl<'a> Tr<'a> {
         let op = ins.op;
         let uv = |s: &Self, o: &Operand| -> (String, u8) {
             let n = o.index(0).unwrap_or(0);
-            let k = if o.ty == 31 { if s.tgsm_structured.contains(&n) { 2 } else { 1 } } else { s.uav_kind.get(&n).copied().unwrap_or(0) };
+            let k = if o.ty == 31 {
+                if s.tgsm_structured.contains(&n) {
+                    2
+                } else {
+                    1
+                }
+            } else {
+                s.uav_kind.get(&n).copied().unwrap_or(0)
+            };
             (s.res_expr(o), k)
         };
         match op {
             163 => {
                 // ld_uav_typed dst, addr, u
-                let (Some(dst), Some(u)) = (ins.ops.first(), ins.ops.get(2)) else { return };
+                let (Some(dst), Some(u)) = (ins.ops.first(), ins.ops.get(2)) else {
+                    return;
+                };
                 let n = u.index(0).unwrap_or(0);
                 let (dim, ret) = self.uavs.get(&n).copied().unwrap_or((3, 0x5555));
                 let (nc, _) = dim_coords(dim);
@@ -1299,7 +1678,15 @@ impl<'a> Tr<'a> {
                 let addr = self.src(ins, 1, &cc, U);
                 let name = self.uav_name(n);
                 let rt = ret_ty(ret);
-                let ex = Ex::new(Node::Fmt(vec![Piece::S(format!("{}[", name)), Piece::E(addr), Piece::S("]".into())]), rt, 4);
+                let ex = Ex::new(
+                    Node::Fmt(vec![
+                        Piece::S(format!("{}[", name)),
+                        Piece::E(addr),
+                        Piece::S("]".into()),
+                    ]),
+                    rt,
+                    4,
+                );
                 let ts = u.swizzle();
                 let dc = comps_of(dst.mask());
                 let pos: Vec<u8> = dc.iter().map(|&c| ts[c as usize & 3]).collect();
@@ -1310,7 +1697,9 @@ impl<'a> Tr<'a> {
             }
             164 => {
                 // store_uav_typed u, addr, value
-                let (Some(u), Some(_)) = (ins.ops.first(), ins.ops.get(2)) else { return };
+                let (Some(u), Some(_)) = (ins.ops.first(), ins.ops.get(2)) else {
+                    return;
+                };
                 let n = u.index(0).unwrap_or(0);
                 let (dim, ret) = self.uavs.get(&n).copied().unwrap_or((3, 0x5555));
                 let (nc, _) = dim_coords(dim);
@@ -1318,40 +1707,72 @@ impl<'a> Tr<'a> {
                 let addr = self.src(ins, 1, &cc, U);
                 let rt = ret_ty(ret);
                 let val = self.src(ins, 2, &[0, 1, 2, 3], rt);
-                let lhs = Ex::new(Node::Fmt(vec![Piece::S(format!("{}[", self.uav_name(n))), Piece::E(addr), Piece::S("]".into())]), rt, 4);
+                let lhs = Ex::new(
+                    Node::Fmt(vec![
+                        Piece::S(format!("{}[", self.uav_name(n))),
+                        Piece::E(addr),
+                        Piece::S("]".into()),
+                    ]),
+                    rt,
+                    4,
+                );
                 out.push(Stmt::Eff(Ex::bin("=", 0, lhs, val, rt)));
             }
             165 => {
                 // ld_raw dst, byteaddr, res
-                let (Some(dst), Some(r)) = (ins.ops.first(), ins.ops.get(2)) else { return };
+                let (Some(dst), Some(r)) = (ins.ops.first(), ins.ops.get(2)) else {
+                    return;
+                };
                 let dc = comps_of(dst.mask());
                 let rs = r.swizzle();
                 let pos: Vec<u8> = dc.iter().map(|&c| rs[c as usize & 3]).collect();
                 let hi = pos.iter().copied().max().unwrap_or(0) + 1;
                 let addr = self.src(ins, 1, &[0], U);
                 let name = self.res_expr(r);
-                let m = if hi == 1 { "Load".to_string() } else { format!("Load{}", hi) };
+                let m = if hi == 1 {
+                    "Load".to_string()
+                } else {
+                    format!("Load{}", hi)
+                };
                 let call = Ex::call(&format!("{}.{}", name, m), vec![addr], U, hi);
                 self.impure = true;
                 let d = dst.clone();
                 self.write(&d, swz(call, &pos), out);
             }
             166 => {
-                let (Some(r),) = (ins.ops.first(),) else { return };
+                let (Some(r),) = (ins.ops.first(),) else {
+                    return;
+                };
                 let dc = comps_of(r.mask());
                 let addr = self.src(ins, 1, &[0], U);
                 let val = self.src(ins, 2, &dc, U);
-                let m = if dc.len() == 1 { "Store".to_string() } else { format!("Store{}", dc.len()) };
-                out.push(Stmt::Eff(Ex::call(&format!("{}.{}", self.res_expr(r), m), vec![addr, val], U, 1)));
+                let m = if dc.len() == 1 {
+                    "Store".to_string()
+                } else {
+                    format!("Store{}", dc.len())
+                };
+                out.push(Stmt::Eff(Ex::call(
+                    &format!("{}.{}", self.res_expr(r), m),
+                    vec![addr, val],
+                    U,
+                    1,
+                )));
             }
             167 => {
-                let (Some(dst), Some(r)) = (ins.ops.first(), ins.ops.get(3)) else { return };
+                let (Some(dst), Some(r)) = (ins.ops.first(), ins.ops.get(3)) else {
+                    return;
+                };
                 let dc = comps_of(dst.mask());
                 let rs = r.swizzle();
                 let pos: Vec<u8> = dc.iter().map(|&c| rs[c as usize & 3]).collect();
                 let idx = self.src(ins, 1, &[0], U);
                 let off = self.src(ins, 2, &[0], U);
-                let call = Ex::call("LoadStructured", vec![Ex::raw(self.res_expr(r), U, 1), idx, off], U, 4);
+                let call = Ex::call(
+                    "LoadStructured",
+                    vec![Ex::raw(self.res_expr(r), U, 1), idx, off],
+                    U,
+                    4,
+                );
                 self.impure = true;
                 let d = dst.clone();
                 self.write(&d, swz(call, &pos), out);
@@ -1362,7 +1783,12 @@ impl<'a> Tr<'a> {
                 let idx = self.src(ins, 1, &[0], U);
                 let off = self.src(ins, 2, &[0], U);
                 let val = self.src(ins, 3, &dc, U);
-                out.push(Stmt::Eff(Ex::call("StoreStructured", vec![Ex::raw(self.res_expr(r), U, 1), idx, off, val], U, 1)));
+                out.push(Stmt::Eff(Ex::call(
+                    "StoreStructured",
+                    vec![Ex::raw(self.res_expr(r), U, 1), idx, off, val],
+                    U,
+                    1,
+                )));
             }
             _ => {
                 // atomics: atomic_*: (res, addr, [cmp,] value) ; imm_atomic_*: (dst, res, addr, [cmp,] value) ; alloc/consume: (dst, res)
@@ -1372,7 +1798,13 @@ impl<'a> Tr<'a> {
                     169 | 181 => "InterlockedAnd",
                     170 | 182 => "InterlockedOr",
                     171 | 183 => "InterlockedXor",
-                    172 | 185 => if op == 172 { "InterlockedCompareStore" } else { "InterlockedCompareExchange" },
+                    172 | 185 => {
+                        if op == 172 {
+                            "InterlockedCompareStore"
+                        } else {
+                            "InterlockedCompareExchange"
+                        }
+                    }
                     173 | 180 => "InterlockedAdd",
                     174 | 186 => "InterlockedMax",
                     175 | 187 => "InterlockedMin",
@@ -1395,10 +1827,28 @@ impl<'a> Tr<'a> {
                     self.write(&d, call, out);
                     return;
                 }
-                let na = if r.ty == 31 { kind.max(1) } else { match kind { 0 => { let n = r.index(0).unwrap_or(0); dim_coords(self.uavs.get(&n).map(|x| x.0).unwrap_or(3)).0 as u8 } k => k.max(1) } };
+                let na = if r.ty == 31 {
+                    kind.max(1)
+                } else {
+                    match kind {
+                        0 => {
+                            let n = r.index(0).unwrap_or(0);
+                            dim_coords(self.uavs.get(&n).map(|x| x.0).unwrap_or(3)).0 as u8
+                        }
+                        k => k.max(1),
+                    }
+                };
                 let cc: Vec<u8> = (0..na).collect();
                 let addr = self.src(ins, k0 + 1, &cc, U);
-                let target = Ex::new(Node::Fmt(vec![Piece::S(format!("{}[", rname)), Piece::E(addr), Piece::S("]".into())]), U, 1);
+                let target = Ex::new(
+                    Node::Fmt(vec![
+                        Piece::S(format!("{}[", rname)),
+                        Piece::E(addr),
+                        Piece::S("]".into()),
+                    ]),
+                    U,
+                    1,
+                );
                 let mut args = vec![target];
                 let nv = ins.ops.len().saturating_sub(k0 + 2);
                 for j in 0..nv {
@@ -1455,8 +1905,18 @@ impl<'a> Tr<'a> {
                     if stack.len() > 1 {
                         let (k, body) = stack.pop().unwrap();
                         let st = match k {
-                            Fk::If(c, nz) => Stmt::If { cond: c, nz, then: body, els: vec![] },
-                            Fk::Else(c, nz, then) => Stmt::If { cond: c, nz, then, els: body },
+                            Fk::If(c, nz) => Stmt::If {
+                                cond: c,
+                                nz,
+                                then: body,
+                                els: vec![],
+                            },
+                            Fk::Else(c, nz, then) => Stmt::If {
+                                cond: c,
+                                nz,
+                                then,
+                                els: body,
+                            },
                             other => {
                                 self.warn("endif", "`endif` closes a different block".into());
                                 stack.push((other, body));
@@ -1495,13 +1955,26 @@ impl<'a> Tr<'a> {
                     }
                 }
                 6 => {
-                    let v = ins.ops.first().and_then(|o| o.imm.first().copied()).unwrap_or(0);
+                    let v = ins
+                        .ops
+                        .first()
+                        .and_then(|o| o.imm.first().copied())
+                        .unwrap_or(0);
                     cur!().push(Stmt::Label(format!("case {}:", v as i32)));
                 }
                 10 => cur!().push(Stmt::Label("default:".into())),
-                2 => cur!().push(Stmt::Jump { kind: "break", cond: None }),
-                7 => cur!().push(Stmt::Jump { kind: "continue", cond: None }),
-                62 => cur!().push(Stmt::Jump { kind: "return", cond: None }),
+                2 => cur!().push(Stmt::Jump {
+                    kind: "break",
+                    cond: None,
+                }),
+                7 => cur!().push(Stmt::Jump {
+                    kind: "continue",
+                    cond: None,
+                }),
+                62 => cur!().push(Stmt::Jump {
+                    kind: "return",
+                    cond: None,
+                }),
                 3 | 8 | 63 | 13 => {
                     self.impure = false;
                     let c = self.src(ins, 0, &[0], Ty::U);
@@ -1511,14 +1984,23 @@ impl<'a> Tr<'a> {
                         63 => "return",
                         _ => "discard",
                     };
-                    cur!().push(Stmt::Jump { kind, cond: Some((c, ins.test_nz)) });
+                    cur!().push(Stmt::Jump {
+                        kind,
+                        cond: Some((c, ins.test_nz)),
+                    });
                 }
                 _ => {
                     if is_decl(op) || ins.custom.is_some() {
                         continue;
                     }
                     if ins.bad {
-                        self.warn("badinstr", format!("instruction {} could not be decoded; skipped", opname(op).unwrap_or("?")));
+                        self.warn(
+                            "badinstr",
+                            format!(
+                                "instruction {} could not be decoded; skipped",
+                                opname(op).unwrap_or("?")
+                            ),
+                        );
                         cur!().push(Stmt::Comment(instr_text(ins, &self.res)));
                         continue;
                     }
@@ -1535,11 +2017,24 @@ impl<'a> Tr<'a> {
             }
         }
         while stack.len() > 1 {
-            self.warn("unclosed", "unterminated control flow block at end of shader".into());
+            self.warn(
+                "unclosed",
+                "unterminated control flow block at end of shader".into(),
+            );
             let (k, body) = stack.pop().unwrap();
             let st = match k {
-                Fk::If(c, nz) => Stmt::If { cond: c, nz, then: body, els: vec![] },
-                Fk::Else(c, nz, then) => Stmt::If { cond: c, nz, then, els: body },
+                Fk::If(c, nz) => Stmt::If {
+                    cond: c,
+                    nz,
+                    then: body,
+                    els: vec![],
+                },
+                Fk::Else(c, nz, then) => Stmt::If {
+                    cond: c,
+                    nz,
+                    then,
+                    els: body,
+                },
                 Fk::Loop => Stmt::Loop(body),
                 Fk::Switch(sel) => Stmt::Switch { sel, body },
                 Fk::Root => break,
@@ -1558,7 +2053,9 @@ fn heads<'s>(s: &'s Stmt, f: &mut dyn FnMut(&'s Ex)) {
         Stmt::Eff(e) => f(e),
         Stmt::If { cond, .. } => f(cond),
         Stmt::Switch { sel, .. } => f(sel),
-        Stmt::Jump { cond: Some((c, _)), .. } => f(c),
+        Stmt::Jump {
+            cond: Some((c, _)), ..
+        } => f(c),
         _ => {}
     }
 }
@@ -1569,7 +2066,9 @@ fn heads_mut(s: &mut Stmt, f: &mut dyn FnMut(&mut Ex) -> bool) -> bool {
         Stmt::Eff(e) => f(e),
         Stmt::If { cond, .. } => f(cond),
         Stmt::Switch { sel, .. } => f(sel),
-        Stmt::Jump { cond: Some((c, _)), .. } => f(c),
+        Stmt::Jump {
+            cond: Some((c, _)), ..
+        } => f(c),
         _ => false,
     }
 }
@@ -1595,7 +2094,11 @@ struct FoldInfo {
 }
 
 fn analyse(list: &[Stmt], reads: &[ReadInfo]) -> FoldInfo {
-    let mut fi = FoldInfo { occurrences: HashMap::new(), reads_by_comp: HashMap::new(), writes: HashMap::new() };
+    let mut fi = FoldInfo {
+        occurrences: HashMap::new(),
+        reads_by_comp: HashMap::new(),
+        writes: HashMap::new(),
+    };
     walk_stmts(list, &mut |s| {
         heads(s, &mut |e| {
             walk_reads(e, &mut |id| {
@@ -1647,7 +2150,9 @@ fn killed(l: &[Stmt], reads: &[ReadInfo], reg: u32, bit: u8) -> bool {
             return false;
         }
         match s {
-            Stmt::Assign { reg: r2, mask: m2, .. } => {
+            Stmt::Assign {
+                reg: r2, mask: m2, ..
+            } => {
                 if *r2 == reg && m2 & bit != 0 {
                     return true;
                 }
@@ -1690,7 +2195,13 @@ fn killed_map(l: &[Stmt], reads: &[ReadInfo]) -> HashMap<u32, u8> {
 /// - for every component of `M` that is also read somewhere else in the shader, a later plain statement of the same list
 ///   overwrites it before any further read (so no other reader, in particular none reached by a loop back edge or a jump out
 ///   of the block, can observe `D`'s value). If `U` itself is a control statement, no other reader may exist at all.
-fn fold_list(list: &mut Vec<Stmt>, reads: &[ReadInfo], fi: &FoldInfo, in_loop: bool, brk: Option<&HashMap<u32, u8>>) {
+fn fold_list(
+    list: &mut Vec<Stmt>,
+    reads: &[ReadInfo],
+    fi: &FoldInfo,
+    in_loop: bool,
+    brk: Option<&HashMap<u32, u8>>,
+) {
     // nested lists first; a loop body learns which registers are overwritten right after the loop (the target of `break`)
     for k in 0..list.len() {
         let after = killed_map(&list[k + 1..], reads);
@@ -1707,7 +2218,13 @@ fn fold_list(list: &mut Vec<Stmt>, reads: &[ReadInfo], fi: &FoldInfo, in_loop: b
     let mut i = 0;
     while i < list.len() {
         let cand = match &list[i] {
-            Stmt::Assign { reg, mask, e, pure: true, rid1 } => Some((*reg, *mask, e, *rid1)),
+            Stmt::Assign {
+                reg,
+                mask,
+                e,
+                pure: true,
+                rid1,
+            } => Some((*reg, *mask, e, *rid1)),
             _ => None,
         };
         let Some((reg, mask, e, rid1)) = cand else {
@@ -1729,14 +2246,21 @@ fn fold_list(list: &mut Vec<Stmt>, reads: &[ReadInfo], fi: &FoldInfo, in_loop: b
             let hits = stmt_reads_comp(stmt, reads, reg, mask);
             if !hits.is_empty() {
                 let id = hits[0];
-                if hits.len() == 1 && fi.occurrences.get(&id).copied().unwrap_or(0) == 1 && reads[id].comps.iter().all(|&c| mask & (1 << c) != 0) {
+                if hits.len() == 1
+                    && fi.occurrences.get(&id).copied().unwrap_or(0) == 1
+                    && reads[id].comps.iter().all(|&c| mask & (1 << c) != 0)
+                {
                     target = Some((k, id));
                 }
                 break;
             }
             match &list[k] {
-                Stmt::Assign { reg: r2, mask: m2, .. } => {
-                    if (*r2 == reg && m2 & mask != 0) || dep.iter().any(|&(r, c)| r == *r2 && m2 & (1 << c) != 0) {
+                Stmt::Assign {
+                    reg: r2, mask: m2, ..
+                } => {
+                    if (*r2 == reg && m2 & mask != 0)
+                        || dep.iter().any(|&(r, c)| r == *r2 && m2 & (1 << c) != 0)
+                    {
                         break;
                     }
                 }
@@ -1755,7 +2279,12 @@ fn fold_list(list: &mut Vec<Stmt>, reads: &[ReadInfo], fi: &FoldInfo, in_loop: b
             }
             // readers created before this definition's instruction cannot observe it (outside loops, where the back edge could)
             let relevant = |x: usize| x != id && (in_loop || x >= rid1);
-            let Some(others) = fi.reads_by_comp.get(&(reg, c)).map(|v| v.iter().copied().filter(|&x| relevant(x)).collect::<Vec<_>>()) else {
+            let Some(others) = fi.reads_by_comp.get(&(reg, c)).map(|v| {
+                v.iter()
+                    .copied()
+                    .filter(|&x| relevant(x))
+                    .collect::<Vec<_>>()
+            }) else {
                 continue;
             };
             if others.is_empty() {
@@ -1766,11 +2295,20 @@ fn fold_list(list: &mut Vec<Stmt>, reads: &[ReadInfo], fi: &FoldInfo, in_loop: b
             let self_kill = matches!(&list[j], Stmt::Assign { reg: r2, mask: m2, .. } if *r2 == reg && m2 & bit != 0);
             let good = match &list[j] {
                 Stmt::Assign { .. } | Stmt::Eff(_) => self_kill || killed(rest, reads, reg, bit),
-                Stmt::Jump { kind: "return" | "discard", .. } => killed(rest, reads, reg, bit),
-                Stmt::Jump { kind: "break", .. } => killed(rest, reads, reg, bit) && brk.map(|m| m.get(&reg).map(|k| k & bit != 0).unwrap_or(false)).unwrap_or(false),
+                Stmt::Jump {
+                    kind: "return" | "discard",
+                    ..
+                } => killed(rest, reads, reg, bit),
+                Stmt::Jump { kind: "break", .. } => {
+                    killed(rest, reads, reg, bit)
+                        && brk
+                            .map(|m| m.get(&reg).map(|k| k & bit != 0).unwrap_or(false))
+                            .unwrap_or(false)
+                }
                 Stmt::If { then, els, .. } => {
                     let after = killed(rest, reads, reg, bit);
-                    (after || killed(then, reads, reg, bit)) && (after || killed(els, reads, reg, bit))
+                    (after || killed(then, reads, reg, bit))
+                        && (after || killed(els, reads, reg, bit))
                 }
                 _ => false,
             };
@@ -1784,11 +2322,22 @@ fn fold_list(list: &mut Vec<Stmt>, reads: &[ReadInfo], fi: &FoldInfo, in_loop: b
             continue;
         }
         let info = &reads[id];
-        let Stmt::Assign { e, .. } = list.remove(i) else { unreachable!() };
+        let Stmt::Assign { e, .. } = list.remove(i) else {
+            unreachable!()
+        };
         let pos: Vec<u8> = info
             .comps
             .iter()
-            .map(|&c| if e.w <= 1 { 0 } else { (0..4u8).filter(|k| mask & (1 << k) != 0).position(|k| k == c).unwrap_or(0) as u8 })
+            .map(|&c| {
+                if e.w <= 1 {
+                    0
+                } else {
+                    (0..4u8)
+                        .filter(|k| mask & (1 << k) != 0)
+                        .position(|k| k == c)
+                        .unwrap_or(0) as u8
+                }
+            })
             .collect();
         let rep = coerce(swz(e, &pos), info.want);
         let mut with = Some(rep);
@@ -1836,7 +2385,11 @@ impl<'a> Out<'a> {
             Stmt::Assign { reg, mask, e, .. } => {
                 let ty = self.ty_of_reg.get(*reg as usize).copied().unwrap_or(Ty::F);
                 let rhs = coerce(e.clone(), ty);
-                let lhs = if *mask == 0xf { format!("r{}", reg) } else { format!("r{}.{}", reg, letters(&comps_of_mask(*mask))) };
+                let lhs = if *mask == 0xf {
+                    format!("r{}", reg)
+                } else {
+                    format!("r{}.{}", reg, letters(&comps_of_mask(*mask)))
+                };
                 let t = format!("{} = {};", lhs, self.pr.min(&rhs, 0));
                 self.line(depth, &t);
             }
@@ -1844,7 +2397,12 @@ impl<'a> Out<'a> {
                 let t = format!("{};", self.pr.min(e, 0));
                 self.line(depth, &t);
             }
-            Stmt::If { cond, nz, then, els } => {
+            Stmt::If {
+                cond,
+                nz,
+                then,
+                els,
+            } => {
                 let c = self.cond(cond, *nz);
                 self.line(depth, &format!("if ({}) {{", c));
                 self.list(then, depth + 1);
@@ -1902,11 +2460,13 @@ impl<'a> Out<'a> {
 fn used_regs(list: &[Stmt], reads: &[ReadInfo]) -> BTreeSet<u32> {
     let mut set = BTreeSet::new();
     walk_stmts(list, &mut |s| {
-        heads(s, &mut |e| walk_reads(e, &mut |id| {
-            if let Some(r) = reads.get(id) {
-                set.insert(r.reg);
-            }
-        }));
+        heads(s, &mut |e| {
+            walk_reads(e, &mut |id| {
+                if let Some(r) = reads.get(id) {
+                    set.insert(r.reg);
+                }
+            })
+        });
         if let Stmt::Assign { reg, .. } = s {
             set.insert(*reg);
         }
@@ -1915,12 +2475,23 @@ fn used_regs(list: &[Stmt], reads: &[ReadInfo]) -> BTreeSet<u32> {
 }
 
 fn strip_trailing_return(l: &mut Vec<Stmt>) {
-    if matches!(l.last(), Some(Stmt::Jump { kind: "return", cond: None })) {
+    if matches!(
+        l.last(),
+        Some(Stmt::Jump {
+            kind: "return",
+            cond: None
+        })
+    ) {
         l.pop();
     }
 }
 
-fn struct_decl(name: &str, sig: &[SigElem], interp: Option<&HashMap<u32, u32>>, regname: &str) -> String {
+fn struct_decl(
+    name: &str,
+    sig: &[SigElem],
+    interp: Option<&HashMap<u32, u32>>,
+    regname: &str,
+) -> String {
     let mut s = format!("struct {} {{\n", name);
     let mut seen = BTreeSet::new();
     for e in sig {
@@ -1930,7 +2501,11 @@ fn struct_decl(name: &str, sig: &[SigElem], interp: Option<&HashMap<u32, u32>>, 
         }
         let ty = f.ty.vec(f.width);
         let sem = e.name.clone();
-        let semi = if e.index == 0 && e.name.starts_with("SV_") { sem } else { format!("{}{}", sem, e.index) };
+        let semi = if e.index == 0 && e.name.starts_with("SV_") {
+            sem
+        } else {
+            format!("{}{}", sem, e.index)
+        };
         let modifier = interp
             .and_then(|m| m.get(&e.reg))
             .map(|m| match m {
@@ -1942,7 +2517,16 @@ fn struct_decl(name: &str, sig: &[SigElem], interp: Option<&HashMap<u32, u32>>, 
                 _ => "",
             })
             .unwrap_or("");
-        s.push_str(&format!("    {}{} {} : {}; // {}{}.{}\n", modifier, ty, f.name, semi, regname, if e.reg == u32::MAX { 0 } else { e.reg }, letters(&comps_of_mask(e.mask))));
+        s.push_str(&format!(
+            "    {}{} {} : {}; // {}{}.{}\n",
+            modifier,
+            ty,
+            f.name,
+            semi,
+            regname,
+            if e.reg == u32::MAX { 0 } else { e.reg },
+            letters(&comps_of_mask(e.mask))
+        ));
     }
     s.push_str("};\n");
     s
@@ -1955,7 +2539,17 @@ fn collect_structs(t: &RType, seen: &mut BTreeSet<String>, out: &mut String) {
     if t.class == 5 && !t.name.is_empty() && seen.insert(t.name.clone()) {
         out.push_str(&format!("struct {} {{\n", t.name));
         for (n, m, off) in &t.members {
-            out.push_str(&format!("    {} {}{}; // offset {}\n", type_decl(m), n, if m.elements > 0 { format!("[{}]", m.elements) } else { String::new() }, off));
+            out.push_str(&format!(
+                "    {} {}{}; // offset {}\n",
+                type_decl(m),
+                n,
+                if m.elements > 0 {
+                    format!("[{}]", m.elements)
+                } else {
+                    String::new()
+                },
+                off
+            ));
         }
         out.push_str("};\n\n");
     }
@@ -1966,7 +2560,9 @@ fn resource_decls(tr: &Tr) -> String {
     let p = tr.p;
     let mut seen: BTreeSet<(u8, u32)> = BTreeSet::new();
     for i in &p.instrs {
-        let Some(n) = i.ops.first().and_then(|o| o.index(0)) else { continue };
+        let Some(n) = i.ops.first().and_then(|o| o.index(0)) else {
+            continue;
+        };
         match i.op {
             88 | 161 | 162 => {
                 if !seen.insert((0, n)) {
@@ -1979,26 +2575,48 @@ fn resource_decls(tr: &Tr) -> String {
                 };
                 let name = tr.tex_name(n);
                 let tyname = tex_type_name(d);
-                let ms = if d == 4 || d == 9 { format!(", {}", (i.control >> 5) & 0x7f) } else { String::new() };
+                let ms = if d == 4 || d == 9 {
+                    format!(", {}", (i.control >> 5) & 0x7f)
+                } else {
+                    String::new()
+                };
                 let decl = match d {
                     11 => format!("ByteAddressBuffer {}", name),
-                    12 => format!("StructuredBuffer<uint> {} /* stride {} bytes */", name, i.extra.first().copied().unwrap_or(0)),
+                    12 => format!(
+                        "StructuredBuffer<uint> {} /* stride {} bytes */",
+                        name,
+                        i.extra.first().copied().unwrap_or(0)
+                    ),
                     _ => {
                         let rn = ret_ty(rt);
-                        let comps = (0..4).filter(|k| (rt >> (4 * k)) & 15 != 0 && (rt >> (4 * k)) & 15 != 9).count().max(1);
+                        let comps = (0..4)
+                            .filter(|k| (rt >> (4 * k)) & 15 != 0 && (rt >> (4 * k)) & 15 != 9)
+                            .count()
+                            .max(1);
                         let prefix = match rt & 15 {
                             1 => "unorm ",
                             2 => "snorm ",
                             _ => "",
                         };
-                        format!("{}<{}{}{}> {}", tyname, prefix, rn.vec(comps as u8), ms, name)
+                        format!(
+                            "{}<{}{}{}> {}",
+                            tyname,
+                            prefix,
+                            rn.vec(comps as u8),
+                            ms,
+                            name
+                        )
                     }
                 };
                 s.push_str(&format!("{} : register(t{});\n", decl, n));
             }
             90 => {
                 if seen.insert((1, n)) {
-                    let k = if tr.smp_cmp.contains(&n) { "SamplerComparisonState" } else { "SamplerState" };
+                    let k = if tr.smp_cmp.contains(&n) {
+                        "SamplerComparisonState"
+                    } else {
+                        "SamplerState"
+                    };
                     s.push_str(&format!("{} {} : register(s{});\n", k, tr.smp_name(n), n));
                 }
             }
@@ -2012,12 +2630,21 @@ fn resource_decls(tr: &Tr) -> String {
                             format!("RW{}<{}> {}", tex_type_name(d), ret_ty(rt).vec(4), name)
                         }
                         157 => format!("RWByteAddressBuffer {}", name),
-                        _ => format!("RWStructuredBuffer<uint> {} /* stride {} bytes */", name, i.extra.first().copied().unwrap_or(0)),
+                        _ => format!(
+                            "RWStructuredBuffer<uint> {} /* stride {} bytes */",
+                            name,
+                            i.extra.first().copied().unwrap_or(0)
+                        ),
                     };
                     s.push_str(&format!("{} : register(u{});\n", decl, n));
                 }
             }
-            159 => s.push_str(&format!("groupshared uint g{}[{}]; // raw, {} bytes\n", n, i.extra.first().copied().unwrap_or(0) / 4, i.extra.first().copied().unwrap_or(0))),
+            159 => s.push_str(&format!(
+                "groupshared uint g{}[{}]; // raw, {} bytes\n",
+                n,
+                i.extra.first().copied().unwrap_or(0) / 4,
+                i.extra.first().copied().unwrap_or(0)
+            )),
             160 => s.push_str(&format!(
                 "groupshared uint g{}[{}]; // structured: {} elements of {} bytes\n",
                 n,
@@ -2042,7 +2669,9 @@ fn cbuffer_decls(tr: &Tr) -> String {
         if i.op != 89 {
             continue;
         }
-        let Some(slot) = i.ops.first().and_then(|o| o.index(0)) else { continue };
+        let Some(slot) = i.ops.first().and_then(|o| o.index(0)) else {
+            continue;
+        };
         let size = i.ops.first().and_then(|o| o.index(1)).unwrap_or(0);
         if !declared.insert(slot) {
             continue;
@@ -2050,9 +2679,20 @@ fn cbuffer_decls(tr: &Tr) -> String {
         match tr.cb_for_slot(slot) {
             Some(cb) => {
                 let any_used = cb.vars.iter().any(|v| v.flags & 2 != 0);
-                body.push_str(&format!("cbuffer {} : register(b{}) // {} bytes{}\n{{\n", cb.name, slot, cb.size, if i.control & 1 != 0 { ", dynamically indexed" } else { "" }));
+                body.push_str(&format!(
+                    "cbuffer {} : register(b{}) // {} bytes{}\n{{\n",
+                    cb.name,
+                    slot,
+                    cb.size,
+                    if i.control & 1 != 0 {
+                        ", dynamically indexed"
+                    } else {
+                        ""
+                    }
+                ));
                 for v in &cb.vars {
-                    if any_used && v.flags & 2 == 0 && !tr.cb_used.contains(&(slot, v.name.clone())) {
+                    if any_used && v.flags & 2 == 0 && !tr.cb_used.contains(&(slot, v.name.clone()))
+                    {
                         continue;
                     }
                     collect_structs(&v.ty, &mut seen_structs, &mut structs);
@@ -2060,14 +2700,23 @@ fn cbuffer_decls(tr: &Tr) -> String {
                         "    {} {}{}; // offset {}\n",
                         type_decl(&v.ty),
                         v.name,
-                        if v.ty.elements > 0 { format!("[{}]", v.ty.elements) } else { String::new() },
+                        if v.ty.elements > 0 {
+                            format!("[{}]", v.ty.elements)
+                        } else {
+                            String::new()
+                        },
                         v.offset
                     ));
                 }
                 body.push_str("};\n\n");
             }
             None => {
-                body.push_str(&format!("float4 cb{}[{}]; // register(b{}), no reflection data\n\n", slot, if size == 0 { 4096 } else { size }, slot));
+                body.push_str(&format!(
+                    "float4 cb{}[{}]; // register(b{}), no reflection data\n\n",
+                    slot,
+                    if size == 0 { 4096 } else { size },
+                    slot
+                ));
             }
         }
     }
@@ -2075,15 +2724,25 @@ fn cbuffer_decls(tr: &Tr) -> String {
     s.push_str(&body);
     for slot in &tr.raw_cbs {
         if let Some(cb) = tr.cb_for_slot(*slot) {
-            s.push_str(&format!("// cb{}[n] below means register n of cbuffer {} (16 bytes each)\n", slot, cb.name));
+            s.push_str(&format!(
+                "// cb{}[n] below means register n of cbuffer {} (16 bytes each)\n",
+                slot, cb.name
+            ));
         } else {
-            s.push_str(&format!("// cb{}[n] below means register n of constant buffer slot {}\n", slot, slot));
+            s.push_str(&format!(
+                "// cb{}[n] below means register n of constant buffer slot {}\n",
+                slot, slot
+            ));
         }
     }
     s
 }
 
-fn run_pass<'a>(p: &'a Program, sections: &[(u8, Vec<&Instr>)], regty: Vec<Ty>) -> (Tr<'a>, Bodies, Vec<Vec<ReadInfo>>) {
+fn run_pass<'a>(
+    p: &'a Program,
+    sections: &[(u8, Vec<&Instr>)],
+    regty: Vec<Ty>,
+) -> (Tr<'a>, Bodies, Vec<Vec<ReadInfo>>) {
     let mut tr = Tr::new(p, regty);
     let mut bodies: Bodies = Vec::new();
     let mut read_tables: Vec<Vec<ReadInfo>> = Vec::new();
@@ -2162,13 +2821,27 @@ pub(crate) fn decompile(p: &Program, warnings: &mut Vec<String>) -> String {
         if let Some(d) = tr.icb_data() {
             let fl = tr.icb_is_float();
             let n = d.len() / 4;
-            s.push_str(&format!("static const {} icb[{}] = {{\n", if fl { "float4" } else { "uint4" }, n));
+            s.push_str(&format!(
+                "static const {} icb[{}] = {{\n",
+                if fl { "float4" } else { "uint4" },
+                n
+            ));
             for c in d.chunks(4) {
                 let items: Vec<String> = c
                     .iter()
-                    .map(|&v| if fl { lit_text(v, Ty::F) } else { lit_text(v, Ty::U) })
+                    .map(|&v| {
+                        if fl {
+                            lit_text(v, Ty::F)
+                        } else {
+                            lit_text(v, Ty::U)
+                        }
+                    })
                     .collect();
-                s.push_str(&format!("    {}({}),\n", if fl { "float4" } else { "uint4" }, items.join(", ")));
+                s.push_str(&format!(
+                    "    {}({}),\n",
+                    if fl { "float4" } else { "uint4" },
+                    items.join(", ")
+                ));
             }
             s.push_str("};\n");
         }
@@ -2176,7 +2849,11 @@ pub(crate) fn decompile(p: &Program, warnings: &mut Vec<String>) -> String {
     let mut ind: Vec<(u32, u32, u32)> = Vec::new();
     for i in &p.instrs {
         if i.op == 105 {
-            ind.push((i.extra.first().copied().unwrap_or(0), i.extra.get(1).copied().unwrap_or(0), i.extra.get(2).copied().unwrap_or(4)));
+            ind.push((
+                i.extra.first().copied().unwrap_or(0),
+                i.extra.get(1).copied().unwrap_or(0),
+                i.extra.get(2).copied().unwrap_or(4),
+            ));
         }
     }
     for (n, sz, _c) in &ind {
@@ -2187,7 +2864,12 @@ pub(crate) fn decompile(p: &Program, warnings: &mut Vec<String>) -> String {
     let isg_name = format!("{}_IN", stage.to_uppercase());
     let osg_name = format!("{}_OUT", stage.to_uppercase());
     if !p.isg.is_empty() && p.stage != 5 {
-        s.push_str(&struct_decl(&isg_name, &p.isg, if is_ps(p) { Some(&tr.ps_interp) } else { None }, "v"));
+        s.push_str(&struct_decl(
+            &isg_name,
+            &p.isg,
+            if is_ps(p) { Some(&tr.ps_interp) } else { None },
+            "v",
+        ));
         s.push('\n');
     }
     if !p.osg.is_empty() && p.stage != 5 {
@@ -2206,7 +2888,12 @@ pub(crate) fn decompile(p: &Program, warnings: &mut Vec<String>) -> String {
         let has_in = !p.isg.is_empty() && p.stage != 5;
         match p.stage {
             2 => {
-                let prim = p.instrs.iter().find(|i| i.op == 93).map(|i| i.control & 0x7f).unwrap_or(3);
+                let prim = p
+                    .instrs
+                    .iter()
+                    .find(|i| i.op == 93)
+                    .map(|i| i.control & 0x7f)
+                    .unwrap_or(3);
                 let (kw, n) = match prim {
                     1 => ("point", 1),
                     2 => ("line", 2),
@@ -2216,7 +2903,12 @@ pub(crate) fn decompile(p: &Program, warnings: &mut Vec<String>) -> String {
                     _ => ("triangle", 3),
                 };
                 params.push(format!("{} {} i[{}]", kw, isg_name, n));
-                let topo = p.instrs.iter().find(|i| i.op == 92).map(|i| i.control & 0x7f).unwrap_or(5);
+                let topo = p
+                    .instrs
+                    .iter()
+                    .find(|i| i.op == 92)
+                    .map(|i| i.control & 0x7f)
+                    .unwrap_or(5);
                 let st = match topo {
                     1 => "PointStream",
                     3 => "LineStream",
@@ -2225,7 +2917,12 @@ pub(crate) fn decompile(p: &Program, warnings: &mut Vec<String>) -> String {
                 params.push(format!("inout {}<{}> stream", st, osg_name));
             }
             3 | 4 if has_in => {
-                let cp = p.instrs.iter().find(|i| i.op == 147).map(|i| i.control & 0x3f).unwrap_or(1);
+                let cp = p
+                    .instrs
+                    .iter()
+                    .find(|i| i.op == 147)
+                    .map(|i| i.control & 0x3f)
+                    .unwrap_or(1);
                 params.push(format!("InputPatch<{}, {}> i", isg_name, cp));
                 if p.stage == 4 && !p.psg.is_empty() {
                     params.push("PATCH pc".into());
@@ -2253,30 +2950,66 @@ pub(crate) fn decompile(p: &Program, warnings: &mut Vec<String>) -> String {
         match p.stage {
             5 => {
                 if let Some(tg) = p.instrs.iter().find(|i| i.op == 155) {
-                    s.push_str(&format!("[numthreads({}, {}, {})]\n", tg.extra.first().copied().unwrap_or(1), tg.extra.get(1).copied().unwrap_or(1), tg.extra.get(2).copied().unwrap_or(1)));
+                    s.push_str(&format!(
+                        "[numthreads({}, {}, {})]\n",
+                        tg.extra.first().copied().unwrap_or(1),
+                        tg.extra.get(1).copied().unwrap_or(1),
+                        tg.extra.get(2).copied().unwrap_or(1)
+                    ));
                 }
             }
             2 => {
                 if let Some(m) = p.instrs.iter().find(|i| i.op == 94) {
-                    s.push_str(&format!("[maxvertexcount({})]\n", m.extra.first().copied().unwrap_or(0)));
+                    s.push_str(&format!(
+                        "[maxvertexcount({})]\n",
+                        m.extra.first().copied().unwrap_or(0)
+                    ));
                 }
             }
             3 if ph == 0 => {
-                let dom = p.instrs.iter().find(|i| i.op == 149).map(|i| i.control & 7).unwrap_or(0);
-                let part = p.instrs.iter().find(|i| i.op == 150).map(|i| i.control & 7).unwrap_or(0);
-                let outp = p.instrs.iter().find(|i| i.op == 151).map(|i| i.control & 7).unwrap_or(0);
-                let ocp = p.instrs.iter().find(|i| i.op == 148).map(|i| i.control & 0x3f).unwrap_or(0);
+                let dom = p
+                    .instrs
+                    .iter()
+                    .find(|i| i.op == 149)
+                    .map(|i| i.control & 7)
+                    .unwrap_or(0);
+                let part = p
+                    .instrs
+                    .iter()
+                    .find(|i| i.op == 150)
+                    .map(|i| i.control & 7)
+                    .unwrap_or(0);
+                let outp = p
+                    .instrs
+                    .iter()
+                    .find(|i| i.op == 151)
+                    .map(|i| i.control & 7)
+                    .unwrap_or(0);
+                let ocp = p
+                    .instrs
+                    .iter()
+                    .find(|i| i.op == 148)
+                    .map(|i| i.control & 0x3f)
+                    .unwrap_or(0);
                 s.push_str(&format!(
                     "// domain({}) partitioning({}) outputtopology({}) outputcontrolpoints({})\n",
                     ["?", "isoline", "tri", "quad"][dom as usize % 4],
-                    ["?", "integer", "pow2", "fractional_odd", "fractional_even"][part as usize % 5],
+                    ["?", "integer", "pow2", "fractional_odd", "fractional_even"]
+                        [part as usize % 5],
                     ["?", "point", "line", "triangle_cw", "triangle_ccw"][outp as usize % 5],
                     ocp
                 ));
             }
             3 => {
-                if let Some(c) = p.instrs.iter().find(|i| i.op == if ph == 1 { 153 } else { 154 }) {
-                    s.push_str(&format!("// instance count {}\n", c.extra.first().copied().unwrap_or(1)));
+                if let Some(c) = p
+                    .instrs
+                    .iter()
+                    .find(|i| i.op == if ph == 1 { 153 } else { 154 })
+                {
+                    s.push_str(&format!(
+                        "// instance count {}\n",
+                        c.extra.first().copied().unwrap_or(1)
+                    ));
                 }
             }
             _ => {}
@@ -2287,7 +3020,10 @@ pub(crate) fn decompile(p: &Program, warnings: &mut Vec<String>) -> String {
         } else if p.stage == 3 && ph >= 1 && !p.psg.is_empty() {
             s.push_str("    PATCH o = (PATCH)0; // patch constant outputs\n");
         } else if p.stage == 3 && ph == 0 && !p.osg.is_empty() {
-            s.push_str(&format!("    {} o[/*output control points*/ 32]; // control point outputs\n", osg_name));
+            s.push_str(&format!(
+                "    {} o[/*output control points*/ 32]; // control point outputs\n",
+                osg_name
+            ));
         } else if p.stage == 2 {
             s.push_str(&format!("    {} o = ({})0;\n", osg_name, osg_name));
         }
@@ -2305,8 +3041,16 @@ pub(crate) fn decompile(p: &Program, warnings: &mut Vec<String>) -> String {
             };
             s.push_str(&format!("    {} {};\n", ty.vec(4), names.join(", ")));
         }
-        let ctx = RCtx { reads, regty: &regty };
-        let mut o = Out { pr: Printer { c: &ctx }, s: String::new(), ret_void, ty_of_reg: &regty };
+        let ctx = RCtx {
+            reads,
+            regty: &regty,
+        };
+        let mut o = Out {
+            pr: Printer { c: &ctx },
+            s: String::new(),
+            ret_void,
+            ty_of_reg: &regty,
+        };
         o.list(&body, 1);
         s.push_str(&o.s);
         if !ret_void {
@@ -2321,7 +3065,10 @@ pub(crate) fn decompile(p: &Program, warnings: &mut Vec<String>) -> String {
 fn lit_text(v: u32, ty: Ty) -> String {
     let reads: [ReadInfo; 0] = [];
     let regty: [Ty; 0] = [];
-    let c = RCtx { reads: &reads, regty: &regty };
+    let c = RCtx {
+        reads: &reads,
+        regty: &regty,
+    };
     Printer { c: &c }.render(&lit(vec![v], ty)).0
 }
 

@@ -64,7 +64,14 @@ const SLOPE_SLACK: f64 = 2.0;
 /// How near a terrace step an item must be, metres.
 const TERRACE_NEAR_M: f64 = 10.0;
 /// The faces of the cube the lattice lies on: the axis and its sign.
-const FACES: [(usize, f64); 6] = [(0, 1.0), (0, -1.0), (1, 1.0), (1, -1.0), (2, 1.0), (2, -1.0)];
+const FACES: [(usize, f64); 6] = [
+    (0, 1.0),
+    (0, -1.0),
+    (1, 1.0),
+    (1, -1.0),
+    (2, 1.0),
+    (2, -1.0),
+];
 /// A face is looked at when the middle of the disc is this close to it (the cosine to its axis).
 const FACE_REACH: f64 = 0.4;
 /// A turn of a quarter, for `b90DegreesRandomRotation`.
@@ -118,7 +125,12 @@ pub struct Scatter {
 }
 
 fn lut_bytes(v: &Value) -> Option<Vec<u8>> {
-    let flat: Vec<u8> = v.as_array()?.iter().flat_map(|r| r.as_array().into_iter().flatten()).map(|c| c.as_u64().unwrap_or(0).min(u64::from(u8::MAX)) as u8).collect();
+    let flat: Vec<u8> = v
+        .as_array()?
+        .iter()
+        .flat_map(|r| r.as_array().into_iter().flatten())
+        .map(|c| c.as_u64().unwrap_or(0).min(u64::from(u8::MAX)) as u8)
+        .collect();
     (flat.len() == ps::LUT_SIDE * ps::LUT_SIDE).then_some(flat)
 }
 
@@ -133,7 +145,16 @@ fn blends(def: &Value) -> Vec<Blend> {
                 .flatten()
                 .map(|e| {
                     let weighted = e["weightedObjectPresets"].as_array();
-                    weighted.into_iter().flatten().filter_map(|w| Some((u8::try_from(w["objectPresetIndex"].as_u64()?).ok()?, w["probability"].as_f64().unwrap_or(0.0)))).collect()
+                    weighted
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|w| {
+                            Some((
+                                u8::try_from(w["objectPresetIndex"].as_u64()?).ok()?,
+                                w["probability"].as_f64().unwrap_or(0.0),
+                            ))
+                        })
+                        .collect()
                 })
                 .collect()
         })
@@ -155,33 +176,73 @@ fn shift_of(p4k: &P4k, eco: &ps::Eco) -> Option<(usize, Vec<u8>)> {
     let (_, file) = eco.textures.iter().find(|(k, _)| k == SHIFT_KEY)?;
     let file = file.replace('\\', "/");
     let stem = file.rsplit_once('.').map_or(file.as_str(), |x| x.0);
-    let tex = DdsTexture::new(p4k, p4k.find_path(&format!("{MASK_FOLDER}{stem}.dds"), ".dds")?, false).ok()?;
+    let tex = DdsTexture::new(
+        p4k,
+        p4k.find_path(&format!("{MASK_FOLDER}{stem}.dds"), ".dds")?,
+        false,
+    )
+    .ok()?;
     let (_, w, h, px) = level_rgba(&tex, SHIFT_SIDE)?;
-    (w == h && w > 0).then(|| (w, px.as_chunks::<4>().0.iter().flat_map(|c| [c[0], c[1]]).collect()))
+    (w == h && w > 0).then(|| {
+        (
+            w,
+            px.as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|c| [c[0], c[1]])
+                .collect(),
+        )
+    })
 }
 
 /// A climate value moved by an ecosystem's texel, as the engine's ground shader does: `climate + (texel - 0.5) * SHIFT_SPAN`.
 fn shifted(climate: u8, shift: f64) -> u8 {
-    (f64::from(climate) + shift * SHIFT_SPAN).round().clamp(0.0, 255.0) as u8
+    (f64::from(climate) + shift * SHIFT_SPAN)
+        .round()
+        .clamp(0.0, 255.0) as u8
 }
 
 /// The scatter of a body, or None when its definition lacks a table or the climate map. `ecos` as in `planetsurface::class_slots`.
-pub fn load(p4k: &P4k, files: &BodyFiles, def: &Value, ecos: &HashMap<String, ps::Eco>) -> Option<Scatter> {
+pub fn load(
+    p4k: &P4k,
+    files: &BodyFiles,
+    def: &Value,
+    ecos: &HashMap<String, ps::Eco>,
+) -> Option<Scatter> {
     let preset_lut = lut_bytes(&def["data"]["objectPresetLUT"])?;
     let brush_lut = lut_bytes(&def["data"]["brushIDLUT"])?;
     let maps = planet::resolve_maps(p4k, def, files);
     let tex = DdsTexture::new(p4k, p4k.get(maps["clim"].as_str()?)?, false).ok()?;
     let (_, w, h, px) = level_rgba(&tex, CLIMATE_SIDE)?;
-    let climate = px.as_chunks::<4>().0.iter().flat_map(|c| [c[0], c[1]]).collect();
-    let by_guid: HashMap<String, ObjectPreset> =
-        objectpreset::index_bytes(p4k.find(PRESET_SUFFIX, &[PRESET_SUFFIX]).filter_map(|e| p4k.read(e).ok().map(|d| (e.name.to_string(), d))));
+    let climate = px
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|c| [c[0], c[1]])
+        .collect();
+    let by_guid: HashMap<String, ObjectPreset> = objectpreset::index_bytes(
+        p4k.find(PRESET_SUFFIX, &[PRESET_SUFFIX])
+            .filter_map(|e| p4k.read(e).ok().map(|d| (e.name.to_string(), d))),
+    );
     let guids = def["data"]["General"]["uniqueObjectPresetsGUIDs"].as_array()?;
-    let presets: Vec<Option<ObjectPreset>> = guids.iter().map(|g| g.as_str().and_then(|g| by_guid.get(&g.to_lowercase()).cloned())).collect();
+    let presets: Vec<Option<ObjectPreset>> = guids
+        .iter()
+        .map(|g| {
+            g.as_str()
+                .and_then(|g| by_guid.get(&g.to_lowercase()).cloned())
+        })
+        .collect();
     let brushes = blends(def);
     let tint = tints(&preset_lut, &brush_lut, &brushes, &presets);
     let (slots, _) = ps::class_slots(def, ecos);
-    let masks = slots.iter().map(|s| s.eco.and_then(|e| mask_of(p4k, e))).collect();
-    let shifts = slots.iter().map(|s| s.eco.and_then(|e| shift_of(p4k, e))).collect();
+    let masks = slots
+        .iter()
+        .map(|s| s.eco.and_then(|e| mask_of(p4k, e)))
+        .collect();
+    let shifts = slots
+        .iter()
+        .map(|s| s.eco.and_then(|e| shift_of(p4k, e)))
+        .collect();
     let seed = files.id.bytes().fold(0u64, |h, b| mix(h ^ u64::from(b)));
     Some(Scatter {
         climate: (w, h, climate),
@@ -200,15 +261,29 @@ pub fn load(p4k: &P4k, files: &BodyFiles, def: &Value, ecos: &HashMap<String, ps
 
 /// The entry of a cell's brush that stands for its preset `value`, when the brush blends it with others.
 fn blend_of(brushes: &[Blend], brush: u8, value: u8) -> Option<&[(u8, f64)]> {
-    brushes.get(brush as usize)?.iter().find(|e| e.first().is_some_and(|f| f.0 == value)).map(Vec::as_slice)
+    brushes
+        .get(brush as usize)?
+        .iter()
+        .find(|e| e.first().is_some_and(|f| f.0 == value))
+        .map(Vec::as_slice)
 }
 
 /// The ground tint of every table cell (see `Scatter::tint`).
-fn tints(preset_lut: &[u8], brush_lut: &[u8], brushes: &[Blend], presets: &[Option<ObjectPreset>]) -> Vec<[f64; 4]> {
-    let of = |index: u8| presets.get(index as usize).and_then(Option::as_ref).map_or([0.0; 4], |p| {
-        let [r, g, b, a] = p.color_ground.map(|v| f64::from(v).clamp(0.0, 1.0));
-        [r * a, g * a, b * a, a]
-    });
+fn tints(
+    preset_lut: &[u8],
+    brush_lut: &[u8],
+    brushes: &[Blend],
+    presets: &[Option<ObjectPreset>],
+) -> Vec<[f64; 4]> {
+    let of = |index: u8| {
+        presets
+            .get(index as usize)
+            .and_then(Option::as_ref)
+            .map_or([0.0; 4], |p| {
+                let [r, g, b, a] = p.color_ground.map(|v| f64::from(v).clamp(0.0, 1.0));
+                [r * a, g * a, b * a, a]
+            })
+    };
     preset_lut
         .iter()
         .zip(brush_lut)
@@ -269,16 +344,40 @@ fn unit(a: [f64; 3]) -> [f64; 3] {
 }
 
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 
 /// The candidate points of `level` within `reach` metres of the unit direction `centre` on a body of radius `radius`: each with
 /// its direction and seed. A point is the same whatever the disc it is asked for in.
-pub fn lattice(seed: u64, radius: f64, centre: [f64; 3], reach: f64, level: u32) -> Vec<([f64; 3], u64)> {
-    jittered(seed, radius, centre, reach, level, SPACING_M * f64::from(1u32 << level))
+pub fn lattice(
+    seed: u64,
+    radius: f64,
+    centre: [f64; 3],
+    reach: f64,
+    level: u32,
+) -> Vec<([f64; 3], u64)> {
+    jittered(
+        seed,
+        radius,
+        centre,
+        reach,
+        level,
+        SPACING_M * f64::from(1u32 << level),
+    )
 }
 
-fn jittered(seed: u64, radius: f64, centre: [f64; 3], reach: f64, level: u32, step: f64) -> Vec<([f64; 3], u64)> {
+fn jittered(
+    seed: u64,
+    radius: f64,
+    centre: [f64; 3],
+    reach: f64,
+    level: u32,
+    step: f64,
+) -> Vec<([f64; 3], u64)> {
     let mut out = vec![];
     for (face, &(axis, sign)) in FACES.iter().enumerate() {
         let major = centre[axis] * sign;
@@ -293,9 +392,14 @@ fn jittered(seed: u64, radius: f64, centre: [f64; 3], reach: f64, level: u32, st
         let cell = |v: f64| (v / step).floor() as i64;
         for j in cell(t * radius - span)..=cell(t * radius + span) {
             for i in cell(s * radius - span)..=cell(s * radius + span) {
-                let key = [face as u64, u64::from(level), i as u64, j as u64].iter().fold(seed, |h, &v| mix(h ^ v));
+                let key = [face as u64, u64::from(level), i as u64, j as u64]
+                    .iter()
+                    .fold(seed, |h, &v| mix(h ^ v));
                 let mut rng = Rng(key);
-                let (x, y) = ((i as f64 + rng.next()) * step / radius, (j as f64 + rng.next()) * step / radius);
+                let (x, y) = (
+                    (i as f64 + rng.next()) * step / radius,
+                    (j as f64 + rng.next()) * step / radius,
+                );
                 if x.abs() > 1.0 || y.abs() > 1.0 {
                     continue;
                 }
@@ -313,19 +417,28 @@ fn jittered(seed: u64, radius: f64, centre: [f64; 3], reach: f64, level: u32, st
 }
 
 /// The first `wanted` group from a rotated start that passes its roll and its gates.
-fn pick_group<'a>(groups: &'a [ObjectPresetGroup], wanted: &dyn Fn(&ObjectPresetGroup) -> bool, height: f64, mask: f64, bedrock: bool, rng: &mut dyn FnMut() -> f64) -> Option<&'a ObjectPresetGroup> {
+fn pick_group<'a>(
+    groups: &'a [ObjectPresetGroup],
+    wanted: &dyn Fn(&ObjectPresetGroup) -> bool,
+    height: f64,
+    mask: f64,
+    bedrock: bool,
+    rng: &mut dyn FnMut() -> f64,
+) -> Option<&'a ObjectPresetGroup> {
     if groups.is_empty() {
         return None;
     }
     let start = (rng() * groups.len() as f64) as usize;
-    (0..groups.len()).map(|k| &groups[(start + k) % groups.len()]).find(|g| {
-        wanted(g)
-            && rng() * PERCENT < f64::from(g.probability)
-            && height >= f64::from(g.min_elevation)
-            && height <= f64::from(g.max_elevation)
-            && in_band(mask, g.min_spawn_mask, g.max_spawn_mask)
-            && (!g.bedrock_only || bedrock)
-    })
+    (0..groups.len())
+        .map(|k| &groups[(start + k) % groups.len()])
+        .find(|g| {
+            wanted(g)
+                && rng() * PERCENT < f64::from(g.probability)
+                && height >= f64::from(g.min_elevation)
+                && height <= f64::from(g.max_elevation)
+                && in_band(mask, g.min_spawn_mask, g.max_spawn_mask)
+                && (!g.bedrock_only || bedrock)
+        })
 }
 
 /// The mask is a band filter on bytes.
@@ -357,7 +470,11 @@ fn axes(up: [f64; 3], normal: [f64; 3], k: f64, yaw: f64, scale: f64) -> [[f64; 
     let x = unit([0, 1, 2].map(|i| east[i] - z[i] * lean));
     let y = cross(z, x);
     let (s, c) = yaw.sin_cos();
-    [[0, 1, 2].map(|i| (x[i] * c + y[i] * s) * scale), [0, 1, 2].map(|i| (y[i] * c - x[i] * s) * scale), z.map(|v| v * scale)]
+    [
+        [0, 1, 2].map(|i| (x[i] * c + y[i] * s) * scale),
+        [0, 1, 2].map(|i| (y[i] * c - x[i] * s) * scale),
+        z.map(|v| v * scale),
+    ]
 }
 
 impl Scatter {
@@ -366,12 +483,15 @@ impl Scatter {
     fn shift(&self, field: &HeightField, d: [f64; 3]) -> [f64; 2] {
         let (u, v) = planet_uv(d);
         [0, 1].map(|channel| {
-            field.blend_tiles(d, u, v, |class, x, y| match self.shifts.get(class).and_then(Option::as_ref) {
-                Some((side, texels)) => {
-                    let texel = |c: f64| ((c.rem_euclid(1.0) * *side as f64) as usize).min(side - 1);
-                    f64::from(texels[(texel(y) * side + texel(x)) * 2 + channel]) / 255.0 - 0.5
+            field.blend_tiles(d, u, v, |class, x, y| {
+                match self.shifts.get(class).and_then(Option::as_ref) {
+                    Some((side, texels)) => {
+                        let texel =
+                            |c: f64| ((c.rem_euclid(1.0) * *side as f64) as usize).min(side - 1);
+                        f64::from(texels[(texel(y) * side + texel(x)) * 2 + channel]) / 255.0 - 0.5
+                    }
+                    None => 0.0,
                 }
-                None => 0.0,
             })
         })
     }
@@ -380,17 +500,23 @@ impl Scatter {
     fn cell(&self, field: &HeightField, d: [f64; 3]) -> usize {
         let (w, h, px) = &self.climate;
         let (u, v) = planet_uv(d);
-        let (x, y) = ((u * *w as f64) as usize % (*w).max(1), ((v * *h as f64) as usize).min(h.saturating_sub(1)));
+        let (x, y) = (
+            (u * *w as f64) as usize % (*w).max(1),
+            ((v * *h as f64) as usize).min(h.saturating_sub(1)),
+        );
         let t = (y * *w + x) * 2;
         let [r, g] = self.shift(field, d);
-        (usize::from(shifted(px[t + 1], g)) >> 1) * ps::LUT_SIDE + (usize::from(shifted(px[t], r)) >> 1)
+        (usize::from(shifted(px[t + 1], g)) >> 1) * ps::LUT_SIDE
+            + (usize::from(shifted(px[t], r)) >> 1)
     }
 
     /// The preset index at a unit direction: the table's value, with the painted brush's substitution (`pick` in 0..1).
     fn preset_index(&self, field: &HeightField, d: [f64; 3], pick: f64) -> u8 {
         let at = self.cell(field, d);
         let value = self.preset_lut[at];
-        let Some(entry) = blend_of(&self.brushes, self.brush_lut[at], value) else { return value };
+        let Some(entry) = blend_of(&self.brushes, self.brush_lut[at], value) else {
+            return value;
+        };
         let mut left = pick * entry.iter().map(|e| e.1).sum::<f64>();
         for &(index, weight) in entry {
             left -= weight;
@@ -408,27 +534,47 @@ impl Scatter {
     }
 
     /// `ground_tint` and `planet_colours` at once: the ecosystem's climate texture, which both need, is read one time.
-    pub fn ground_at(&self, field: &HeightField, d: [f64; 3]) -> ([f64; 4], Option<ps::PlanetColours>) {
+    pub fn ground_at(
+        &self,
+        field: &HeightField,
+        d: [f64; 3],
+    ) -> ([f64; 4], Option<ps::PlanetColours>) {
         let shift = self.shift(field, d);
         (self.tint_shifted(d, shift), self.colours_shifted(d, shift))
     }
 
     fn colours_shifted(&self, d: [f64; 3], [r, g]: [f64; 2]) -> Option<ps::PlanetColours> {
         let tables = self.colours.as_ref()?;
-        let climate = self.climate_texels(d).into_iter().fold([0.0; 2], |acc, (t, weight)| {
-            [acc[0] + f64::from(self.climate.2[t]) * weight, acc[1] + f64::from(self.climate.2[t + 1]) * weight]
-        });
-        Some(tables.at([climate[0] + r * SHIFT_SPAN, climate[1] + g * SHIFT_SPAN].map(|v| v.clamp(0.0, BYTE))))
+        let climate = self
+            .climate_texels(d)
+            .into_iter()
+            .fold([0.0; 2], |acc, (t, weight)| {
+                [
+                    acc[0] + f64::from(self.climate.2[t]) * weight,
+                    acc[1] + f64::from(self.climate.2[t + 1]) * weight,
+                ]
+            });
+        Some(tables.at(
+            [climate[0] + r * SHIFT_SPAN, climate[1] + g * SHIFT_SPAN].map(|v| v.clamp(0.0, BYTE)),
+        ))
     }
 
     /// Where in the climate map's bytes the four texels about a unit direction begin, with their bilinear weights.
     fn climate_texels(&self, d: [f64; 3]) -> [(usize, f64); 4] {
         let (w, h, _) = &self.climate;
         let (u, v) = planet_uv(d);
-        let (x, y) = (u * *w as f64 - 0.5, (v * *h as f64 - 0.5).clamp(0.0, (*h - 1) as f64));
+        let (x, y) = (
+            u * *w as f64 - 0.5,
+            (v * *h as f64 - 0.5).clamp(0.0, (*h - 1) as f64),
+        );
         let (x0, y0) = (x.floor(), y.floor());
         let (fx, fy) = (x - x0, y - y0);
-        let weights = [(1.0 - fx) * (1.0 - fy), fx * (1.0 - fy), (1.0 - fx) * fy, fx * fy];
+        let weights = [
+            (1.0 - fx) * (1.0 - fy),
+            fx * (1.0 - fy),
+            (1.0 - fx) * fy,
+            fx * fy,
+        ];
         std::array::from_fn(|k| {
             let xi = (x0 as i64 + (k & 1) as i64).rem_euclid(*w as i64) as usize;
             let yi = (y0 as i64 + (k >> 1) as i64).clamp(0, *h as i64 - 1) as usize;
@@ -445,7 +591,8 @@ impl Scatter {
         let px = &self.climate.2;
         let mut out = [0.0; 4];
         for (t, weight) in self.climate_texels(d) {
-            let tint = self.tint[(usize::from(shifted(px[t + 1], g)) >> 1) * ps::LUT_SIDE + (usize::from(shifted(px[t], r)) >> 1)];
+            let tint = self.tint[(usize::from(shifted(px[t + 1], g)) >> 1) * ps::LUT_SIDE
+                + (usize::from(shifted(px[t], r)) >> 1)];
             out.iter_mut().zip(tint).for_each(|(o, t)| *o += t * weight);
         }
         out
@@ -454,38 +601,70 @@ impl Scatter {
     /// The spawn-mask value (0 to 255) at a unit direction: a class without a mask passes every band from 0.
     fn mask(&self, field: &HeightField, d: [f64; 3]) -> f64 {
         let (u, v) = planet_uv(d);
-        field.blend_tiles(d, u, v, |class, x, y| match self.masks.get(class).and_then(Option::as_ref) {
-            Some((side, bytes)) => {
-                let texel = |c: f64| ((c.rem_euclid(1.0) * *side as f64) as usize).min(side - 1);
-                f64::from(bytes[texel(y) * side + texel(x)])
+        field.blend_tiles(d, u, v, |class, x, y| {
+            match self.masks.get(class).and_then(Option::as_ref) {
+                Some((side, bytes)) => {
+                    let texel =
+                        |c: f64| ((c.rem_euclid(1.0) * *side as f64) as usize).min(side - 1);
+                    f64::from(bytes[texel(y) * side + texel(x)])
+                }
+                None => 0.0,
             }
-            None => 0.0,
         })
     }
 
     /// Adds what the candidate points of `level` within `reach` metres of `centre` spawn. `probe` gives the ground at a direction;
     /// `keep` leaves points out (built-over ground), `wanted` objects (too small to see that far).
     #[allow(clippy::too_many_arguments)]
-    pub fn spawn(&self, field: &HeightField, radius: f64, centre: [f64; 3], reach: f64, level: u32, probe: &dyn Fn([f64; 3]) -> Probe, keep: &dyn Fn([f64; 3]) -> bool, wanted: &Wanted, out: &mut Vec<Spawn>) {
+    pub fn spawn(
+        &self,
+        field: &HeightField,
+        radius: f64,
+        centre: [f64; 3],
+        reach: f64,
+        level: u32,
+        probe: &dyn Fn([f64; 3]) -> Probe,
+        keep: &dyn Fn([f64; 3]) -> bool,
+        wanted: &Wanted,
+        out: &mut Vec<Spawn>,
+    ) {
         for (d, seed) in lattice(self.seed, radius, centre, reach, level) {
             if !keep(d) {
                 continue;
             }
             let mut rng = Rng(seed);
             let index = self.preset_index(field, d, rng.next());
-            let Some(preset) = self.presets.get(index as usize).and_then(Option::as_ref) else { continue };
+            let Some(preset) = self.presets.get(index as usize).and_then(Option::as_ref) else {
+                continue;
+            };
             // nothing of this level anywhere in the preset: the ground need not be read
-            if !preset.groups.iter().any(|g| g.brush.iter().any(|b| b.mip_level == level)) {
+            if !preset
+                .groups
+                .iter()
+                .any(|g| g.brush.iter().any(|b| b.mip_level == level))
+            {
                 continue;
             }
             let ground = probe(d);
             let mask = self.mask(field, d);
             let bedrock = 1.0 - dot(ground.normal, d) > self.bedrock_cutoff;
-            let Some(group) = pick_group(&preset.groups, &|_| true, ground.height, mask, bedrock, &mut || rng.next()) else { continue };
+            let Some(group) = pick_group(
+                &preset.groups,
+                &|_| true,
+                ground.height,
+                mask,
+                bedrock,
+                &mut || rng.next(),
+            ) else {
+                continue;
+            };
             let (east, north) = tangent_frame(d);
             for b in group.brush.iter().filter(|b| b.mip_level == level) {
                 for _ in 0..b.instances {
-                    let (x, y) = (rng.offset(b.random_offset_min, b.random_offset_max), rng.offset(b.random_offset_min, b.random_offset_max));
+                    let (x, y) = (
+                        rng.offset(b.random_offset_min, b.random_offset_max),
+                        rng.offset(b.random_offset_min, b.random_offset_max),
+                    );
                     let lift = rng.between(b.random_z_offset_min, b.random_z_offset_max);
                     let scale = rng.between(b.min_scale, b.max_scale);
                     let turn = rng.next();
@@ -503,8 +682,14 @@ impl Scatter {
                         continue;
                     }
                     let r = radius + ground.height + lift;
-                    let lean = f64::from((1.0 - b.align_to_slope) * b.align_to_normal).clamp(0.0, 1.0);
-                    out.push(Spawn { path: b.path.clone(), at: at.map(|v| v * r), axes: axes(at, ground.normal, lean, yaw.to_radians(), scale), mtl: named(&b.material_override) });
+                    let lean =
+                        f64::from((1.0 - b.align_to_slope) * b.align_to_normal).clamp(0.0, 1.0);
+                    out.push(Spawn {
+                        path: b.path.clone(),
+                        at: at.map(|v| v * r),
+                        axes: axes(at, ground.normal, lean, yaw.to_radians(), scale),
+                        mtl: named(&b.material_override),
+                    });
                 }
             }
         }
@@ -513,37 +698,78 @@ impl Scatter {
     /// Adds the ground cover within `reach` metres of `centre`, arguments as `spawn`. An item stands on the plane of the ground at
     /// its point: the ground is read once a point.
     #[allow(clippy::too_many_arguments)]
-    pub fn cover(&self, field: &HeightField, radius: f64, centre: [f64; 3], reach: f64, probe: &dyn Fn([f64; 3]) -> Probe, keep: &dyn Fn([f64; 3]) -> bool, wanted: &Wanted, out: &mut Vec<Spawn>) {
-        for (d, seed) in jittered(self.seed ^ COVER_SEED, radius, centre, reach, 0, COVER_SPACING_M) {
+    pub fn cover(
+        &self,
+        field: &HeightField,
+        radius: f64,
+        centre: [f64; 3],
+        reach: f64,
+        probe: &dyn Fn([f64; 3]) -> Probe,
+        keep: &dyn Fn([f64; 3]) -> bool,
+        wanted: &Wanted,
+        out: &mut Vec<Spawn>,
+    ) {
+        for (d, seed) in jittered(
+            self.seed ^ COVER_SEED,
+            radius,
+            centre,
+            reach,
+            0,
+            COVER_SPACING_M,
+        ) {
             if !keep(d) {
                 continue;
             }
             let mut rng = Rng(seed);
             let index = self.preset_index(field, d, rng.next());
-            let Some(preset) = self.presets.get(index as usize).and_then(Option::as_ref) else { continue };
+            let Some(preset) = self.presets.get(index as usize).and_then(Option::as_ref) else {
+                continue;
+            };
             if preset.groups.iter().all(|g| g.ground.is_empty()) {
                 continue;
             }
             let ground = probe(d);
             let slope = 1.0 - dot(ground.normal, d);
             let mask = self.mask(field, d);
-            let covers = |g: &ObjectPresetGroup| !g.ground.is_empty() && slope >= f64::from(g.min_slope) && slope <= f64::from(g.max_slope);
-            let Some(group) = pick_group(&preset.groups, &covers, ground.height, mask, slope > self.bedrock_cutoff, &mut || rng.next()) else { continue };
+            let covers = |g: &ObjectPresetGroup| {
+                !g.ground.is_empty()
+                    && slope >= f64::from(g.min_slope)
+                    && slope <= f64::from(g.max_slope)
+            };
+            let Some(group) = pick_group(
+                &preset.groups,
+                &covers,
+                ground.height,
+                mask,
+                slope > self.bedrock_cutoff,
+                &mut || rng.next(),
+            ) else {
+                continue;
+            };
             let (east, north) = tangent_frame(d);
             let upright = dot(ground.normal, d).max(f64::MIN_POSITIVE);
             for c in &group.ground {
                 for _ in 0..c.instances {
-                    let (x, y) = (rng.between(-c.xy_offset, c.xy_offset), rng.between(-c.xy_offset, c.xy_offset));
+                    let (x, y) = (
+                        rng.between(-c.xy_offset, c.xy_offset),
+                        rng.between(-c.xy_offset, c.xy_offset),
+                    );
                     let scale = rng.between(c.min_scale, c.max_scale);
                     let yaw = (rng.next() * 360.0).to_radians();
                     let at = unit([0, 1, 2].map(|i| d[i] * radius + east[i] * x + north[i] * y));
                     if !wanted(&c.path, scale, at) {
                         continue;
                     }
-                    let rise = -(dot(ground.normal, east) * x + dot(ground.normal, north) * y) / upright;
+                    let rise =
+                        -(dot(ground.normal, east) * x + dot(ground.normal, north) * y) / upright;
                     let r = radius + ground.height + rise + f64::from(c.z_offset);
                     let lean = if c.align_to_surface { 1.0 } else { 0.0 };
-                    out.push(Spawn { path: c.path.clone(), at: at.map(|v| v * r), axes: axes(at, ground.normal, lean, yaw, scale), mtl: named(&c.material_override) });
+                    out.push(Spawn {
+                        path: c.path.clone(),
+                        at: at.map(|v| v * r),
+                        axes: axes(at, ground.normal, lean, yaw, scale),
+                        mtl: named(&c.material_override),
+                    });
                 }
             }
         }
@@ -580,7 +806,11 @@ mod tests {
         assert!(small.iter().all(|p| large.contains(p)));
         // about one point to a spacing squared
         let want = std::f64::consts::PI * 90.0 * 90.0 / (SPACING_M * SPACING_M);
-        assert!((large.len() as f64 / want - 1.0).abs() < 0.5, "{}", large.len());
+        assert!(
+            (large.len() as f64 / want - 1.0).abs() < 0.5,
+            "{}",
+            large.len()
+        );
         assert!(lattice(7, 300_000.0, c, 90.0, 1).len() < large.len() / 2);
     }
 
@@ -588,10 +818,22 @@ mod tests {
     fn the_first_passing_group_spawns_and_the_gates_hold() {
         let p = preset(vec![group(0.0, false), group(100.0, true)]);
         let mut roll = || 0.25;
-        assert_eq!(pick_group(&p.groups, &|_| true, 10.0, 0.0, true, &mut roll).map(|g| g.name.as_str()), Some("p100"));
-        assert!(pick_group(&p.groups, &|_| true, 10.0, 0.0, false, &mut roll).is_none(), "bedrock only");
-        assert!(pick_group(&p.groups, &|_| true, 10.0, 200.0, true, &mut roll).is_none(), "outside the mask band");
-        assert!(pick_group(&p.groups, &|g| g.name != "p100", 10.0, 0.0, true, &mut roll).is_none(), "not wanted");
+        assert_eq!(
+            pick_group(&p.groups, &|_| true, 10.0, 0.0, true, &mut roll).map(|g| g.name.as_str()),
+            Some("p100")
+        );
+        assert!(
+            pick_group(&p.groups, &|_| true, 10.0, 0.0, false, &mut roll).is_none(),
+            "bedrock only"
+        );
+        assert!(
+            pick_group(&p.groups, &|_| true, 10.0, 200.0, true, &mut roll).is_none(),
+            "outside the mask band"
+        );
+        assert!(
+            pick_group(&p.groups, &|g| g.name != "p100", 10.0, 0.0, true, &mut roll).is_none(),
+            "not wanted"
+        );
         assert!(pick_group(&[], &|_| true, 0.0, 0.0, true, &mut roll).is_none());
     }
 
@@ -602,7 +844,9 @@ mod tests {
             let x = rng.offset(5.0, 10.0).abs();
             assert!((5.0..=10.0).contains(&x), "{x}");
         }
-        let p = preset(vec![json!({"BrushProperties": [{"sPath": "a.cgf", "fMinSlope": 0.1, "fMaxSlope": 0.2, "nTerraceStep": 100}]})]);
+        let p = preset(vec![
+            json!({"BrushProperties": [{"sPath": "a.cgf", "fMinSlope": 0.1, "fMaxSlope": 0.2, "nTerraceStep": 100}]}),
+        ]);
         let b = &p.groups[0].brush[0];
         assert!(item_passes(b, 0.35, 101.0, 0.0));
         assert!(!item_passes(b, 0.45, 101.0, 0.0), "over twice the maximum");
@@ -623,12 +867,24 @@ mod tests {
 
     #[test]
     fn a_cell_takes_its_preset_tint_weighted_and_mixed_over_its_brush() {
-        let tinted = |alpha: f64| Some(objectpreset::parse_opr(json!({"GUID": "aa", "colorGround": [0.5, 0.0, 0.0, alpha]}).to_string().as_bytes()).unwrap());
+        let tinted = |alpha: f64| {
+            Some(
+                objectpreset::parse_opr(
+                    json!({"GUID": "aa", "colorGround": [0.5, 0.0, 0.0, alpha]})
+                        .to_string()
+                        .as_bytes(),
+                )
+                .unwrap(),
+            )
+        };
         let presets = vec![tinted(1.0), None];
         let brushes = vec![vec![], vec![vec![(0, 1.0), (1, 3.0)]]];
         // a plain cell, and one whose brush blends preset 0 with one that tints nothing
         let out = tints(&[0, 0], &[0, 1], &brushes, &presets);
-        assert_eq!((out[0], out[1]), ([0.5, 0.0, 0.0, 1.0], [0.125, 0.0, 0.0, 0.25]));
+        assert_eq!(
+            (out[0], out[1]),
+            ([0.5, 0.0, 0.0, 1.0], [0.125, 0.0, 0.0, 0.25])
+        );
     }
 
     #[test]

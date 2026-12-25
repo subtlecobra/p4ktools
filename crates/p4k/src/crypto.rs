@@ -16,7 +16,9 @@ use std::path::{Path, PathBuf};
 
 pub const EXTRA_LEN: usize = 206;
 pub const FLAG_OFFSET: usize = 168;
-pub const MARK: [u8; 12] = [0xca, 0xfe, 0xbe, 0xde, 0xda, 0xce, 0xbe, 0xfa, 0xbe, 0xaf, 0xab, 0xad];
+pub const MARK: [u8; 12] = [
+    0xca, 0xfe, 0xbe, 0xde, 0xda, 0xce, 0xbe, 0xfa, 0xbe, 0xaf, 0xab, 0xad,
+];
 pub const HALF_GAP: usize = 0x84;
 
 /// `$P4K_EXE`, or `Bin64/StarCitizen.exe` next to the archive.
@@ -27,7 +29,10 @@ pub fn exe_path(p4k_path: &Path) -> PathBuf {
         }
     }
     let abs = std::fs::canonicalize(p4k_path).unwrap_or_else(|_| p4k_path.to_path_buf());
-    abs.parent().unwrap_or(Path::new("")).join("Bin64").join("StarCitizen.exe")
+    abs.parent()
+        .unwrap_or(Path::new(""))
+        .join("Bin64")
+        .join("StarCitizen.exe")
 }
 
 fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
@@ -38,7 +43,9 @@ fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     let mut i = from;
     while i + needle.len() <= hay.len() {
         {
-            let p = hay[i..hay.len() - needle.len() + 1].iter().position(|&b| b == needle[0])?;
+            let p = hay[i..hay.len() - needle.len() + 1]
+                .iter()
+                .position(|&b| b == needle[0])?;
             i += p;
             if &hay[i..i + needle.len()] == needle {
                 return Some(i);
@@ -60,8 +67,10 @@ pub const KEY_LEN: usize = 16;
 /// The candidates for the archive key in the game executable, located by structure: the two-halves layout of older builds first, then every
 /// aligned 16-byte window near the mark that is not all zero.  An error message when the mark is not in the executable.
 pub fn find_keys(exe: &Path) -> Result<Vec<[u8; 16]>, String> {
-    let f = std::fs::File::open(exe).map_err(|e| format!("cannot read {}: {}", exe.display(), e))?;
-    let m = unsafe { memmap2::Mmap::map(&f) }.map_err(|e| format!("cannot read {}: {}", exe.display(), e))?;
+    let f =
+        std::fs::File::open(exe).map_err(|e| format!("cannot read {}: {}", exe.display(), e))?;
+    let m = unsafe { memmap2::Mmap::map(&f) }
+        .map_err(|e| format!("cannot read {}: {}", exe.display(), e))?;
     let mut out: Vec<[u8; 16]> = vec![];
     let mut push = |w: &[u8]| {
         if w.len() == KEY_LEN && w.iter().any(|&b| b != 0) {
@@ -97,7 +106,10 @@ pub fn find_keys(exe: &Path) -> Result<Vec<[u8; 16]>, String> {
     if found {
         Ok(out)
     } else {
-        Err(format!("the archive key is not in {} (unsupported build?)", exe.display()))
+        Err(format!(
+            "the archive key is not in {} (unsupported build?)",
+            exe.display()
+        ))
     }
 }
 
@@ -107,7 +119,10 @@ pub fn pick_key(candidates: &[[u8; 16]], first: &[u8], magic: &[u8]) -> Option<[
     if head.len() < KEY_LEN || magic.len() > KEY_LEN {
         return None;
     }
-    candidates.iter().find(|k| decrypt(head, k).starts_with(magic)).copied()
+    candidates
+        .iter()
+        .find(|k| decrypt(head, k).starts_with(magic))
+        .copied()
 }
 
 /// AES-128-CBC with a zero IV over the whole 16-byte blocks of `data`.

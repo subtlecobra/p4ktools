@@ -44,7 +44,13 @@ pub fn parse_config(cfg: &Value, part_name: &dyn Fn(&str) -> Option<String>) -> 
     let mut out = Map::new();
     for pc in arr(g(cfg, "bodyPartConfigs")) {
         for p in arr(g(pc, "bodyParts")) {
-            let Some(region) = ref_guid(p).and_then(part_name).as_deref().and_then(region_of) else { continue };
+            let Some(region) = ref_guid(p)
+                .and_then(part_name)
+                .as_deref()
+                .and_then(region_of)
+            else {
+                continue;
+            };
             out.insert(
                 region.to_string(),
                 json!({
@@ -60,16 +66,25 @@ pub fn parse_config(cfg: &Value, part_name: &dyn Fn(&str) -> Option<String>) -> 
 /// Every `BodyHealthConfig.*` record: `{configs: {"Player": {Region: {...}}, "AI": ...}}`.  Empty without the DataCore.
 pub fn read(items: &ItemMaterials) -> Value {
     let mut configs: BTreeMap<String, Value> = BTreeMap::new();
-    let Some(d) = items.datacore() else { return json!({"configs": configs}) };
+    let Some(d) = items.datacore() else {
+        return json!({"configs": configs});
+    };
     let part_name = |guid: &str| -> Option<String> {
         let i = items.guid_record(guid)?;
-        d.record_name(i).ok()?.strip_prefix("BodyPart.").map(str::to_string)
+        d.record_name(i)
+            .ok()?
+            .strip_prefix("BodyPart.")
+            .map(str::to_string)
     };
     for (name, idx) in d.record_index() {
-        let Some(short) = name.strip_prefix("BodyHealthConfig.HealthConfig_") else { continue };
+        let Some(short) = name.strip_prefix("BodyHealthConfig.HealthConfig_") else {
+            continue;
+        };
         let Some(&i) = idx.first() else { continue };
         let Ok(rec) = d.record(i) else { continue };
-        let Ok(v) = d.record_data(&rec, 4) else { continue };
+        let Ok(v) = d.record_data(&rec, 4) else {
+            continue;
+        };
         let cfg = parse_config(&v.to_json(), &part_name);
         if cfg.as_object().is_some_and(|o| !o.is_empty()) {
             configs.insert(short.to_string(), cfg);
@@ -83,14 +98,16 @@ mod tests {
     use super::*;
 
     fn names(g: &str) -> Option<String> {
-        Some(match g {
-            "h" => "head",
-            "t" => "torso",
-            "la" => "leftArm",
-            "x" => "unknownPart",
-            _ => return None,
-        }
-        .to_string())
+        Some(
+            match g {
+                "h" => "head",
+                "t" => "torso",
+                "la" => "leftArm",
+                "x" => "unknownPart",
+                _ => return None,
+            }
+            .to_string(),
+        )
     }
 
     #[test]
@@ -116,18 +133,34 @@ mod tests {
     /// Real archive: prints the per-part multipliers of the player and AI configs.  Skips without the archive.
     #[test]
     fn real_archive_body_multipliers() {
-        let Ok(path) = std::env::var("P4K_PATH") else { return };
-        let Ok(p4k) = p4k::P4k::open(std::path::Path::new(&path)) else { return };
-        let Ok(items) = ItemMaterials::load(&p4k) else { return };
+        let Ok(path) = std::env::var("P4K_PATH") else {
+            return;
+        };
+        let Ok(p4k) = p4k::P4k::open(std::path::Path::new(&path)) else {
+            return;
+        };
+        let Ok(items) = ItemMaterials::load(&p4k) else {
+            return;
+        };
         if items.datacore().is_none() {
             return;
         }
         let v = read(&items);
         for (k, c) in v["configs"].as_object().unwrap() {
-            let row: Vec<String> = ["Head", "Torso", "LeftArm", "RightArm", "LeftLeg", "RightLeg"]
-                .iter()
-                .map(|r| format!("{r} {:.2}/{:.2}{} cap {}", c[*r]["dmg"].as_f64().unwrap_or(f64::NAN), c[*r]["naked"].as_f64().unwrap_or(f64::NAN), if c[*r]["head"] == true { "H" } else { "" }, c[*r]["cap"]))
-                .collect();
+            let row: Vec<String> = [
+                "Head", "Torso", "LeftArm", "RightArm", "LeftLeg", "RightLeg",
+            ]
+            .iter()
+            .map(|r| {
+                format!(
+                    "{r} {:.2}/{:.2}{} cap {}",
+                    c[*r]["dmg"].as_f64().unwrap_or(f64::NAN),
+                    c[*r]["naked"].as_f64().unwrap_or(f64::NAN),
+                    if c[*r]["head"] == true { "H" } else { "" },
+                    c[*r]["cap"]
+                )
+            })
+            .collect();
             eprintln!("{k}: {}", row.join(", "));
         }
         let p = &v["configs"]["Player"];

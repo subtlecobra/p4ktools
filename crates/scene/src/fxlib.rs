@@ -18,8 +18,8 @@
 //! speed, drag, gravity, light radius / intensity, texture animation grid, shell geometry and bounce.  Disabled emitters
 //! (`Enabled="false"`, CONFIRMED to be off in the game), refraction-only emitters and the third person effect are dropped.
 
-use p4k_formats::cryxml::{self, Element};
 use p4k::P4k;
+use p4k_formats::cryxml::{self, Element};
 use serde_json::{json, Value};
 
 // ------------------------------------------------------------------------------------------------------------------ expression parser
@@ -74,7 +74,8 @@ fn split_top(s: &str, sep: char) -> Vec<&str> {
 fn split_named(item: &str) -> Option<(&str, &str)> {
     let i = item.find('=')?;
     let key = item[..i].trim();
-    (!key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).then(|| (key, &item[i + 1..]))
+    (!key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        .then(|| (key, &item[i + 1..]))
 }
 
 pub fn parse_node(s: &str) -> Node {
@@ -85,7 +86,11 @@ pub fn parse_node(s: &str) -> Node {
     let mut n = Node::default();
     let segs = split_top(s, ';');
     if segs.len() > 1 {
-        n.seq = segs.iter().filter(|x| !x.trim().is_empty()).map(|x| parse_node(x)).collect();
+        n.seq = segs
+            .iter()
+            .filter(|x| !x.trim().is_empty())
+            .map(|x| parse_node(x))
+            .collect();
         return n;
     }
     let items = split_top(s, ',');
@@ -96,7 +101,9 @@ pub fn parse_node(s: &str) -> Node {
     for it in items {
         match split_named(it) {
             Some((k, v)) => n.named.push((k.to_string(), parse_node(v))),
-            None if n.bare.is_none() && !it.trim().is_empty() => n.bare = Some(Box::new(parse_node(it))),
+            None if n.bare.is_none() && !it.trim().is_empty() => {
+                n.bare = Some(Box::new(parse_node(it)))
+            }
             None => {}
         }
     }
@@ -126,28 +133,44 @@ impl Node {
     /// `(x=..,y=..,z=..)` as an array (missing axes 0), when any axis is present here or in the unnamed first item.
     pub fn vec3(&self) -> Option<[f64; 3]> {
         if ["x", "y", "z"].iter().any(|k| self.get(k).is_some()) {
-            return Some([self.named_num("x").unwrap_or(0.0), self.named_num("y").unwrap_or(0.0), self.named_num("z").unwrap_or(0.0)]);
+            return Some([
+                self.named_num("x").unwrap_or(0.0),
+                self.named_num("y").unwrap_or(0.0),
+                self.named_num("z").unwrap_or(0.0),
+            ]);
         }
         self.bare.as_ref().and_then(|b| b.vec3())
     }
     /// The keys of the curve `name` (usually `ParticleAge`) as `(t, value)`; `dim` is 1 (scalar) or 3 (colour).
     pub fn curve(&self, name: &str, dim: usize) -> Vec<(f64, Vec<f64>)> {
-        let Some(c) = self.get(name) else { return vec![] };
-        let keys: Vec<&Node> = if c.seq.is_empty() { vec![c] } else { c.seq.iter().collect() };
+        let Some(c) = self.get(name) else {
+            return vec![];
+        };
+        let keys: Vec<&Node> = if c.seq.is_empty() {
+            vec![c]
+        } else {
+            c.seq.iter().collect()
+        };
         let mut out: Vec<(f64, Vec<f64>)> = vec![];
         for (i, k) in keys.iter().enumerate() {
-            let t = k.named_num("t").unwrap_or(if i == 0 { 0.0 } else { out[i - 1].0 });
+            let t = k
+                .named_num("t")
+                .unwrap_or(if i == 0 { 0.0 } else { out[i - 1].0 });
             let v = match k.get("v") {
                 Some(v) => {
                     if dim == 3 {
-                        v.vec3().map(|a| a.to_vec()).or_else(|| v.num().map(|n| vec![n; 3]))
+                        v.vec3()
+                            .map(|a| a.to_vec())
+                            .or_else(|| v.num().map(|n| vec![n; 3]))
                     } else {
                         v.num().map(|n| vec![n])
                     }
                 }
                 None => None,
             };
-            let v = v.or_else(|| out.last().map(|p| p.1.clone())).unwrap_or_else(|| vec![1.0; dim]);
+            let v = v
+                .or_else(|| out.last().map(|p| p.1.clone()))
+                .unwrap_or_else(|| vec![1.0; dim]);
             out.push((t, v));
         }
         out
@@ -166,7 +189,11 @@ pub fn scalar(n: &Node) -> Scalar {
     Scalar {
         base: n.num(),
         random: n.named_num("Random").unwrap_or(0.0),
-        age: n.curve("ParticleAge", 1).into_iter().map(|(t, v)| (t, v[0])).collect(),
+        age: n
+            .curve("ParticleAge", 1)
+            .into_iter()
+            .map(|(t, v)| (t, v[0]))
+            .collect(),
     }
 }
 
@@ -216,13 +243,25 @@ pub fn emitter(name: &str, p: &Element) -> Option<Value> {
     let drag = sc("Drag").unwrap_or_default();
     let grav = sc("GravityScale").unwrap_or_default();
     let color = n("Color");
-    let base_col = color.as_ref().and_then(|c| c.vec3().or_else(|| c.num().map(|v| [v; 3]))).unwrap_or([1.0; 3]);
-    let col_age: Vec<Value> = color.as_ref().map(|c| c.curve("ParticleAge", 3)).unwrap_or_default().iter().map(|(t, v)| json!([r4(*t), r4(v[0]), r4(v[1]), r4(v[2])])).collect();
+    let base_col = color
+        .as_ref()
+        .and_then(|c| c.vec3().or_else(|| c.num().map(|v| [v; 3])))
+        .unwrap_or([1.0; 3]);
+    let col_age: Vec<Value> = color
+        .as_ref()
+        .map(|c| c.curve("ParticleAge", 3))
+        .unwrap_or_default()
+        .iter()
+        .map(|(t, v)| json!([r4(*t), r4(v[0]), r4(v[1]), r4(v[2])]))
+        .collect();
     let anim = n("TextureAnimation").map(|a| {
         json!({"u": a.named_num("NumFramesU").unwrap_or(1.0), "v": a.named_num("NumFramesV").unwrap_or(1.0), "blend": a.get("FrameBlend").and_then(|x| x.text()) == Some("true"),
                "loop": a.get("Loop").and_then(|x| x.text()) == Some("true"), "first": a.named_num("FirstFrameIntervalStart"), "last": a.named_num("FirstFrameIntervalEnd")})
     });
-    let vec = |k: &str| n(k).and_then(|x| x.vec3()).map(|a| json!([r4(a[0]), r4(a[1]), r4(a[2])]));
+    let vec = |k: &str| {
+        n(k).and_then(|x| x.vec3())
+            .map(|a| json!([r4(a[0]), r4(a[1]), r4(a[2])]))
+    };
     Some(json!({
         "name": name, "role": role, "sys": p.get("ParticleSystem").unwrap_or(""),
         "blend": if p.get("BlendType") == Some("Additive") { "add" } else { "alpha" },
@@ -250,14 +289,22 @@ pub fn split_effect_path(path: &str) -> Option<(String, String, String)> {
     let (guid, rest) = path.split_once('|')?;
     let slash = rest.rfind('/').map(|i| i + 1).unwrap_or(0);
     let dot = rest[slash..].find('.')? + slash;
-    Some((guid.trim().to_lowercase(), rest[..dot].to_string(), rest[dot + 1..].to_string()))
+    Some((
+        guid.trim().to_lowercase(),
+        rest[..dot].to_string(),
+        rest[dot + 1..].to_string(),
+    ))
 }
 
 /// Walks the effect element and its `Childs` depth first, dropping what cannot be drawn.
 pub fn flatten(effect: &Element) -> Vec<Value> {
     fn go(el: &Element, prefix: &str, out: &mut Vec<Value>) {
         let nm = el.get("Name").unwrap_or("");
-        let full = if prefix.is_empty() { nm.to_string() } else { format!("{}.{}", prefix, nm) };
+        let full = if prefix.is_empty() {
+            nm.to_string()
+        } else {
+            format!("{}.{}", prefix, nm)
+        };
         if let Some(p) = el.find("Params") {
             if let Some(e) = emitter(&full, p) {
                 out.push(e);
@@ -281,9 +328,20 @@ pub fn flatten(effect: &Element) -> Vec<Value> {
 pub fn find_effect<'a>(lib: &'a Element, guid: &str, name: &str) -> Option<&'a Element> {
     let mut all = vec![];
     lib.iter("Particles", &mut all);
-    all.iter().copied().find(|e| e.get("GUID").is_some_and(|g| g.eq_ignore_ascii_case(guid))).or_else(|| all.iter().copied().find(|e| e.get("Name") == Some(name)))
+    all.iter()
+        .copied()
+        .find(|e| e.get("GUID").is_some_and(|g| g.eq_ignore_ascii_case(guid)))
+        .or_else(|| all.iter().copied().find(|e| e.get("Name") == Some(name)))
         // EMPIRICAL: some libraries (template_fps_impacts) prefix the effect names with the library name ("Template_FPS_Impacts.Imp_Metal")
-        .or_else(|| all.iter().copied().find(|e| e.get("Name").is_some_and(|n| n.len() > name.len() && n.ends_with(name) && n[..n.len() - name.len()].ends_with('.'))))
+        .or_else(|| {
+            all.iter().copied().find(|e| {
+                e.get("Name").is_some_and(|n| {
+                    n.len() > name.len()
+                        && n.ends_with(name)
+                        && n[..n.len() - name.len()].ends_with('.')
+                })
+            })
+        })
 }
 
 /// `helper` -> first person effect path, in record order, from `SWeaponParticleEffectParams` anywhere in the record JSON.  The first entry
@@ -292,9 +350,15 @@ pub fn effect_paths(rec: &Value) -> Vec<(String, String)> {
     fn go(v: &Value, out: &mut Vec<(String, String)>) {
         match v {
             Value::Object(m) => {
-                if m.get("__struct__").and_then(|s| s.as_str()) == Some("SWeaponParticleEffectParams") {
+                if m.get("__struct__").and_then(|s| s.as_str())
+                    == Some("SWeaponParticleEffectParams")
+                {
                     let helper = m.get("helper").and_then(|h| h.as_str()).unwrap_or("");
-                    let path = m.get("firstPerson").and_then(|f| f.get("path")).and_then(|p| p.as_str()).unwrap_or("");
+                    let path = m
+                        .get("firstPerson")
+                        .and_then(|f| f.get("path"))
+                        .and_then(|p| p.as_str())
+                        .unwrap_or("");
                     if !path.is_empty() && !out.iter().any(|(h, _)| h == helper) {
                         out.push((helper.to_string(), path.to_string()));
                     }
@@ -334,7 +398,10 @@ pub fn beam_effect_paths(rec: &Value) -> Vec<(String, String)> {
                 if m.get("__struct__").and_then(|s| s.as_str()) == Some("SBeamEffectParams") {
                     let helper = m.get("helper").and_then(|h| h.as_str()).unwrap_or("");
                     // the first person effect is listed before the third person one
-                    let path = m.get("firstPerson").and_then(first_path).or_else(|| first_path(v));
+                    let path = m
+                        .get("firstPerson")
+                        .and_then(first_path)
+                        .or_else(|| first_path(v));
                     if let Some(path) = path {
                         if !out.iter().any(|(h, _)| h == helper) {
                             out.push((helper.to_string(), path));
@@ -354,7 +421,9 @@ pub fn beam_effect_paths(rec: &Value) -> Vec<(String, String)> {
 
 fn read_library(p4k: &P4k, lib: &str) -> Option<Element> {
     let rel = format!("Libs/Particles/{}.xml", lib);
-    let ent = p4k.get(&format!("Data/{}", rel)).or_else(|| p4k.find_path(&rel, ".xml"))?;
+    let ent = p4k
+        .get(&format!("Data/{}", rel))
+        .or_else(|| p4k.find_path(&rel, ".xml"))?;
     cryxml::parse(&p4k.read(ent).ok()?).ok()
 }
 
@@ -366,7 +435,9 @@ pub fn weapon_fx(p4k: &P4k, rec: &Value) -> Option<Value> {
     let mut any = false;
     if let Some((_, path)) = beam_effect_paths(rec).into_iter().next() {
         if let Some((guid, lib, name)) = split_effect_path(&path) {
-            if let Some(eff) = read_library(p4k, &lib).and_then(|root| find_effect(&root, &guid, &name).map(flatten)) {
+            if let Some(eff) = read_library(p4k, &lib)
+                .and_then(|root| find_effect(&root, &guid, &name).map(flatten))
+            {
                 out["beam"] = Value::Array(eff);
                 out["paths"]["beam"] = json!(path);
                 any = true;
@@ -379,9 +450,15 @@ pub fn weapon_fx(p4k: &P4k, rec: &Value) -> Option<Value> {
             "shells" => "shells",
             _ => continue,
         };
-        let Some((guid, lib, name)) = split_effect_path(&path) else { continue };
-        let Some(root) = read_library(p4k, &lib) else { continue };
-        let Some(eff) = find_effect(&root, &guid, &name) else { continue };
+        let Some((guid, lib, name)) = split_effect_path(&path) else {
+            continue;
+        };
+        let Some(root) = read_library(p4k, &lib) else {
+            continue;
+        };
+        let Some(eff) = find_effect(&root, &guid, &name) else {
+            continue;
+        };
         out[key] = Value::Array(flatten(eff));
         out["paths"][key] = json!(path);
         any = true;
@@ -420,7 +497,9 @@ pub fn ammo_fx(p4k: &P4k, ammo: Option<&Value>) -> Value {
 /// First value stored under `key` anywhere in a record JSON.
 pub fn find_key<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
     match v {
-        Value::Object(m) => m.get(key).or_else(|| m.values().find_map(|x| find_key(x, key))),
+        Value::Object(m) => m
+            .get(key)
+            .or_else(|| m.values().find_map(|x| find_key(x, key))),
         Value::Array(a) => a.iter().find_map(|x| find_key(x, key)),
         _ => None,
     }
@@ -459,7 +538,12 @@ mod tests {
                 at.push((k, a[eq + 2..end].to_string()));
                 a = a[end + 1..].trim();
             }
-            let el = Element { tag: name.to_string(), attrs: at, text: String::new(), children: vec![] };
+            let el = Element {
+                tag: name.to_string(),
+                attrs: at,
+                text: String::new(),
+                children: vec![],
+            };
             if selfclose {
                 match stack.last_mut() {
                     Some(p) => p.children.push(el),
@@ -474,7 +558,9 @@ mod tests {
 
     #[test]
     fn scalar_with_random_and_curve() {
-        let s = scalar(&parse_node("0.65,Random=0.2,ParticleAge=(v=0.49,flags=32;t=1,v=1,flags=4)"));
+        let s = scalar(&parse_node(
+            "0.65,Random=0.2,ParticleAge=(v=0.49,flags=32;t=1,v=1,flags=4)",
+        ));
         assert_eq!(s.base, Some(0.65));
         assert_eq!(s.random, 0.2);
         assert_eq!(s.age, vec![(0.0, 0.49), (1.0, 1.0)]);
@@ -484,7 +570,10 @@ mod tests {
     fn scalar_only_random_has_no_base() {
         let s = scalar(&parse_node("Random=0.3"));
         assert_eq!((s.base, s.random), (None, 0.3));
-        assert_eq!(scalar(&parse_node("10,DistanceLOD=(t=0.78,v=1;t=1)")).base, Some(10.0));
+        assert_eq!(
+            scalar(&parse_node("10,DistanceLOD=(t=0.78,v=1;t=1)")).base,
+            Some(10.0)
+        );
     }
 
     #[test]
@@ -494,7 +583,9 @@ mod tests {
         assert_eq!(k.len(), 2);
         assert_eq!(k[0], (0.01, vec![1.0, 0.67, 0.28]));
         assert_eq!(k[1], (1.0, vec![1.0, 0.67, 0.28]));
-        let b = parse_node("(x=0.027,y=0.027,z=0.027),ParticleAge=(v=(x=0.9,y=0.9,z=0.9);t=1,v=(x=1,y=1,z=1))");
+        let b = parse_node(
+            "(x=0.027,y=0.027,z=0.027),ParticleAge=(v=(x=0.9,y=0.9,z=0.9);t=1,v=(x=1,y=1,z=1))",
+        );
         assert_eq!(b.vec3(), Some([0.027, 0.027, 0.027]));
         assert_eq!(b.curve("ParticleAge", 3)[1].1, vec![1.0, 1.0, 1.0]);
     }
@@ -514,7 +605,14 @@ mod tests {
     #[test]
     fn effect_path_split() {
         let (g, l, n) = split_effect_path("293EFAF2-3fe6|FPS_Weapons/Weapons/weapons_none_lmg_ballistic_01.Muzzle_Flash.muzzle_1st").unwrap();
-        assert_eq!((g.as_str(), l.as_str(), n.as_str()), ("293efaf2-3fe6", "FPS_Weapons/Weapons/weapons_none_lmg_ballistic_01", "Muzzle_Flash.muzzle_1st"));
+        assert_eq!(
+            (g.as_str(), l.as_str(), n.as_str()),
+            (
+                "293efaf2-3fe6",
+                "FPS_Weapons/Weapons/weapons_none_lmg_ballistic_01",
+                "Muzzle_Flash.muzzle_1st"
+            )
+        );
         assert!(split_effect_path("no pipe").is_none());
     }
 
@@ -523,16 +621,24 @@ mod tests {
         let rec = json!({"a": [{"__struct__": "SWeaponParticleEffectParams", "helper": "muzzle_flash", "firstPerson": {"path": "g|L/x.A.b"}},
             {"__struct__": "SWeaponParticleEffectParams", "helper": "muzzle_flash", "firstPerson": {"path": "g2|L/y.A.b"}},
             {"__struct__": "SWeaponParticleEffectParams", "helper": "shells", "firstPerson": {"path": "g3|L/x.S.s"}}]});
-        assert_eq!(effect_paths(&rec), vec![("muzzle_flash".to_string(), "g|L/x.A.b".to_string()), ("shells".to_string(), "g3|L/x.S.s".to_string())]);
+        assert_eq!(
+            effect_paths(&rec),
+            vec![
+                ("muzzle_flash".to_string(), "g|L/x.A.b".to_string()),
+                ("shells".to_string(), "g3|L/x.S.s".to_string())
+            ]
+        );
     }
 
     #[test]
     fn flatten_keeps_enabled_drawable_emitters() {
-        let x = lib(r#"<ParticleLibrary><Particles Name="Muzzle_Flash.m" GUID="AA"><Params ParticleLifeTime="0.025" BlendType="Additive" Color="ParticleAge=(t=0.01,v=(x=1,y=0.67,z=0.28);t=1)" LightSource="Radius=3,Intensity=0.1"/><Childs>
+        let x = lib(
+            r#"<ParticleLibrary><Particles Name="Muzzle_Flash.m" GUID="AA"><Params ParticleLifeTime="0.025" BlendType="Additive" Color="ParticleAge=(t=0.01,v=(x=1,y=0.67,z=0.28);t=1)" LightSource="Radius=3,Intensity=0.1"/><Childs>
             <Particles Name="smoke"><Params Count="10" ParticleLifeTime="2,Random=0.3" Texture="a/smoke.tif" TextureAnimation="NumFramesU=5,NumFramesV=5" Size="0.65,Random=0.2" Speed="0.5,Random=0.5" Drag="0.2" GravityScale="-0.02"/></Particles>
             <Particles Name="off"><Params Enabled="false" Texture="a/b.tif"/></Particles>
             <Particles Name="dist"><Params Refraction="true" Texture="a/r.tif"/></Particles>
-            </Childs></Particles></ParticleLibrary>"#);
+            </Childs></Particles></ParticleLibrary>"#,
+        );
         let e = find_effect(&x, "aa", "zzz").unwrap();
         let f = flatten(e);
         assert_eq!(f.len(), 2, "{:?}", f);
@@ -549,13 +655,18 @@ mod tests {
     #[test]
     fn find_key_nested() {
         let v = json!({"a": [{"b": {"ammoParamsRecord": ["ref", 1, "g"]}}]});
-        assert_eq!(find_key(&v, "ammoParamsRecord"), Some(&json!(["ref", 1, "g"])));
+        assert_eq!(
+            find_key(&v, "ammoParamsRecord"),
+            Some(&json!(["ref", 1, "g"]))
+        );
         assert!(find_key(&v, "x").is_none());
     }
 
     #[test]
     fn per_distance_and_default_speed() {
-        let x = lib(r#"<L><Particles Name="t" GUID="g"><Params EmitPerDistance="12,DistanceLOD=(v=1;t=1)" Texture="a.tif" Speed="Random=0.9"/></Particles></L>"#);
+        let x = lib(
+            r#"<L><Particles Name="t" GUID="g"><Params EmitPerDistance="12,DistanceLOD=(v=1;t=1)" Texture="a.tif" Speed="Random=0.9"/></Particles></L>"#,
+        );
         let f = flatten(find_effect(&x, "g", "").unwrap());
         assert_eq!(f[0]["perDist"], 12.0);
         assert_eq!(f[0]["speed"], json!([1.0, 0.9]));
@@ -564,13 +675,21 @@ mod tests {
     /// Real archive: the LMG muzzle effect has a light root, smoke and sparks; the shell effect has geometry.  Skips without the archive.
     #[test]
     fn real_archive_lmg() {
-        let Ok(path) = std::env::var("P4K_PATH") else { return };
-        let Ok(p4k) = P4k::open(std::path::Path::new(&path)) else { return };
-        let lib = read_library(&p4k, "FPS_Weapons/Weapons/weapons_none_lmg_ballistic_01").expect("library");
-        let m = find_effect(&lib, "293efaf2-3fe6-207a-6a11-822fe0fd3db0", "").expect("muzzle effect");
+        let Ok(path) = std::env::var("P4K_PATH") else {
+            return;
+        };
+        let Ok(p4k) = P4k::open(std::path::Path::new(&path)) else {
+            return;
+        };
+        let lib = read_library(&p4k, "FPS_Weapons/Weapons/weapons_none_lmg_ballistic_01")
+            .expect("library");
+        let m =
+            find_effect(&lib, "293efaf2-3fe6-207a-6a11-822fe0fd3db0", "").expect("muzzle effect");
         let f = flatten(m);
         assert!(f.iter().any(|e| e["role"] == "light"));
-        assert!(f.iter().any(|e| e["name"].as_str().unwrap().ends_with("smoke")));
+        assert!(f
+            .iter()
+            .any(|e| e["name"].as_str().unwrap().ends_with("smoke")));
         let s = flatten(find_effect(&lib, "6d293c21-5cbc-ac32-0b6a-fce456d251a4", "").unwrap());
         assert_eq!(s[0]["role"], "shell");
     }

@@ -19,9 +19,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use p4k_formats::bnk::{self, Bank};
-use p4k::P4k;
 use indexmap::IndexMap;
+use p4k::P4k;
+use p4k_formats::bnk::{self, Bank};
 use rayon::prelude::*;
 use serde_json::{json, Value};
 
@@ -106,20 +106,35 @@ impl SoundData {
 
     /// Name of a state / switch group, a state / switch value or a marker, or None (events: `event_name`).
     pub fn name(&self, oid: u32) -> Option<&str> {
-        self.names2.get(&oid).or_else(|| self.names.get(&oid)).map(String::as_str)
+        self.names2
+            .get(&oid)
+            .or_else(|| self.names.get(&oid))
+            .map(String::as_str)
     }
 
     /// Short description of a media file: the names of the events that play it (or their bank), or None.
     pub fn label(&self, media_id: u32) -> Option<String> {
         let evs = self.media_events.get(&media_id).filter(|v| !v.is_empty())?;
-        let more = if evs.len() > 1 { format!(" (+{} more)", evs.len() - 1) } else { String::new() };
+        let more = if evs.len() > 1 {
+            format!(" (+{} more)", evs.len() - 1)
+        } else {
+            String::new()
+        };
         let mut named: Vec<&String> = evs.iter().filter_map(|e| self.names.get(e)).collect();
         named.sort();
         if let Some(first) = named.first() {
             return Some(format!("{}{}", first, more));
         }
-        let bank = self.events[&evs[0]].banks[0].rsplit('/').next().unwrap_or("");
-        Some(format!("{}: event {}{}", &bank[..bank.len().saturating_sub(4)], evs[0], more))
+        let bank = self.events[&evs[0]].banks[0]
+            .rsplit('/')
+            .next()
+            .unwrap_or("");
+        Some(format!(
+            "{}: event {}{}",
+            &bank[..bank.len().saturating_sub(4)],
+            evs[0],
+            more
+        ))
     }
 
     /// The index in the disk cache's binary form (`codec`); [`SoundData::from_bytes`] is the inverse.  Order-preserving for the two
@@ -207,7 +222,14 @@ impl SoundData {
         let mut d = SoundData::default();
         for _ in 0..r.count()? {
             let k = r.string()?;
-            d.banks.insert(k, BankInfo { id: r.uv()? as u32, events: r.uv()? as usize, embedded: r.uv()? as usize });
+            d.banks.insert(
+                k,
+                BankInfo {
+                    id: r.uv()? as u32,
+                    events: r.uv()? as usize,
+                    embedded: r.uv()? as usize,
+                },
+            );
         }
         for _ in 0..r.count()? {
             let k = r.uv()? as u32;
@@ -247,7 +269,12 @@ impl SoundData {
         fn m(it: impl Iterator<Item = (String, Value)>) -> Value {
             Value::Object(it.collect())
         }
-        let banks = m(self.banks.iter().map(|(k, b)| (k.clone(), json!({"id": b.id, "events": b.events, "embedded": b.embedded}))));
+        let banks = m(self.banks.iter().map(|(k, b)| {
+            (
+                k.clone(),
+                json!({"id": b.id, "events": b.events, "embedded": b.embedded}),
+            )
+        }));
         let events = m(self.events.iter().map(|(k, e)| (k.to_string(), json!({"banks": e.banks, "acts": e.acts.iter().map(|a| json!([a.0, a.1])).collect::<Vec<_>>()}))));
         json!({"banks": banks, "events": events,
                "event_media": m(self.event_media.iter().map(|(k, v)| (k.to_string(), json!(v)))),
@@ -344,7 +371,11 @@ fn candidates(p4k: &P4k, exe_path: Option<&Path>, progress: &dyn Fn(&str)) -> Ha
             a.extend(b);
             a
         });
-    if let Some(e) = p4k.entries.iter().find(|e| e.name.to_lowercase().ends_with("game2.dcb")) {
+    if let Some(e) = p4k
+        .entries
+        .iter()
+        .find(|e| e.name.to_lowercase().ends_with("game2.dcb"))
+    {
         progress("reading Game2.dcb strings");
         if let Ok(d) = p4k.read(e) {
             cands.extend(strings_parallel(&d));
@@ -398,7 +429,12 @@ fn merge_min(mut a: HashMap<u32, String>, b: HashMap<u32, String>) -> HashMap<u3
 }
 
 /// `{event id: name}`; see the module docs for the candidate sources.
-fn name_events(event_ids: &IdSet, bank_stems: &[String], cands: &[&String], progress: &dyn Fn(&str)) -> HashMap<u32, String> {
+fn name_events(
+    event_ids: &IdSet,
+    bank_stems: &[String],
+    cands: &[&String],
+    progress: &dyn Fn(&str),
+) -> HashMap<u32, String> {
     progress(&format!("hashing {} strings", cands.len()));
     let mut found: HashMap<u32, String> = cands
         .par_iter()
@@ -434,7 +470,10 @@ fn name_events(event_ids: &IdSet, bank_stems: &[String], cands: &[&String], prog
         let low = name.to_lowercase();
         let core = PREFIXES
             .iter()
-            .find_map(|p| low.strip_prefix(&format!("{}_", p.to_lowercase())).map(|_| &name[p.len() + 1..]))
+            .find_map(|p| {
+                low.strip_prefix(&format!("{}_", p.to_lowercase()))
+                    .map(|_| &name[p.len() + 1..])
+            })
             .unwrap_or(name.as_str());
         let core_low = core.to_lowercase();
         for (st, stl) in stems.iter().zip(&stems_lower) {
@@ -444,7 +483,11 @@ fn name_events(event_ids: &IdSet, bank_stems: &[String], cands: &[&String], prog
             }
         }
     }
-    progress(&format!("expanding {} bank names x {} suffixes", stems.len(), suffixes.len()));
+    progress(&format!(
+        "expanding {} bank names x {} suffixes",
+        stems.len(),
+        suffixes.len()
+    ));
     let suffixes: Vec<&String> = suffixes.iter().collect();
     let add = stems
         .par_iter()
@@ -469,12 +512,21 @@ fn name_events(event_ids: &IdSet, bank_stems: &[String], cands: &[&String], prog
 
 /// Reads every bank and builds the index (rayon over the banks; merged in archive order).
 pub fn build(p4k: &P4k, exe_path: Option<&Path>, progress: &dyn Fn(&str)) -> SoundData {
-    let names: Vec<&str> = p4k.entries.iter().filter(|e| e.name.to_lowercase().ends_with(".bnk")).map(|e| &*e.name).collect();
+    let names: Vec<&str> = p4k
+        .entries
+        .iter()
+        .filter(|e| e.name.to_lowercase().ends_with(".bnk"))
+        .map(|e| &*e.name)
+        .collect();
     progress(&format!("reading {} banks", names.len()));
     // an unreadable or truncated bank is skipped, the rest still indexes
     let parsed: Vec<Option<Bank>> = names
         .par_iter()
-        .map(|n| p4k.get(n).and_then(|e| p4k.read(e).ok()).and_then(|d| bnk::parse_bank(&d).ok()))
+        .map(|n| {
+            p4k.get(n)
+                .and_then(|e| p4k.read(e).ok())
+                .and_then(|d| bnk::parse_bank(&d).ok())
+        })
         .collect();
     let mut banks: IndexMap<String, BankInfo> = IndexMap::new();
     let mut events: IndexMap<u32, EventInfo> = IndexMap::new();
@@ -489,7 +541,14 @@ pub fn build(p4k: &P4k, exe_path: Option<&Path>, progress: &dyn Fn(&str)) -> Sou
     let mut act_ids: HashMap<u32, Vec<u32>> = HashMap::new();
     for (n, b) in names.iter().zip(&parsed) {
         let Some(b) = b else { continue };
-        banks.insert(n.to_string(), BankInfo { id: b.id, events: b.events.len(), embedded: b.media.len() });
+        banks.insert(
+            n.to_string(),
+            BankInfo {
+                id: b.id,
+                events: b.events.len(),
+                embedded: b.media.len(),
+            },
+        );
         actions.extend(b.actions.iter().map(|(k, v)| (*k, *v)));
         for (eid, acts) in &b.events {
             events.entry(*eid).or_default().banks.push(n.to_string());
@@ -565,7 +624,10 @@ pub fn build(p4k: &P4k, exe_path: Option<&Path>, progress: &dyn Fn(&str)) -> Sou
         v.into_iter().filter(|m| seen.insert(*m)).collect()
     };
     for (eid, ev) in events.iter_mut() {
-        ev.acts = act_ids[eid].iter().filter_map(|a| actions.get(a).copied()).collect();
+        ev.acts = act_ids[eid]
+            .iter()
+            .filter_map(|a| actions.get(a).copied())
+            .collect();
     }
     let ev_list: Vec<(u32, &EventInfo)> = events.iter().map(|(k, v)| (*k, v)).collect();
     let ev_media: Vec<(u32, Vec<u32>)> = ev_list
@@ -589,12 +651,18 @@ pub fn build(p4k: &P4k, exe_path: Option<&Path>, progress: &dyn Fn(&str)) -> Sou
         event_media.insert(eid, seen);
     }
     let node_ids: Vec<u32> = music_nodes.keys().copied().collect();
-    let node_media: HashMap<u32, Vec<u32>> = node_ids.par_iter().map(|&oid| (oid, dedupe(media_under(oid)))).collect();
+    let node_media: HashMap<u32, Vec<u32>> = node_ids
+        .par_iter()
+        .map(|&oid| (oid, dedupe(media_under(oid))))
+        .collect();
     let stems: Vec<String> = {
-        let mut s: Vec<String> = banks.keys().map(|n| {
-            let base = n.rsplit('/').next().unwrap_or(n);
-            base[..base.len().saturating_sub(4)].to_string()
-        }).collect();
+        let mut s: Vec<String> = banks
+            .keys()
+            .map(|n| {
+                let base = n.rsplit('/').next().unwrap_or(n);
+                base[..base.len().saturating_sub(4)].to_string()
+            })
+            .collect();
         s.sort();
         s.dedup();
         s
@@ -616,7 +684,19 @@ pub fn build(p4k: &P4k, exe_path: Option<&Path>, progress: &dyn Fn(&str)) -> Sou
             m
         })
         .reduce(HashMap::new, merge_min);
-    SoundData { banks, events, event_media, media_events, embedded, names: ev_names, names2, music_nodes, node_media, stingers, played: OnceLock::new() }
+    SoundData {
+        banks,
+        events,
+        event_media,
+        media_events,
+        embedded,
+        names: ev_names,
+        names2,
+        music_nodes,
+        node_media,
+        stingers,
+        played: OnceLock::new(),
+    }
 }
 
 /// Lazy, background-built index (`ready` is false while it builds).  It has no disk cache.
@@ -629,7 +709,12 @@ pub struct SoundIndex {
 
 impl Default for SoundIndex {
     fn default() -> Self {
-        SoundIndex { data: OnceLock::new(), phase: Mutex::new("not started".into()), error: Mutex::new(None), started: AtomicBool::new(false) }
+        SoundIndex {
+            data: OnceLock::new(),
+            phase: Mutex::new("not started".into()),
+            error: Mutex::new(None),
+            started: AtomicBool::new(false),
+        }
     }
 }
 
@@ -646,7 +731,11 @@ impl SoundIndex {
         *self.phase.lock().unwrap() = "starting".into();
         let me = self.clone();
         std::thread::spawn(move || {
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| build(&p4k, exe.as_deref(), &|s| *me.phase.lock().unwrap() = s.to_string())));
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                build(&p4k, exe.as_deref(), &|s| {
+                    *me.phase.lock().unwrap() = s.to_string()
+                })
+            }));
             match r {
                 Ok(d) => {
                     let _ = me.data.set(d);
@@ -664,7 +753,9 @@ impl SoundIndex {
     /// Builds synchronously (tests, the CLI).
     pub fn build_now(&self, p4k: &P4k, exe: Option<&Path>) -> &SoundData {
         self.started.store(true, Ordering::SeqCst);
-        let d = self.data.get_or_init(|| build(p4k, exe, &|s| *self.phase.lock().unwrap() = s.to_string()));
+        let d = self
+            .data
+            .get_or_init(|| build(p4k, exe, &|s| *self.phase.lock().unwrap() = s.to_string()));
         *self.phase.lock().unwrap() = "ready".into();
         d
     }
@@ -685,9 +776,29 @@ mod cache_tests {
     #[test]
     fn sound_data_survives_the_cache_format() {
         let mut d = SoundData::default();
-        d.banks.insert("b/one.bnk".into(), BankInfo { id: 7, events: 2, embedded: 1 });
-        d.banks.insert("a/two.bnk".into(), BankInfo { id: 1 << 31, events: 0, embedded: 0 });
-        d.events.insert(99, EventInfo { banks: vec!["b/one.bnk".into()], acts: vec![(0x0403, 5), (0x0301, 6)] });
+        d.banks.insert(
+            "b/one.bnk".into(),
+            BankInfo {
+                id: 7,
+                events: 2,
+                embedded: 1,
+            },
+        );
+        d.banks.insert(
+            "a/two.bnk".into(),
+            BankInfo {
+                id: 1 << 31,
+                events: 0,
+                embedded: 0,
+            },
+        );
+        d.events.insert(
+            99,
+            EventInfo {
+                banks: vec!["b/one.bnk".into()],
+                acts: vec![(0x0403, 5), (0x0301, 6)],
+            },
+        );
         d.events.insert(3, EventInfo::default());
         d.event_media.insert(99, vec![1, 2, 3]);
         d.media_events.insert(1, vec![99]);
@@ -700,10 +811,18 @@ mod cache_tests {
         let b = d.to_bytes();
         let back = SoundData::from_bytes(&b).unwrap();
         assert_eq!(back.to_json(), d.to_json());
-        assert_eq!(back.banks.keys().collect::<Vec<_>>(), d.banks.keys().collect::<Vec<_>>(), "IndexMap order is kept");
+        assert_eq!(
+            back.banks.keys().collect::<Vec<_>>(),
+            d.banks.keys().collect::<Vec<_>>(),
+            "IndexMap order is kept"
+        );
         assert_eq!(back.events.keys().collect::<Vec<_>>(), vec![&99, &3]);
         for n in [0, 1, b.len() / 2, b.len() - 1] {
-            assert!(SoundData::from_bytes(&b[..n]).is_none(), "truncated at {}", n);
+            assert!(
+                SoundData::from_bytes(&b[..n]).is_none(),
+                "truncated at {}",
+                n
+            );
         }
     }
 }

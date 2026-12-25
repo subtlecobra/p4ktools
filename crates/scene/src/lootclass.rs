@@ -71,11 +71,20 @@ const MAX_DEPTH: usize = 6;
 const MAX_ITEMS: usize = 300;
 
 fn comp<'a>(rec: &'a Value, name: &str) -> &'a Value {
-    arr(g(rec, "Components")).iter().find(|c| truthy(c) && s(g(c, "__struct__")) == name).unwrap_or(&Value::Null)
+    arr(g(rec, "Components"))
+        .iter()
+        .find(|c| truthy(c) && s(g(c, "__struct__")) == name)
+        .unwrap_or(&Value::Null)
 }
 
 fn ref_is_set(v: &Value) -> bool {
-    v.as_array().is_some_and(|a| a.len() == 3 && a[0] == "ref" && a[2].as_str().is_some_and(|g| g != "00000000-0000-0000-0000-000000000000"))
+    v.as_array().is_some_and(|a| {
+        a.len() == 3
+            && a[0] == "ref"
+            && a[2]
+                .as_str()
+                .is_some_and(|g| g != "00000000-0000-0000-0000-000000000000")
+    })
 }
 
 /// The class named by an `entityClassName` / `entityClassReference` pair (the name wins when set, as in `ItemMaterials::entry_class`).
@@ -90,11 +99,32 @@ fn entry_class(e: &Value, name_key: &str, ref_key: &str, res: &dyn Resolve) -> O
     None
 }
 
-fn inventory_items(base: &Value, via: &'static str, port: &str, out: &mut ClassFill, res: &dyn Resolve) {
-    for it in arr(g(base, "InventoryItems")).iter().chain(arr(g(base, "inventoryItems"))) {
+fn inventory_items(
+    base: &Value,
+    via: &'static str,
+    port: &str,
+    out: &mut ClassFill,
+    res: &dyn Resolve,
+) {
+    for it in arr(g(base, "InventoryItems"))
+        .iter()
+        .chain(arr(g(base, "inventoryItems")))
+    {
         if let Some(cls) = entry_class(it, "entityClassName", "entityClassReference", res) {
-            let amount = if g(it, "amount").is_null() { 1 } else { f(g(it, "amount")) as i64 };
-            push(out, FixedItem { cls, amount, port: port.to_string(), via });
+            let amount = if g(it, "amount").is_null() {
+                1
+            } else {
+                f(g(it, "amount")) as i64
+            };
+            push(
+                out,
+                FixedItem {
+                    cls,
+                    amount,
+                    port: port.to_string(),
+                    via,
+                },
+            );
         }
     }
 }
@@ -115,9 +145,23 @@ fn walk_loadout(base: &Value, depth: usize, out: &mut ClassFill, res: &dyn Resol
             for e in arr(g(base, "entries")) {
                 let port = s(g(e, "itemPortName"));
                 if let Some(cls) = entry_class(e, "entityClassName", "entityClassReference", res) {
-                    push(out, FixedItem { cls, amount: 1, port: port.to_string(), via: "loadout" });
+                    push(
+                        out,
+                        FixedItem {
+                            cls,
+                            amount: 1,
+                            port: port.to_string(),
+                            via: "loadout",
+                        },
+                    );
                 }
-                inventory_items(g(e, "inventoryContainer"), "loadout inventory", port, out, res);
+                inventory_items(
+                    g(e, "inventoryContainer"),
+                    "loadout inventory",
+                    port,
+                    out,
+                    res,
+                );
                 walk_loadout(g(e, "loadout"), depth + 1, out, res);
             }
         }
@@ -128,7 +172,9 @@ fn walk_loadout(base: &Value, depth: usize, out: &mut ClassFill, res: &dyn Resol
                 out.unresolved.push("loadout record".into());
             }
         }
-        "SItemPortLoadoutXMLParams" => out.unresolved.push(format!("xml:{}", s(g(base, "loadoutPath")))),
+        "SItemPortLoadoutXMLParams" => out
+            .unresolved
+            .push(format!("xml:{}", s(g(base, "loadoutPath")))),
         "SItemPortLoadoutRandomGeneratedParams" => out.unresolved.push("random generated".into()),
         "SItemPortLoadoutOutfitParams" => {
             out.unresolved.push("outfit".into());
@@ -146,7 +192,15 @@ fn walk_port_default(d: &Value, depth: usize, out: &mut ClassFill, res: &dyn Res
     let port = s(g(d, "itemPort"));
     if ref_is_set(g(d, "entityClass")) {
         if let Some(cls) = res.class_of(g(d, "entityClass")) {
-            push(out, FixedItem { cls, amount: 1, port: port.to_string(), via: "port default" });
+            push(
+                out,
+                FixedItem {
+                    cls,
+                    amount: 1,
+                    port: port.to_string(),
+                    via: "port default",
+                },
+            );
         }
     }
     for c in arr(g(d, "childItems")) {
@@ -160,10 +214,18 @@ pub fn read(rec: &Value, res: &dyn Resolve) -> ClassFill {
     let lg = comp(rec, "LootGenerationComponentParams");
     if truthy(lg) {
         let lc = g(lg, "lootConfig");
-        let name = |k: &str| -> Option<String> { ref_is_set(g(lc, k)).then(|| res.record_name(g(lc, k))).flatten() };
+        let name = |k: &str| -> Option<String> {
+            ref_is_set(g(lc, k))
+                .then(|| res.record_name(g(lc, k)))
+                .flatten()
+        };
         let (t1, t3) = (name("lootTable"), name("lootTableV3"));
         if t1.is_some() || t3.is_some() {
-            out.loot = Some(ClassLoot { table: t1, table_v3: t3, constraints: g(lc, "lootConstraints").clone() });
+            out.loot = Some(ClassLoot {
+                table: t1,
+                table_v3: t3,
+                constraints: g(lc, "lootConstraints").clone(),
+            });
         }
     }
     out.inventory = truthy(comp(rec, "SCItemInventoryContainerComponentParams"));
@@ -216,7 +278,10 @@ mod tests {
         assert!(read(&none, &R).loot.is_none());
         let v3 = json!({"Components": [{"__struct__": "LootGenerationComponentParams", "lootConfig": {"lootTableV3": rf("t3"), "lootConstraints": {"x": 1}}}]});
         let l = read(&v3, &R).loot.unwrap();
-        assert_eq!((l.table, l.table_v3.as_deref(), l.constraints["x"].as_i64()), (None, Some("Loot.t3"), Some(1)));
+        assert_eq!(
+            (l.table, l.table_v3.as_deref(), l.constraints["x"].as_i64()),
+            (None, Some("Loot.t3"), Some(1))
+        );
     }
 
     #[test]
@@ -231,22 +296,67 @@ mod tests {
                     {"itemPortName": "empty", "entityClassName": ""}]}}]});
         let c = read(&rec, &R);
         assert!(c.inventory && !c.ports);
-        let got: Vec<(&str, i64, &str, &str)> = c.fixed.iter().map(|i| (i.cls.as_str(), i.amount, i.port.as_str(), i.via)).collect();
-        assert_eq!(got, vec![("cls_a", 3, "", "loadout inventory"), ("gun", 1, "slot1", "loadout"), ("mag", 2, "slot1", "loadout inventory"), ("cls_scope", 1, "optic", "loadout")]);
+        let got: Vec<(&str, i64, &str, &str)> = c
+            .fixed
+            .iter()
+            .map(|i| (i.cls.as_str(), i.amount, i.port.as_str(), i.via))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("cls_a", 3, "", "loadout inventory"),
+                ("gun", 1, "slot1", "loadout"),
+                ("mag", 2, "slot1", "loadout inventory"),
+                ("cls_scope", 1, "optic", "loadout")
+            ]
+        );
         assert!(c.unresolved.is_empty());
     }
 
     #[test]
     fn record_xml_random_and_outfit_loadouts() {
         let mk = |l: Value| json!({"Components": [{"__struct__": "SEntityComponentDefaultLoadoutParams", "loadout": l}]});
-        let c = read(&mk(json!({"__struct__": "SItemPortLoadoutRecordParams", "loadoutRecord": rf("rec1")})), &R);
-        assert_eq!(c.fixed.iter().map(|i| i.cls.as_str()).collect::<Vec<_>>(), vec!["from_record"]);
-        let c = read(&mk(json!({"__struct__": "SItemPortLoadoutRecordParams", "loadoutRecord": rf("missing")})), &R);
+        let c = read(
+            &mk(json!({"__struct__": "SItemPortLoadoutRecordParams", "loadoutRecord": rf("rec1")})),
+            &R,
+        );
+        assert_eq!(
+            c.fixed.iter().map(|i| i.cls.as_str()).collect::<Vec<_>>(),
+            vec!["from_record"]
+        );
+        let c = read(
+            &mk(
+                json!({"__struct__": "SItemPortLoadoutRecordParams", "loadoutRecord": rf("missing")}),
+            ),
+            &R,
+        );
         assert!(c.fixed.is_empty() && c.unresolved == vec!["loadout record"]);
-        assert_eq!(read(&mk(json!({"__struct__": "SItemPortLoadoutXMLParams", "loadoutPath": "a/b.xml"})), &R).unresolved, vec!["xml:a/b.xml"]);
-        assert_eq!(read(&mk(json!({"__struct__": "SItemPortLoadoutRandomGeneratedParams"})), &R).unresolved, vec!["random generated"]);
-        let o = read(&mk(json!({"__struct__": "SItemPortLoadoutOutfitParams", "BaseLoadout": {"__struct__": "SItemPortLoadoutManualParams", "entries": [{"itemPortName": "p", "entityClassName": "base"}]}})), &R);
-        assert_eq!((o.fixed.len(), o.unresolved.as_slice()), (1, &["outfit".to_string()][..]));
+        assert_eq!(
+            read(
+                &mk(json!({"__struct__": "SItemPortLoadoutXMLParams", "loadoutPath": "a/b.xml"})),
+                &R
+            )
+            .unresolved,
+            vec!["xml:a/b.xml"]
+        );
+        assert_eq!(
+            read(
+                &mk(json!({"__struct__": "SItemPortLoadoutRandomGeneratedParams"})),
+                &R
+            )
+            .unresolved,
+            vec!["random generated"]
+        );
+        let o = read(
+            &mk(
+                json!({"__struct__": "SItemPortLoadoutOutfitParams", "BaseLoadout": {"__struct__": "SItemPortLoadoutManualParams", "entries": [{"itemPortName": "p", "entityClassName": "base"}]}}),
+            ),
+            &R,
+        );
+        assert_eq!(
+            (o.fixed.len(), o.unresolved.as_slice()),
+            (1, &["outfit".to_string()][..])
+        );
     }
 
     #[test]
@@ -256,7 +366,16 @@ mod tests {
             {"Name": "b", "defaultItem": {"itemPort": "", "entityClass": ["ref", 4294967295u64, "00000000-0000-0000-0000-000000000000"]}}]}]});
         let c = read(&rec, &R);
         assert!(c.ports);
-        assert_eq!(c.fixed.iter().map(|i| (i.cls.as_str(), i.port.as_str(), i.via)).collect::<Vec<_>>(), vec![("cls_x", "a", "port default"), ("cls_y", "b", "port default")]);
+        assert_eq!(
+            c.fixed
+                .iter()
+                .map(|i| (i.cls.as_str(), i.port.as_str(), i.via))
+                .collect::<Vec<_>>(),
+            vec![
+                ("cls_x", "a", "port default"),
+                ("cls_y", "b", "port default")
+            ]
+        );
         assert_eq!(read(&json!({"Components": []}), &R), ClassFill::default());
     }
 }

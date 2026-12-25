@@ -19,31 +19,95 @@
 //! below use hand-built blocks with hand-computed texels.
 
 pub const PART2: [u16; 64] = [
-    0xcccc, 0x8888, 0xeeee, 0xecc8, 0xc880, 0xfeec, 0xfec8, 0xec80, 0xc800, 0xffec, 0xfe80, 0xe800, 0xffe8, 0xff00, 0xfff0, 0xf000,
-    0xf710, 0x008e, 0x7100, 0x08ce, 0x008c, 0x7310, 0x3100, 0x8cce, 0x088c, 0x3110, 0x6666, 0x366c, 0x17e8, 0x0ff0, 0x718e, 0x399c,
-    0xaaaa, 0xf0f0, 0x5a5a, 0x33cc, 0x3c3c, 0x55aa, 0x9696, 0xa55a, 0x73ce, 0x13c8, 0x324c, 0x3bdc, 0x6996, 0xc33c, 0x9966, 0x0660,
-    0x0272, 0x04e4, 0x4e40, 0x2720, 0xc936, 0x936c, 0x39c6, 0x639c, 0x9336, 0x9cc6, 0x817e, 0xe718, 0xccf0, 0x0fcc, 0x7744, 0xee22,
+    0xcccc, 0x8888, 0xeeee, 0xecc8, 0xc880, 0xfeec, 0xfec8, 0xec80, 0xc800, 0xffec, 0xfe80, 0xe800,
+    0xffe8, 0xff00, 0xfff0, 0xf000, 0xf710, 0x008e, 0x7100, 0x08ce, 0x008c, 0x7310, 0x3100, 0x8cce,
+    0x088c, 0x3110, 0x6666, 0x366c, 0x17e8, 0x0ff0, 0x718e, 0x399c, 0xaaaa, 0xf0f0, 0x5a5a, 0x33cc,
+    0x3c3c, 0x55aa, 0x9696, 0xa55a, 0x73ce, 0x13c8, 0x324c, 0x3bdc, 0x6996, 0xc33c, 0x9966, 0x0660,
+    0x0272, 0x04e4, 0x4e40, 0x2720, 0xc936, 0x936c, 0x39c6, 0x639c, 0x9336, 0x9cc6, 0x817e, 0xe718,
+    0xccf0, 0x0fcc, 0x7744, 0xee22,
 ];
 pub const PART3: [u32; 64] = [
-    0xaa685050, 0x6a5a5040, 0x5a5a4200, 0x5450a0a8, 0xa5a50000, 0xa0a05050, 0x5555a0a0, 0x5a5a5050, 0xaa550000, 0xaa555500, 0xaaaa5500,
-    0x90909090, 0x94949494, 0xa4a4a4a4, 0xa9a59450, 0x2a0a4250, 0xa5945040, 0x0a425054, 0xa5a5a500, 0x55a0a0a0, 0xa8a85454, 0x6a6a4040,
-    0xa4a45000, 0x1a1a0500, 0x0050a4a4, 0xaaa59090, 0x14696914, 0x69691400, 0xa08585a0, 0xaa821414, 0x50a4a450, 0x6a5a0200, 0xa9a58000,
-    0x5090a0a8, 0xa8a09050, 0x24242424, 0x00aa5500, 0x24924924, 0x24499224, 0x50a50a50, 0x500aa550, 0xaaaa4444, 0x66660000, 0xa5a0a5a0,
-    0x50a050a0, 0x69286928, 0x44aaaa44, 0x66666600, 0xaa444444, 0x54a854a8, 0x95809580, 0x96969600, 0xa85454a8, 0x80959580, 0xaa141414,
-    0x96960000, 0xaaaa1414, 0xa05050a0, 0xa0a5a5a0, 0x96000000, 0x40804080, 0xa9a8a9a8, 0xaaaaaa44, 0x2a4a5254,
+    0xaa685050, 0x6a5a5040, 0x5a5a4200, 0x5450a0a8, 0xa5a50000, 0xa0a05050, 0x5555a0a0, 0x5a5a5050,
+    0xaa550000, 0xaa555500, 0xaaaa5500, 0x90909090, 0x94949494, 0xa4a4a4a4, 0xa9a59450, 0x2a0a4250,
+    0xa5945040, 0x0a425054, 0xa5a5a500, 0x55a0a0a0, 0xa8a85454, 0x6a6a4040, 0xa4a45000, 0x1a1a0500,
+    0x0050a4a4, 0xaaa59090, 0x14696914, 0x69691400, 0xa08585a0, 0xaa821414, 0x50a4a450, 0x6a5a0200,
+    0xa9a58000, 0x5090a0a8, 0xa8a09050, 0x24242424, 0x00aa5500, 0x24924924, 0x24499224, 0x50a50a50,
+    0x500aa550, 0xaaaa4444, 0x66660000, 0xa5a0a5a0, 0x50a050a0, 0x69286928, 0x44aaaa44, 0x66666600,
+    0xaa444444, 0x54a854a8, 0x95809580, 0x96969600, 0xa85454a8, 0x80959580, 0xaa141414, 0x96960000,
+    0xaaaa1414, 0xa05050a0, 0xa0a5a5a0, 0x96000000, 0x40804080, 0xa9a8a9a8, 0xaaaaaa44, 0x2a4a5254,
 ];
 /// anchor texel of subset 1 in a 2-subset partition (subset 0's is texel 0)
 pub const ANCHOR2: [u8; 64] = [
-    15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 2, 8, 2, 2, 8, 8, 15, 2, 8, 2, 2, 8, 8, 2, 2, 15, 15, 6, 8, 2, 8,
-    15, 15, 2, 8, 2, 2, 2, 15, 15, 6, 6, 2, 6, 8, 15, 15, 2, 2, 15, 15, 15, 15, 15, 2, 2, 15,
+    15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 2, 8, 2, 2, 8, 8, 15, 2, 8,
+    2, 2, 8, 8, 2, 2, 15, 15, 6, 8, 2, 8, 15, 15, 2, 8, 2, 2, 2, 15, 15, 6, 6, 2, 6, 8, 15, 15, 2,
+    2, 15, 15, 15, 15, 15, 2, 2, 15,
 ];
 /// anchor texels of subsets 1 and 2 in a 3-subset partition
 pub const ANCHOR3: [[u8; 2]; 64] = [
-    [3, 15], [3, 8], [15, 8], [15, 3], [8, 15], [3, 15], [15, 3], [15, 8], [8, 15], [8, 15], [6, 15], [6, 15], [6, 15], [5, 15], [3, 15],
-    [3, 8], [3, 15], [3, 8], [8, 15], [15, 3], [3, 15], [3, 8], [6, 15], [10, 8], [5, 3], [8, 15], [8, 6], [6, 10], [8, 15], [5, 15],
-    [15, 10], [15, 8], [8, 15], [15, 3], [3, 15], [5, 10], [6, 10], [10, 8], [8, 9], [15, 10], [15, 6], [3, 15], [15, 8], [5, 15],
-    [15, 3], [15, 6], [15, 6], [15, 8], [3, 15], [15, 3], [5, 15], [5, 15], [5, 15], [8, 15], [5, 15], [10, 15], [5, 15], [10, 15],
-    [8, 15], [13, 15], [15, 3], [12, 15], [3, 15], [3, 8],
+    [3, 15],
+    [3, 8],
+    [15, 8],
+    [15, 3],
+    [8, 15],
+    [3, 15],
+    [15, 3],
+    [15, 8],
+    [8, 15],
+    [8, 15],
+    [6, 15],
+    [6, 15],
+    [6, 15],
+    [5, 15],
+    [3, 15],
+    [3, 8],
+    [3, 15],
+    [3, 8],
+    [8, 15],
+    [15, 3],
+    [3, 15],
+    [3, 8],
+    [6, 15],
+    [10, 8],
+    [5, 3],
+    [8, 15],
+    [8, 6],
+    [6, 10],
+    [8, 15],
+    [5, 15],
+    [15, 10],
+    [15, 8],
+    [8, 15],
+    [15, 3],
+    [3, 15],
+    [5, 10],
+    [6, 10],
+    [10, 8],
+    [8, 9],
+    [15, 10],
+    [15, 6],
+    [3, 15],
+    [15, 8],
+    [5, 15],
+    [15, 3],
+    [15, 6],
+    [15, 6],
+    [15, 8],
+    [3, 15],
+    [15, 3],
+    [5, 15],
+    [5, 15],
+    [5, 15],
+    [8, 15],
+    [5, 15],
+    [10, 15],
+    [5, 15],
+    [10, 15],
+    [8, 15],
+    [13, 15],
+    [15, 3],
+    [12, 15],
+    [3, 15],
+    [3, 8],
 ];
 
 const W2: [u32; 4] = [0, 21, 43, 64];
@@ -65,14 +129,94 @@ struct Mode {
 }
 
 const MODES: [Mode; 8] = [
-    Mode { subsets: 3, pbits: 4, rot: false, isel: false, cb: 4, ab: 0, pkind: 1, ib: 3, ib2: 0 },
-    Mode { subsets: 2, pbits: 6, rot: false, isel: false, cb: 6, ab: 0, pkind: 2, ib: 3, ib2: 0 },
-    Mode { subsets: 3, pbits: 6, rot: false, isel: false, cb: 5, ab: 0, pkind: 0, ib: 2, ib2: 0 },
-    Mode { subsets: 2, pbits: 6, rot: false, isel: false, cb: 7, ab: 0, pkind: 1, ib: 2, ib2: 0 },
-    Mode { subsets: 1, pbits: 0, rot: true, isel: true, cb: 5, ab: 6, pkind: 0, ib: 2, ib2: 3 },
-    Mode { subsets: 1, pbits: 0, rot: true, isel: false, cb: 7, ab: 8, pkind: 0, ib: 2, ib2: 2 },
-    Mode { subsets: 1, pbits: 0, rot: false, isel: false, cb: 7, ab: 7, pkind: 1, ib: 4, ib2: 0 },
-    Mode { subsets: 2, pbits: 6, rot: false, isel: false, cb: 5, ab: 5, pkind: 1, ib: 2, ib2: 0 },
+    Mode {
+        subsets: 3,
+        pbits: 4,
+        rot: false,
+        isel: false,
+        cb: 4,
+        ab: 0,
+        pkind: 1,
+        ib: 3,
+        ib2: 0,
+    },
+    Mode {
+        subsets: 2,
+        pbits: 6,
+        rot: false,
+        isel: false,
+        cb: 6,
+        ab: 0,
+        pkind: 2,
+        ib: 3,
+        ib2: 0,
+    },
+    Mode {
+        subsets: 3,
+        pbits: 6,
+        rot: false,
+        isel: false,
+        cb: 5,
+        ab: 0,
+        pkind: 0,
+        ib: 2,
+        ib2: 0,
+    },
+    Mode {
+        subsets: 2,
+        pbits: 6,
+        rot: false,
+        isel: false,
+        cb: 7,
+        ab: 0,
+        pkind: 1,
+        ib: 2,
+        ib2: 0,
+    },
+    Mode {
+        subsets: 1,
+        pbits: 0,
+        rot: true,
+        isel: true,
+        cb: 5,
+        ab: 6,
+        pkind: 0,
+        ib: 2,
+        ib2: 3,
+    },
+    Mode {
+        subsets: 1,
+        pbits: 0,
+        rot: true,
+        isel: false,
+        cb: 7,
+        ab: 8,
+        pkind: 0,
+        ib: 2,
+        ib2: 2,
+    },
+    Mode {
+        subsets: 1,
+        pbits: 0,
+        rot: false,
+        isel: false,
+        cb: 7,
+        ab: 7,
+        pkind: 1,
+        ib: 4,
+        ib2: 0,
+    },
+    Mode {
+        subsets: 2,
+        pbits: 6,
+        rot: false,
+        isel: false,
+        cb: 5,
+        ab: 5,
+        pkind: 1,
+        ib: 2,
+        ib2: 0,
+    },
 ];
 
 struct Bits(u128, u32);
@@ -191,7 +335,11 @@ pub fn decode_block(blk: &[u8], out: &mut [[u8; 4]; 16]) {
         let mut px = [0u32; 4];
         if m.ib2 > 0 {
             // separate colour and alpha index sets; the selector says which set drives which
-            let (ci, cib, ai, aib) = if isel { (idx2[i], m.ib2, idx[i], m.ib) } else { (idx[i], m.ib, idx2[i], m.ib2) };
+            let (ci, cib, ai, aib) = if isel {
+                (idx2[i], m.ib2, idx[i], m.ib)
+            } else {
+                (idx[i], m.ib, idx2[i], m.ib2)
+            };
             let (cw, aw) = (weight(cib, ci), weight(aib, ai));
             for c in 0..3 {
                 px[c] = lerp(e0[c], e1[c], cw);
@@ -245,7 +393,13 @@ mod tests {
             assert_eq!((PART2[p] >> ANCHOR2[p]) & 1, 1, "partition {}", p);
             assert_eq!(PART3[p] & 3, 0);
             for (s, &anchor) in ANCHOR3[p].iter().enumerate().take(2) {
-                assert_eq!((PART3[p] >> (2 * anchor)) & 3, s as u32 + 1, "partition {} subset {}", p, s + 1);
+                assert_eq!(
+                    (PART3[p] >> (2 * anchor)) & 3,
+                    s as u32 + 1,
+                    "partition {} subset {}",
+                    p,
+                    s + 1
+                );
             }
         }
         // well-known entries of the published tables
@@ -318,7 +472,7 @@ mod tests {
         assert_eq!(px[0], [255, 255, 255, 255]); // subset 0
         assert_eq!((PART3[0] >> 6) & 3, 1);
         assert_eq!(px[3], [0, 0, 0, 255]); // texel 3: subset 1
-        // 16 -> (16<<3)|(16>>2) = 132
+                                           // 16 -> (16<<3)|(16>>2) = 132
         let sub2 = (0..16).find(|&i| (PART3[0] >> (2 * i)) & 3 == 2).unwrap();
         assert_eq!(px[sub2], [132, 132, 132, 255]);
     }
@@ -397,7 +551,8 @@ mod tests {
         let mut w = W::new();
         w.put(64, 7);
         for c in 0..4 {
-            w.put(if c == 3 { 100 } else { 10 * (c + 1) }, 7).put(127, 7);
+            w.put(if c == 3 { 100 } else { 10 * (c + 1) }, 7)
+                .put(127, 7);
         }
         w.put(1, 1).put(0, 1);
         for i in 0..16 {
@@ -426,13 +581,16 @@ mod tests {
             w.put(p, 1);
         }
         for i in 0..16 {
-            w.put(if i == 1 { 2 } else { 0 }, if i == 0 || i == 15 { 1 } else { 2 });
+            w.put(
+                if i == 1 { 2 } else { 0 },
+                if i == 0 || i == 15 { 1 } else { 2 },
+            );
         }
         let px = dec(w.block());
         // 5 bit + p-bit = 6 bits.  subset 0: e0 = 31<<1|0 = 62 -> 251, e1 = 0, alpha 251 both
         assert_eq!(px[0], [251, 251, 251, 251]);
         assert_eq!(px[1][0] as u32, (251 * 21 + 32) >> 6); // index 2 -> weight 43
-        // subset 1 (texel 3): e0 = 0<<1|1 = 1 -> 4; alpha 0<<1|1 -> 4
+                                                           // subset 1 (texel 3): e0 = 0<<1|1 = 1 -> 4; alpha 0<<1|1 -> 4
         assert_eq!(px[3], [4, 4, 4, 4]);
     }
 
@@ -468,17 +626,24 @@ mod tests {
     /// `$P4K_BC7_REF/blocks.bin` (16 bytes per block) and `rgba.bin` (its RGBA of the 4-block-wide image); skipped without.
     #[test]
     fn matches_reference_decoder_on_random_blocks() {
-        let Ok(dir) = std::env::var("P4K_BC7_REF") else { return };
+        let Ok(dir) = std::env::var("P4K_BC7_REF") else {
+            return;
+        };
         let blocks = std::fs::read(format!("{}/blocks.bin", dir)).unwrap();
         let rgba = std::fs::read(format!("{}/rgba.bin", dir)).unwrap();
         let n = blocks.len() / 16;
         let (bw, bh) = (100, n / 100);
         let ours = crate::dds::decode("bc7", &blocks, bw * 4, bh * 4).unwrap();
         assert_eq!(ours.len(), rgba.len());
-        let bad = (0..n).filter(|&b| blocks[b * 16] != 0 && (0..16).any(|t| {
-            let (x, y) = ((b % bw) * 4 + (t & 3), (b / bw) * 4 + (t >> 2));
-            ours[(y * bw * 4 + x) * 4..][..4] != rgba[(y * bw * 4 + x) * 4..][..4]
-        })).count();
+        let bad = (0..n)
+            .filter(|&b| {
+                blocks[b * 16] != 0
+                    && (0..16).any(|t| {
+                        let (x, y) = ((b % bw) * 4 + (t & 3), (b / bw) * 4 + (t >> 2));
+                        ours[(y * bw * 4 + x) * 4..][..4] != rgba[(y * bw * 4 + x) * 4..][..4]
+                    })
+            })
+            .count();
         assert_eq!(bad, 0, "{} of {} blocks differ", bad, n);
     }
 }

@@ -100,29 +100,223 @@ pub struct Instr {
 pub const OP_CUSTOMDATA: u16 = 53;
 
 const NAMES: &[&str] = &[
-    "add", "and", "break", "breakc", "call", "callc", "case", "continue", "continuec", "cut", "default", "deriv_rtx", "deriv_rty",
-    "discard", "div", "dp2", "dp3", "dp4", "else", "emit", "emitThenCut", "endif", "endloop", "endswitch", "eq", "exp", "frc", "ftoi",
-    "ftou", "ge", "iadd", "if", "ieq", "ige", "ilt", "imad", "imax", "imin", "imul", "ine", "ineg", "ishl", "ishr", "itof", "label",
-    "ld", "ld_ms", "log", "loop", "lt", "mad", "min", "max", "customdata", "mov", "movc", "mul", "ne", "nop", "not", "or", "resinfo",
-    "ret", "retc", "round_ne", "round_ni", "round_pi", "round_z", "rsq", "sample", "sample_c", "sample_c_lz", "sample_l", "sample_d",
-    "sample_b", "sqrt", "switch", "sincos", "udiv", "ult", "uge", "umul", "umad", "umax", "umin", "ushr", "utof", "xor",
-    "dcl_resource", "dcl_constantbuffer", "dcl_sampler", "dcl_index_range", "dcl_outputtopology", "dcl_inputprimitive", "dcl_maxout",
-    "dcl_input", "dcl_input_sgv", "dcl_input_siv", "dcl_input_ps", "dcl_input_ps_sgv", "dcl_input_ps_siv", "dcl_output",
-    "dcl_output_sgv", "dcl_output_siv", "dcl_temps", "dcl_indexableTemp", "dcl_globalFlags", "reserved0", "lod", "gather4",
-    "samplepos", "sampleinfo", "reserved1", "hs_decls", "hs_control_point_phase", "hs_fork_phase", "hs_join_phase", "emit_stream",
-    "cut_stream", "emitThenCut_stream", "interface_call", "bufinfo", "deriv_rtx_coarse", "deriv_rtx_fine", "deriv_rty_coarse",
-    "deriv_rty_fine", "gather4_c", "gather4_po", "gather4_po_c", "rcp", "f32tof16", "f16tof32", "uaddc", "usubb", "countbits",
-    "firstbit_hi", "firstbit_lo", "firstbit_shi", "ubfe", "ibfe", "bfi", "bfrev", "swapc", "dcl_stream", "dcl_function_body",
-    "dcl_function_table", "dcl_interface", "dcl_input_control_point_count", "dcl_output_control_point_count",
-    "dcl_tessellator_domain", "dcl_tessellator_partitioning", "dcl_tessellator_output_primitive", "dcl_hs_max_tessfactor",
-    "dcl_hs_fork_phase_instance_count", "dcl_hs_join_phase_instance_count", "dcl_thread_group", "dcl_uav_typed", "dcl_uav_raw",
-    "dcl_uav_structured", "dcl_tgsm_raw", "dcl_tgsm_structured", "dcl_resource_raw", "dcl_resource_structured", "ld_uav_typed",
-    "store_uav_typed", "ld_raw", "store_raw", "ld_structured", "store_structured", "atomic_and", "atomic_or", "atomic_xor",
-    "atomic_cmp_store", "atomic_iadd", "atomic_imax", "atomic_imin", "atomic_umax", "atomic_umin", "imm_atomic_alloc",
-    "imm_atomic_consume", "imm_atomic_iadd", "imm_atomic_and", "imm_atomic_or", "imm_atomic_xor", "imm_atomic_exch",
-    "imm_atomic_cmp_exch", "imm_atomic_imax", "imm_atomic_imin", "imm_atomic_umax", "imm_atomic_umin", "sync", "dadd", "dmax",
-    "dmin", "dmul", "deq", "dge", "dlt", "dne", "dmov", "dmovc", "dtof", "ftod", "eval_snapped", "eval_sample_index",
-    "eval_centroid", "dcl_gs_instance_count", "abort", "debug_break", "ddiv", "dfma", "drcp", "msad", "dtoi", "dtou", "itod", "utod",
+    "add",
+    "and",
+    "break",
+    "breakc",
+    "call",
+    "callc",
+    "case",
+    "continue",
+    "continuec",
+    "cut",
+    "default",
+    "deriv_rtx",
+    "deriv_rty",
+    "discard",
+    "div",
+    "dp2",
+    "dp3",
+    "dp4",
+    "else",
+    "emit",
+    "emitThenCut",
+    "endif",
+    "endloop",
+    "endswitch",
+    "eq",
+    "exp",
+    "frc",
+    "ftoi",
+    "ftou",
+    "ge",
+    "iadd",
+    "if",
+    "ieq",
+    "ige",
+    "ilt",
+    "imad",
+    "imax",
+    "imin",
+    "imul",
+    "ine",
+    "ineg",
+    "ishl",
+    "ishr",
+    "itof",
+    "label",
+    "ld",
+    "ld_ms",
+    "log",
+    "loop",
+    "lt",
+    "mad",
+    "min",
+    "max",
+    "customdata",
+    "mov",
+    "movc",
+    "mul",
+    "ne",
+    "nop",
+    "not",
+    "or",
+    "resinfo",
+    "ret",
+    "retc",
+    "round_ne",
+    "round_ni",
+    "round_pi",
+    "round_z",
+    "rsq",
+    "sample",
+    "sample_c",
+    "sample_c_lz",
+    "sample_l",
+    "sample_d",
+    "sample_b",
+    "sqrt",
+    "switch",
+    "sincos",
+    "udiv",
+    "ult",
+    "uge",
+    "umul",
+    "umad",
+    "umax",
+    "umin",
+    "ushr",
+    "utof",
+    "xor",
+    "dcl_resource",
+    "dcl_constantbuffer",
+    "dcl_sampler",
+    "dcl_index_range",
+    "dcl_outputtopology",
+    "dcl_inputprimitive",
+    "dcl_maxout",
+    "dcl_input",
+    "dcl_input_sgv",
+    "dcl_input_siv",
+    "dcl_input_ps",
+    "dcl_input_ps_sgv",
+    "dcl_input_ps_siv",
+    "dcl_output",
+    "dcl_output_sgv",
+    "dcl_output_siv",
+    "dcl_temps",
+    "dcl_indexableTemp",
+    "dcl_globalFlags",
+    "reserved0",
+    "lod",
+    "gather4",
+    "samplepos",
+    "sampleinfo",
+    "reserved1",
+    "hs_decls",
+    "hs_control_point_phase",
+    "hs_fork_phase",
+    "hs_join_phase",
+    "emit_stream",
+    "cut_stream",
+    "emitThenCut_stream",
+    "interface_call",
+    "bufinfo",
+    "deriv_rtx_coarse",
+    "deriv_rtx_fine",
+    "deriv_rty_coarse",
+    "deriv_rty_fine",
+    "gather4_c",
+    "gather4_po",
+    "gather4_po_c",
+    "rcp",
+    "f32tof16",
+    "f16tof32",
+    "uaddc",
+    "usubb",
+    "countbits",
+    "firstbit_hi",
+    "firstbit_lo",
+    "firstbit_shi",
+    "ubfe",
+    "ibfe",
+    "bfi",
+    "bfrev",
+    "swapc",
+    "dcl_stream",
+    "dcl_function_body",
+    "dcl_function_table",
+    "dcl_interface",
+    "dcl_input_control_point_count",
+    "dcl_output_control_point_count",
+    "dcl_tessellator_domain",
+    "dcl_tessellator_partitioning",
+    "dcl_tessellator_output_primitive",
+    "dcl_hs_max_tessfactor",
+    "dcl_hs_fork_phase_instance_count",
+    "dcl_hs_join_phase_instance_count",
+    "dcl_thread_group",
+    "dcl_uav_typed",
+    "dcl_uav_raw",
+    "dcl_uav_structured",
+    "dcl_tgsm_raw",
+    "dcl_tgsm_structured",
+    "dcl_resource_raw",
+    "dcl_resource_structured",
+    "ld_uav_typed",
+    "store_uav_typed",
+    "ld_raw",
+    "store_raw",
+    "ld_structured",
+    "store_structured",
+    "atomic_and",
+    "atomic_or",
+    "atomic_xor",
+    "atomic_cmp_store",
+    "atomic_iadd",
+    "atomic_imax",
+    "atomic_imin",
+    "atomic_umax",
+    "atomic_umin",
+    "imm_atomic_alloc",
+    "imm_atomic_consume",
+    "imm_atomic_iadd",
+    "imm_atomic_and",
+    "imm_atomic_or",
+    "imm_atomic_xor",
+    "imm_atomic_exch",
+    "imm_atomic_cmp_exch",
+    "imm_atomic_imax",
+    "imm_atomic_imin",
+    "imm_atomic_umax",
+    "imm_atomic_umin",
+    "sync",
+    "dadd",
+    "dmax",
+    "dmin",
+    "dmul",
+    "deq",
+    "dge",
+    "dlt",
+    "dne",
+    "dmov",
+    "dmovc",
+    "dtof",
+    "ftod",
+    "eval_snapped",
+    "eval_sample_index",
+    "eval_centroid",
+    "dcl_gs_instance_count",
+    "abort",
+    "debug_break",
+    "ddiv",
+    "dfma",
+    "drcp",
+    "msad",
+    "dtoi",
+    "dtou",
+    "itod",
+    "utod",
 ];
 
 pub fn opname(op: u16) -> Option<&'static str> {
@@ -148,14 +342,29 @@ fn parse_operand(toks: &[u32], pos: &mut usize, depth: u32) -> Result<Operand, S
     let sel = if ncomp == 2 && ty != 4 && ty != 5 {
         match mode {
             0 => Sel::Mask(((t >> 4) & 0xf) as u8),
-            1 => Sel::Swz([((t >> 4) & 3) as u8, ((t >> 6) & 3) as u8, ((t >> 8) & 3) as u8, ((t >> 10) & 3) as u8]),
+            1 => Sel::Swz([
+                ((t >> 4) & 3) as u8,
+                ((t >> 6) & 3) as u8,
+                ((t >> 8) & 3) as u8,
+                ((t >> 10) & 3) as u8,
+            ]),
             2 => Sel::One(((t >> 4) & 3) as u8),
             _ => Sel::None,
         }
     } else {
         Sel::None
     };
-    let mut o = Operand { ty, ncomp, sel, idx: vec![], imm: vec![], neg: false, abs: false, min_prec: 0, nonuniform: false };
+    let mut o = Operand {
+        ty,
+        ncomp,
+        sel,
+        idx: vec![],
+        imm: vec![],
+        neg: false,
+        abs: false,
+        min_prec: 0,
+        nonuniform: false,
+    };
     let mut ext = t & 0x8000_0000 != 0;
     let mut guard = 0;
     while ext {
@@ -247,11 +456,18 @@ pub fn decode_program(toks: &[u32], warnings: &mut Vec<String>) -> Vec<Instr> {
     while pos < toks.len() {
         let t = toks[pos];
         let op = (t & 0x7ff) as u16;
-        let mut ins = Instr { op, control: (t >> 11) & 0x1fff, ..Default::default() };
+        let mut ins = Instr {
+            op,
+            control: (t >> 11) & 0x1fff,
+            ..Default::default()
+        };
         if op == OP_CUSTOMDATA {
             let len = toks.get(pos + 1).copied().unwrap_or(0) as usize;
             if len < 2 || pos + len > toks.len() {
-                warnings.push(format!("customdata at dword {} has bad length {}; stopping", pos, len));
+                warnings.push(format!(
+                    "customdata at dword {} has bad length {}; stopping",
+                    pos, len
+                ));
                 break;
             }
             ins.custom = Some(((t >> 11) & 0x1f, toks[pos + 2..pos + len].to_vec()));
@@ -261,7 +477,10 @@ pub fn decode_program(toks: &[u32], warnings: &mut Vec<String>) -> Vec<Instr> {
         }
         let len = ((t >> 24) & 0x7f) as usize;
         if len == 0 || pos + len > toks.len() {
-            warnings.push(format!("instruction at dword {} (opcode {}) has bad length {}; stopping", pos, op, len));
+            warnings.push(format!(
+                "instruction at dword {} (opcode {}) has bad length {}; stopping",
+                pos, op, len
+            ));
             break;
         }
         let body = &toks[pos..pos + len];
@@ -281,7 +500,12 @@ pub fn decode_program(toks: &[u32], warnings: &mut Vec<String>) -> Vec<Instr> {
                 }
                 2 => ins.ext_dim = Some((((e >> 6) & 0x1f) as u8, ((e >> 11) & 0xfff) as u16)),
                 3 => {
-                    ins.ext_ret = Some([((e >> 6) & 0xf) as u8, ((e >> 10) & 0xf) as u8, ((e >> 14) & 0xf) as u8, ((e >> 18) & 0xf) as u8])
+                    ins.ext_ret = Some([
+                        ((e >> 6) & 0xf) as u8,
+                        ((e >> 10) & 0xf) as u8,
+                        ((e >> 14) & 0xf) as u8,
+                        ((e >> 18) & 0xf) as u8,
+                    ])
                 }
                 _ => {}
             }
@@ -319,7 +543,13 @@ pub fn decode_program(toks: &[u32], warnings: &mut Vec<String>) -> Vec<Instr> {
             Ok(())
         })();
         if let Err(e) = res {
-            warnings.push(format!("{}: {} (opcode {} at dword {}); printed raw", opname(op).unwrap_or("?"), e, op, pos));
+            warnings.push(format!(
+                "{}: {} (opcode {} at dword {}); printed raw",
+                opname(op).unwrap_or("?"),
+                e,
+                op,
+                pos
+            ));
             ins.bad = true;
             ins.ops.clear();
             ins.extra = body[1..].to_vec();
@@ -336,9 +566,25 @@ mod tests {
 
     #[test]
     fn opcode_table_spot_checks() {
-        for (op, n) in [(0, "add"), (53, "customdata"), (54, "mov"), (69, "sample"), (88, "dcl_resource"), (104, "dcl_temps"),
-            (106, "dcl_globalFlags"), (108, "lod"), (113, "hs_decls"), (129, "rcp"), (138, "ubfe"), (143, "dcl_stream"),
-            (155, "dcl_thread_group"), (163, "ld_uav_typed"), (190, "sync"), (206, "dcl_gs_instance_count"), (216, "utod")] {
+        for (op, n) in [
+            (0, "add"),
+            (53, "customdata"),
+            (54, "mov"),
+            (69, "sample"),
+            (88, "dcl_resource"),
+            (104, "dcl_temps"),
+            (106, "dcl_globalFlags"),
+            (108, "lod"),
+            (113, "hs_decls"),
+            (129, "rcp"),
+            (138, "ubfe"),
+            (143, "dcl_stream"),
+            (155, "dcl_thread_group"),
+            (163, "ld_uav_typed"),
+            (190, "sync"),
+            (206, "dcl_gs_instance_count"),
+            (216, "utod"),
+        ] {
             assert_eq!(opname(op), Some(n), "opcode {}", op);
         }
     }

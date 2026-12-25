@@ -18,7 +18,11 @@ fn norm(v: V3) -> V3 {
 }
 
 fn cross(a: V3, b: V3) -> V3 {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 
 /// Box: local = Basis*(v-center) (rows are the box axes, verified on real assets), half extents = size.
@@ -38,7 +42,14 @@ pub fn tess_box(basis: &[f64; 9], center: V3, size: V3) -> Mesh {
         }
     }
     // vertex index = sx*4+sy*2+sz (bits); 12 triangles
-    let quads = [(0u32, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)];
+    let quads = [
+        (0u32, 1, 3, 2),
+        (4, 6, 7, 5),
+        (0, 4, 5, 1),
+        (2, 3, 7, 6),
+        (0, 2, 6, 4),
+        (1, 5, 7, 3),
+    ];
     let mut tris = Vec::with_capacity(12);
     for (a, b, c, d) in quads {
         tris.push([a, b, c]);
@@ -49,7 +60,11 @@ pub fn tess_box(basis: &[f64; 9], center: V3, size: V3) -> Mesh {
 
 fn frame(axis: V3) -> (V3, V3, V3) {
     let a = norm(axis);
-    let t = if a[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let t = if a[0].abs() < 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
     let u = norm(cross(a, t));
     let v = cross(a, u);
     (a, u, v)
@@ -77,7 +92,11 @@ pub fn tess_cyl(center: V3, axis: V3, hh: f64, r: f64, capsule: bool) -> Mesh {
     let mut rbase: Vec<u32> = Vec::new();
     for &(h, rad) in &profile {
         if rad < 1e-9 {
-            verts.push([center[0] + a[0] * h, center[1] + a[1] * h, center[2] + a[2] * h]);
+            verts.push([
+                center[0] + a[0] * h,
+                center[1] + a[1] * h,
+                center[2] + a[2] * h,
+            ]);
             rbase.push(verts.len() as u32 - 1);
         } else {
             let base = verts.len() as u32;
@@ -118,7 +137,11 @@ pub fn tess_sphere(center: V3, r: f64) -> Mesh {
         let th = PI * j as f64 / rings as f64;
         for i in 0..seg {
             let ph = 2.0 * PI * i as f64 / seg as f64;
-            verts.push([center[0] + r * th.sin() * ph.cos(), center[1] + r * th.sin() * ph.sin(), center[2] + r * th.cos()]);
+            verts.push([
+                center[0] + r * th.sin() * ph.cos(),
+                center[1] + r * th.sin() * ph.sin(),
+                center[2] + r * th.cos(),
+            ]);
         }
     }
     for j in 0..rings {
@@ -136,10 +159,23 @@ pub fn tess_sphere(center: V3, r: f64) -> Mesh {
 /// Triangles of a geometry (None for kinds that cannot be drawn).
 pub fn geom_to_mesh(g: &Geom) -> Option<Mesh> {
     match &g.kind {
-        GeomKind::Box { basis, center, size, .. } => Some(tess_box(basis, *center, *size)),
+        GeomKind::Box {
+            basis,
+            center,
+            size,
+            ..
+        } => Some(tess_box(basis, *center, *size)),
         GeomKind::Sphere { center, radius } => Some(tess_sphere(*center, *radius)),
-        GeomKind::Cyl { center, axis, radius, half_height, capsule } => Some(tess_cyl(*center, *axis, *half_height, *radius, *capsule)),
-        GeomKind::Mesh { verts, tris } | GeomKind::Cluster { verts, tris } => Some((verts.clone(), tris.clone())),
+        GeomKind::Cyl {
+            center,
+            axis,
+            radius,
+            half_height,
+            capsule,
+        } => Some(tess_cyl(*center, *axis, *half_height, *radius, *capsule)),
+        GeomKind::Mesh { verts, tris } | GeomKind::Cluster { verts, tris } => {
+            Some((verts.clone(), tris.clone()))
+        }
         GeomKind::Unsupported(_) => None,
     }
 }
