@@ -42,6 +42,10 @@ pub struct Kind {
     pub parts: &'static [Part],
 }
 
+/// The bare body of each sex, with the head and eyes of one NPC preset.  VIEWER CHOICE: a player's own head is not read, and
+/// the head is brought to the body's skin tone, which keeps each part of its picture as far from the picture's mean as it
+/// was.  So the preset is one whose own skin is near the body's: a much darker one stays dark at the face and neck, with a
+/// seam on the chest.
 pub const KINDS: [Kind; 2] = [
     Kind {
         name: "male",
@@ -53,11 +57,11 @@ pub const KINDS: [Kind; 2] = [
                 head: false,
             },
             Part {
-                skin: "Data/Objects/Characters/Human/heads/male/npc/male01/male01_t2_head_lod1",
+                skin: "Data/Objects/Characters/Human/heads/male/npc/male05/male05_t2_head_lod1",
                 head: true,
             },
             Part {
-                skin: "Data/Objects/Characters/Human/heads/male/npc/male01/male01_t2_eyes_lod1",
+                skin: "Data/Objects/Characters/Human/heads/male/npc/male05/male05_t2_eyes_lod1",
                 head: true,
             },
         ],
@@ -975,5 +979,23 @@ impl<'a> CharacterBank<'a> {
         let ch = Arc::new(Character::new(self.p4k, kind)?);
         c.insert(kind.to_string(), ch.clone());
         Some(ch)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_head_and_eyes_of_a_body_are_of_one_preset() {
+        for kind in &KINDS {
+            let mut folders = kind
+                .parts
+                .iter()
+                .filter(|p| p.head)
+                .map(|p| p.skin.rsplit_once('/').map(|(folder, _)| folder));
+            let first = folders.next().flatten().expect("a head");
+            assert!(folders.all(|f| f == Some(first)), "{}", kind.name);
+        }
     }
 }
