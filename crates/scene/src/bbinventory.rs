@@ -99,6 +99,17 @@ const PREVIEW: &str = "ItemModel";
 const HEADER_TEXT: &str = "textfield_HeaderText";
 /// The text widgets of the capacity line, in the order of [`Panel::capacity_texts`].
 const CAPACITY_TEXTS: [&str; 4] = ["Occupancy", "Capacity", "Percent", "SCU"];
+/// The boxes of the capacity line that may get narrower than their words, which the page then writes smaller: the words are
+/// wider than the game's and the buttons beside them leave about half the row.
+const CAPACITY_SHRUNK: [&str; 2] = ["CapacityText", "Layout"];
+/// The number on a tile of several things, and the size it is written at: what fits its box, a quarter of a cell high.  The
+/// records' size is larger than that box, so the number stood out above its tile.
+const COUNT_TEXT: &str = "text_Count";
+const COUNT_PX: f64 = 17.0;
+/// The hotkey number of a weapon row, in a disk of 21 canvas units, and the size that fits its box; as above, the records'
+/// size is larger than the box.
+const HOTKEY_TEXT: &str = "text_WeaponSlot";
+const HOTKEY_PX: f64 = 14.0;
 /// The two flexible parts of a header, on each side of its text.
 const HEADER_SIDES: [&str; 2] = ["base_GreebleLeft_Container", "base_GreebleRight_Container"];
 /// The picture of the game each slot's container has on its tab (INFERRED: game code picks it).
@@ -279,9 +290,15 @@ impl Panel {
     /// Used, capacity and percent as the capacity line writes them; a part not known is empty.
     fn capacity_texts(&self) -> [String; 4] {
         let unit = |n: u64| format!("{n} µSCU");
-        // the unit is in the texts, so the widget for it stays empty; the bar tells the share, which written out would not fit
+        // the unit is in the texts, so the widget for it stays empty; the bar tells the share, which written out would not fit.
+        // With the room given, its unit serves both numbers: the line is short of room
+        let used = if self.capacity.is_some() {
+            self.used.to_string()
+        } else {
+            unit(self.used)
+        };
         [
-            unit(self.used),
+            used,
             self.capacity
                 .map_or_else(String::new, |c| format!("/ {}", unit(c))),
             String::new(),
@@ -709,6 +726,18 @@ fn place(
             widgets[i]["w"] = json!({"v": 1.0, "m": "Percent"});
             continue;
         }
+        if (CAPACITY_SHRUNK.contains(&name.as_str()) || CAPACITY_TEXTS.contains(&name.as_str()))
+            && under(widgets, i, CAPACITY_LINE)
+        {
+            widgets[i]["shrink"] = json!(1.0);
+        }
+        if name == COUNT_TEXT {
+            widgets[i]["size"] = json!(COUNT_PX);
+            widgets[i]["textAlign"] = json!("Right");
+        }
+        if name.starts_with(HOTKEY_TEXT) {
+            widgets[i]["size"] = json!(HOTKEY_PX);
+        }
         if name == SLOT_LIST {
             widgets[i]["pos"][0] = json!(SLOT_LIST_X);
         }
@@ -976,7 +1005,7 @@ mod tests {
             capacity: Some(2000),
             ..Panel::default()
         };
-        assert_eq!(p.capacity_texts(), ["500 µSCU", "/ 2000 µSCU", "", ""]);
+        assert_eq!(p.capacity_texts(), ["500", "/ 2000 µSCU", "", ""]);
         assert_eq!(
             Panel {
                 used: 500,

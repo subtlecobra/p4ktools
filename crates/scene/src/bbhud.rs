@@ -39,6 +39,14 @@ const LENS: Look = Look {
 const STYLE_PREFIX: &str = "BuildingBlocks_Style.";
 /// The last part of the key of a lens display.
 const LENS_PART: &str = "lens";
+/// The number under each status widget of the lens, and the size that fits its box (the widgets are 85 units high, of which the
+/// body takes four fifths and the number three tenths of that).  The records give no size: at the heading style's the number
+/// ran into the icon above it.
+const LENS_VALUE: &str = "Value";
+const LENS_VALUE_PX: f64 = 20.0;
+/// How far below its place the number is written: the thermometer and the ring still reach it there.  INFERRED: the game's
+/// letters are not as tall as the page's.
+const LENS_VALUE_DROP: f64 = 4.0;
 
 /// The canvas of a display, the style its palette is in and the brand styles, later ones over earlier ones.
 struct Look {
@@ -469,6 +477,14 @@ pub(crate) fn fonts_of(widgets: &mut [Json], fonts: &[Font]) -> Map<String, Json
         .collect()
 }
 
+/// Writes the lens's numbers at the size of their boxes, a little below them.
+fn fit_values(widgets: &mut [Json]) {
+    for w in widgets.iter_mut().filter(|w| w["name"] == LENS_VALUE) {
+        w["size"] = json!(LENS_VALUE_PX);
+        w["pos"] = json!([0.0, LENS_VALUE_DROP]);
+    }
+}
+
 /// The picture of the display `key` as the JSON of `bbcanvas::canvas_json`, with the glyphs of `fonts` its texts need; `None` for a
 /// key that is none or records without it.
 pub fn hud_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json> {
@@ -487,6 +503,9 @@ pub fn hud_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json>
         inventory: false,
     };
     let mut widgets = flatten(&ctx, root);
+    if readout.lens {
+        fit_values(&mut widgets);
+    }
     let glyphs = fonts_of(&mut widgets, fonts);
     let mut doc = doc_json(
         &ctx,
@@ -554,6 +573,23 @@ mod tests {
         ] {
             assert_eq!(Readout::parse(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn the_numbers_of_the_lens_are_written_at_the_size_of_their_boxes() {
+        let mut widgets = vec![
+            json!({"name": "Value", "size": 32.0}),
+            json!({"name": "Icon", "size": 32.0}),
+        ];
+        fit_values(&mut widgets);
+        assert_eq!(
+            [&widgets[0]["size"], &widgets[1]["size"]],
+            [&json!(LENS_VALUE_PX), &json!(32.0)]
+        );
+        assert_eq!(
+            [&widgets[0]["pos"], &widgets[1]["pos"]],
+            [&json!([0.0, LENS_VALUE_DROP]), &Json::Null]
+        );
     }
 
     #[test]
