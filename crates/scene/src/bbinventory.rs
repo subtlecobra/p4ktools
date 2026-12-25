@@ -11,11 +11,12 @@
 //!
 //! INFERRED, since game code does it: the panel fills the side the screen gives it, the number of cells across, the order the tiles
 //! pack in, the texts of the header and of the capacity, and that the preview of a tile is its item seen whole.  The character in the
-//! middle is not part of the canvas (the page draws it over this).  The weapon and utility slots, the details panel, the weight bar
-//! and the control hints are left out.
+//! middle is not part of the canvas (the page draws it over this).  Which port of a person each row of the equipment panel
+//! and each list of small slots shows is told by the caller.  The details panel, the weight bar and the control hints are left
+//! out.
 //!
-//! A tile is told in the widget it is drawn by (`item`: `[side, index]`), a container tab too (`tab`), a filled equipment slot by
-//! `worn` (the index of the thing among those given), and the widgets whose picture is to show one of them have that in `picture`
+//! A tile is told in the widget it is drawn by (`item`: `[side, index]`), a container tab too (`tab`), a filled slot by `worn`
+//! (the index of the thing among those given), and the widgets whose picture is to show one of them have that in `picture`
 //! and a placeholder `image`: the page draws it.
 
 use crate::bbcanvas::TextOf;
@@ -44,11 +45,12 @@ const MAX_TILES: usize = 128;
 const MAX_TABS: usize = 16;
 const GRID_DIMENSIONS: &str = "inventoryOccupancyFixedGridDimensionsUIV4";
 /// Widgets of the screen that only game code fills, left out.
-const LEFT_OUT: [&str; 6] = ["canvas_SubTabs", "canvas_Paperdoll", "canvas_Equipment", "base_DetailsPanel_Container", "base_ControlHints", "Hover Item Tooltip"];
-/// Also left out: white surfaces that a material of the game shades, which is not drawn.
-const SURFACES: [&str; 4] = ["base_PrimitiveBG_ZDepthHack", "base_LeftPanelFrame", "base_RightPanelFrame", "shape_Background_Stroke"];
+const LEFT_OUT: [&str; 5] = ["canvas_SubTabs", "canvas_Paperdoll", "base_DetailsPanel_Container", "base_ControlHints", "Hover Item Tooltip"];
+/// Also left out: white surfaces that a material of the game shades, which is not drawn, and a magenta one the records keep for
+/// reference.
+const SURFACES: [&str; 5] = ["REF___Magenta", "base_PrimitiveBG_ZDepthHack", "base_LeftPanelFrame", "base_RightPanelFrame", "shape_Background_Stroke"];
 /// Also left out: the buttons of the screen itself, which do nothing here.
-const BUTTONS: [&str; 6] = ["base_Navigation", "button_MoveAll", "button_LootGround", "button_SelectAll", "canvas_Search", "canvas_Filters"];
+const BUTTONS: [&str; 7] = ["base_Navigation", "button_MoveAll", "button_LootGround", "button_SelectAll", "canvas_Search", "canvas_Filters", "button_Collapse"];
 const PANELS: [&str; 2] = ["canvas_LeftPanel", "canvas_RightPanel"];
 /// The capacity line, which takes the row the buttons beside it leave free.
 const CAPACITY_LINE: &str = "canvas_Capacity";
@@ -80,6 +82,39 @@ const SLOTS: [(&str, &str, &str); 15] = [
     ("canvas_Slot_ClothingFeet", "clothinggroup/clothingfeet", "shoes"),
     ("canvas_Slot_Backpack", "storagegroup/storagebackpack", "backpack"),
 ];
+/// The lists of small slots: the namespace of each, the group whose number of ports sizes it, and the slot its things are
+/// given under.
+const LISTS: [(&str, &str, &str, &str); 3] = [
+    ("canvas_SlotList_Throwables", "lootthrowablesgroup", "throwablesgroup", "throwable"),
+    ("canvas_SlotList_Attachments", "lootattachmentsgroup", "attachmentsgroup", "attachment"),
+    ("canvas_SlotList_Consumables", "lootconsumablegroup", "consumablegroup", "consumable"),
+];
+const LIST_LENGTHS: &str = "inventorygrid/pitinventorygrid/dragequipment";
+/// The widget of a list of small slots, and how far right of its anchor the screen places each of the three.  CONFIRMED on the
+/// records; the number goes to the list in the same slot as its length, so the flattened list does not keep it.  INFERRED: the
+/// anchor, which the game puts on the port on the character, is left in the middle.
+const SLOT_LIST: &str = "list_SlotList";
+const SLOT_LIST_X: f64 = -268.0;
+/// The rows of the equipment panel above the player's side, on its weapon and utility tabs: the widgets of each, the namespace
+/// it reads and the slot it shows.
+const ROWS: [(&[&str], &str, &str); 7] = [
+    (&["canvas_Weapons_Primary"], "primaryweapongroup", "primary"),
+    (&["canvas_Weapons_Secondary"], "secondaryweapongroup", "secondary"),
+    (&["canvas_Weapons_SideArm"], "sidearmweapongroup", "sidearm"),
+    (&["canvas_Weapons_Handheld", "canvas_Utility_Handheld"], "heldweapongroup", "held"),
+    (&["canvas_Utility_Gadget"], "gadgetgroup", "gadget"),
+    (&["canvas_Utility_MeleeWeapon"], "meleeweapon", "melee"),
+    (&["canvas_Utility_MiningGadget"], "mininggadgetgroup", "mining"),
+];
+/// The entry a list of small slots copies, the thing of a row and each thing attached to it.
+const LIST_ENTRY: &str = "canvas_Item";
+const ROW_THING: &str = "canvas_MainSlot";
+const ROW_ATTACHMENT: &str = "canvas_Attachment";
+/// The variable that says the utility tab of the equipment panel is chosen, not the weapons one.
+const UTILITY_TAB: &str = "uv_inventory_equipment_selectedtab";
+/// A thing attached to what a row holds is given under the row's slot with this after it.
+pub const ATTACHED: &str = "+";
+const EXPANDED: &str = "uv_inventory_equipment_isexpanded";
 const EQUIPMENT: &str = "looting/playerequipment";
 /// The widget of a slot that shows what is in it.
 const SLOT_WINDOW: &str = "canvas_Slot";
@@ -180,36 +215,77 @@ fn side_vars(vars: &mut HashMap<String, Var>, side: &str, panel: &Panel, cells: 
     }
 }
 
-/// Something worn: the slot it is in (`helmet`, `core`, `shirt`...) and its class.
+/// Something worn or carried, or a port with nothing in it: the slot it is shown in (`helmet`, `core`, `shirt`...; `primary`,
+/// `secondary`, `sidearm`, `held`, `gadget`, `melee`, `mining`, each also with [`ATTACHED`]; `throwable`, `attachment`,
+/// `consumable`) and its class, empty for a free port.  A list shows one entry per thing given for its slot, in their order.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Worn {
     pub slot: String,
     pub class: String,
 }
 
-/// The variables of the equipment slots.
-fn slot_vars(vars: &mut HashMap<String, Var>, worn: &[Worn]) {
-    for (_, path, slot) in SLOTS {
-        let item = worn.iter().find(|w| w.slot == slot);
-        let name = |v: &str| format!("{EQUIPMENT}/{path}/{v}");
-        vars.insert(name("id"), Var::Num(if item.is_some() { 1.0 } else { NOTHING }));
-        vars.insert(name("isfree"), Var::Bool(item.is_none()));
-        if let Some(w) = item {
-            vars.insert(name("hologram/itementityclass"), Var::Str(w.class.clone()));
-        }
+/// The variables of one place for a thing: whether something is in it, and what.
+fn thing_vars(vars: &mut HashMap<String, Var>, path: &str, class: Option<&str>) {
+    let class = class.filter(|c| !c.is_empty());
+    let name = |v: &str| format!("{path}/{v}");
+    vars.insert(name("id"), Var::Num(if class.is_some() { 1.0 } else { NOTHING }));
+    vars.insert(name("isfree"), Var::Bool(class.is_none()));
+    if let Some(class) = class {
+        vars.insert(name("hologram/itementityclass"), Var::Str(class.to_string()));
     }
 }
 
-/// Marks a widget of an equipment slot that shows something: the slot itself, and the picture of what is in it.
+/// The variables of the equipment slots, of the lists of small slots and of the equipment panel.
+fn slot_vars(vars: &mut HashMap<String, Var>, worn: &[Worn]) {
+    let of = |slot: &str| worn.iter().filter(|w| w.slot == slot).map(|w| w.class.as_str()).collect::<Vec<_>>();
+    for (_, path, slot) in SLOTS {
+        thing_vars(vars, &format!("{EQUIPMENT}/{path}"), of(slot).first().copied());
+    }
+    let entries = |vars: &mut HashMap<String, Var>, list: String, things: &[&str]| {
+        vars.insert(list.clone(), Var::Num(things.len() as f64));
+        for (i, class) in things.iter().enumerate() {
+            thing_vars(vars, &format!("{list}/[{i:04}]"), Some(class));
+        }
+    };
+    for (_, group, length, slot) in LISTS {
+        let things = of(slot);
+        vars.insert(format!("{LIST_LENGTHS}/{length}/groupitemports"), Var::Num(things.len() as f64));
+        entries(vars, format!("{EQUIPMENT}/{group}/groupitemports"), &things);
+    }
+    for (_, group, slot) in ROWS {
+        thing_vars(vars, &format!("{EQUIPMENT}/{group}/itemcontainer"), of(slot).first().copied());
+        entries(vars, format!("{EQUIPMENT}/{group}/itemattachments/groupitemports"), &of(&format!("{slot}{ATTACHED}")));
+    }
+    vars.insert(EXPANDED.into(), Var::Bool(true));
+}
+
+/// The slot widget `i` is, as the slot of the things it shows and which of them: the window of an equipment slot, the entry of
+/// a list, or the thing or an attachment of a row.
+fn slot_at(widgets: &[Json], i: usize) -> Option<(String, usize)> {
+    let name = widgets[i]["name"].as_str()?;
+    let under = |names: &[&str]| chain(widgets, i).any(|k| names.iter().any(|n| widgets[k]["name"] == *n));
+    let nth = || (0..i).filter(|&k| widgets[k]["name"] == widgets[i]["name"] && widgets[k]["parent"] == widgets[i]["parent"]).count();
+    let row = || ROWS.iter().find(|r| under(r.0)).map(|r| r.2);
+    match name {
+        SLOT_WINDOW => SLOTS.iter().find(|s| under(&[s.0])).map(|s| (s.2.to_string(), 0)),
+        LIST_ENTRY => LISTS.iter().find(|l| under(&[l.0])).map(|l| (l.3.to_string(), nth())),
+        ROW_THING => row().map(|slot| (slot.to_string(), 0)),
+        ROW_ATTACHMENT => row().map(|slot| (format!("{slot}{ATTACHED}"), nth())),
+        _ => None,
+    }
+}
+
+/// Marks a widget of a slot that shows something: the slot itself, and the picture of what is in it.
 fn place_worn(widgets: &mut [Json], i: usize, worn: &[Worn]) {
-    let Some(slot) = chain(widgets, i).find_map(|k| SLOTS.iter().find(|s| widgets[k]["name"] == s.0)) else { return };
-    let Some(n) = worn.iter().position(|w| w.slot == slot.2) else { return };
-    if widgets[i]["name"] == SLOT_WINDOW {
-        widgets[i]["worn"] = json!(n);
-    } else if widgets[i]["name"] == PREVIEW {
+    let preview = widgets[i]["name"] == PREVIEW;
+    let Some((slot, n)) = chain(widgets, i).find_map(|k| slot_at(widgets, k)) else { return };
+    let Some(n) = worn.iter().enumerate().filter(|(_, w)| w.slot == slot).nth(n).filter(|(_, w)| !w.class.is_empty()).map(|w| w.0) else { return };
+    if preview {
         widgets[i]["image"] = json!(PICTURE);
         widgets[i]["picture"] = json!({"worn": n});
         widgets[i]["contain"] = json!(true);
+    } else if slot_at(widgets, i).is_some() {
+        widgets[i]["worn"] = json!(n);
     }
 }
 
@@ -267,6 +343,13 @@ fn place(widgets: &mut [Json], sides: &[Option<&Panel>; 2], cells: &[Vec<[u32; 2
             widgets[i]["w"] = json!({"v": 1.0, "m": "Percent"});
             continue;
         }
+        if name == SLOT_LIST {
+            widgets[i]["pos"][0] = json!(SLOT_LIST_X);
+        }
+        if name == ROW_ATTACHMENT {
+            // its own colour is the magenta of the records, which the game's styles paint over
+            widgets[i]["bg"] = Json::Null;
+        }
         let Some(side) = side_of(widgets, i) else {
             place_worn(widgets, i, worn);
             continue;
@@ -311,8 +394,9 @@ fn place(widgets: &mut [Json], sides: &[Option<&Panel>; 2], cells: &[Vec<[u32; 2
 }
 
 /// The inventory screen with the player's container on the left and a container that is not theirs on the right (a side given
-/// none says that nothing is chosen) and what is worn in the equipment slots, as the JSON of `bbcanvas::canvas_json`; `None` for records without the screen.
-pub fn screen_json(d: &Dcb, left: Option<&Panel>, right: Option<&Panel>, worn: &[Worn], loc: TextOf) -> Option<Json> {
+/// none says that nothing is chosen), what is worn and carried in the slots and the equipment panel on its weapon or `utility`
+/// tab, as the JSON of `bbcanvas::canvas_json`; `None` for records without the screen.
+pub fn screen_json(d: &Dcb, left: Option<&Panel>, right: Option<&Panel>, worn: &[Worn], utility: bool, loc: TextOf) -> Option<Json> {
     let root = d.find_records(SCREEN_CANVAS, true).first().copied()?;
     let pal = palette(d, &format!("{STYLE_PREFIX}{BRAND}"));
     let sides = [left, right];
@@ -324,6 +408,7 @@ pub fn screen_json(d: &Dcb, left: Option<&Panel>, right: Option<&Panel>, worn: &
         }
     }
     slot_vars(&mut vars, worn);
+    vars.insert(UTILITY_TAB.into(), Var::Bool(utility));
     let ctx = Ctx { d, loc, brand: BRAND.to_string(), palette: pal, vars, deep_styles: true, library_rows: true };
     let mut widgets = flatten(&ctx, root);
     place(&mut widgets, &sides, &cells, worn);
@@ -364,6 +449,38 @@ mod tests {
         assert_eq!(widgets[1]["worn"], json!(0));
         assert_eq!(widgets[2]["picture"], json!({"worn": 0}));
         assert!(widgets[4]["worn"].is_null());
+    }
+
+    #[test]
+    fn lists_and_rows_tell_their_things_in_order_and_leave_free_ports() {
+        let w = |name: &str, parent: i64| json!({"name": name, "parent": parent});
+        let mut widgets = vec![
+            w("canvas_SlotList_Throwables", -1),
+            w("canvas_Item", 0),
+            w("canvas_Item", 0),
+            w("canvas_Weapons_Primary", -1),
+            w("canvas_MainSlot", 3),
+            w("canvas_Attachment", 3),
+            w("canvas_Attachment", 3),
+            w("ItemModel", 6),
+        ];
+        let thing = |slot: &str, class: &str| Worn { slot: slot.into(), class: class.into() };
+        let worn = [thing("throwable", ""), thing("primary", "a_rifle"), thing("primary+", "a_sight"), thing("throwable", "a_frag"), thing("primary+", "a_magazine")];
+        for i in 0..widgets.len() {
+            place_worn(&mut widgets, i, &worn);
+        }
+        assert!(widgets[1]["worn"].is_null());
+        assert_eq!([&widgets[2]["worn"], &widgets[4]["worn"], &widgets[5]["worn"], &widgets[6]["worn"]], [&json!(3), &json!(1), &json!(2), &json!(4)]);
+        assert_eq!(widgets[7]["picture"], json!({"worn": 4}));
+    }
+
+    #[test]
+    fn a_list_is_as_long_as_the_ports_given() {
+        let mut vars = HashMap::new();
+        let free = Worn { slot: "consumable".into(), class: String::new() };
+        slot_vars(&mut vars, &[free.clone(), free]);
+        assert_eq!(vars.get("inventorygrid/pitinventorygrid/dragequipment/consumablegroup/groupitemports"), Some(&Var::Num(2.0)));
+        assert_eq!(vars.get("looting/playerequipment/lootconsumablegroup/groupitemports/[0001]/isfree"), Some(&Var::Bool(true)));
     }
 
     #[test]
