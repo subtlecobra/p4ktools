@@ -741,6 +741,12 @@ impl Prepared {
         let mut parts: Vec<Part> = vec![];
         if drew {
             for g in render {
+                if mtl_path
+                    .as_ref()
+                    .is_some_and(|mp| materials.lacks_slot(mp, g.sub as i64))
+                {
+                    continue;
+                }
                 let gmat = match &mtl_path {
                     Some(mp) => materials.resolve(mp, g.sub as i64),
                     None => -1,

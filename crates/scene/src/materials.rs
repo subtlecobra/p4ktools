@@ -1153,6 +1153,14 @@ impl<'a> MatRegistry<'a> {
     }
 
     /// Global material index for (material file, sub-material), or -1 if unknown.
+    /// Whether the material file has sub-materials and none for this slot.  The mesh's triangles of such a slot are not drawn by
+    /// the game (INFERRED from the engine this one comes from, which skips a chunk without a shader; vials placed with a bag's or a
+    /// glove's material, a box whose own file is two slots short).
+    pub fn lacks_slot(&mut self, mtl_path: &str, sub_idx: i64) -> bool {
+        self.load_mtl(mtl_path)
+            .is_some_and(|subs| slot_is_missing(subs.len(), sub_idx))
+    }
+
     pub fn resolve(&mut self, mtl_path: &str, sub_idx: i64) -> i64 {
         let key = (mtl_path.to_string(), sub_idx);
         if let Some(&i) = self.mat_idx.get(&key) {
@@ -2713,9 +2721,20 @@ fn layer_specular(mode: i64, entry_tint: [f64; 3], layer: [f64; 3]) -> [f64; 3] 
     }
 }
 
+/// A file of one material gives it to every slot; a file of several has only the slots it lists.
+fn slot_is_missing(subs: usize, sub_idx: i64) -> bool {
+    subs > 1 && usize::try_from(sub_idx).is_ok_and(|i| i >= subs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_file_of_several_materials_lacks_a_slot() {
+        assert!(slot_is_missing(7, 7) && slot_is_missing(7, 13));
+        assert!(!slot_is_missing(7, 6) && !slot_is_missing(1, 3) && !slot_is_missing(0, 0));
+    }
 
     #[test]
     fn a_planet_driven_layer_takes_the_soils_or_the_rocks_colour_by_its_amount() {
