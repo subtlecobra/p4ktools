@@ -12,7 +12,10 @@
 //!   place now holds other data, which is why every encrypted entry came out as noise).  The layout is not trusted: every aligned
 //!   window near the pattern is a candidate and the one that turns an entry's first block into a zstd frame is the key.
 
+use crate::archive::release;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
 
 pub const EXTRA_LEN: usize = 206;
 pub const FLAG_OFFSET: usize = 168;
@@ -35,23 +38,30 @@ pub fn exe_path(p4k_path: &Path) -> PathBuf {
         .join("StarCitizen.exe")
 }
 
-fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
-    if from >= hay.len() {
-        return None;
-    }
-    // scan for the first byte, then compare: much quicker than comparing every window on a several-hundred-MB executable
-    let mut i = from;
-    while i + needle.len() <= hay.len() {
-        {
-            let p = hay[i..hay.len() - needle.len() + 1]
-                .iter()
-                .position(|&b| b == needle[0])?;
-            i += p;
-            if &hay[i..i + needle.len()] == needle {
-                return Some(i);
-            }
-            i += 1;
+/// How much of the executable is searched before its pages are given back.
+const SEARCHED: usize = 4 << 20;
+
+/// Where `needle` next is in `hay`, from `from`. `passed` hears of each stretch (start, length) searched in vain, so that
+/// the caller holding a mapped file can give its pages back: the search of an executable of hundreds of megabytes must not
+/// hold all of it.
+fn find(
+    hay: &[u8],
+    needle: &[u8],
+    mut from: usize,
+    passed: impl Fn(usize, usize),
+) -> Option<usize> {
+    while from + needle.len() <= hay.len() {
+        // a window reaches as far into the next one as a match begun in it can
+        let end = hay.len().min(from + SEARCHED + needle.len() - 1);
+        let found = hay[from..end]
+            .windows(needle.len())
+            // the first byte alone rules out nearly all, much quicker than comparing every window
+            .position(|w| w[0] == needle[0] && w == needle);
+        if let Some(at) = found {
+            return Some(from + at);
         }
+        passed(from, SEARCHED);
+        from += SEARCHED;
     }
     None
 }
@@ -64,11 +74,31 @@ pub const CANDIDATE_AFTER: usize = 0x200;
 pub const CANDIDATE_STEP: usize = 8;
 pub const KEY_LEN: usize = 16;
 
+/// The executable searched last, by path, length and time of change, and what was found: an archive opened again (a
+/// reader that keeps nothing opens it for every piece of work) must not search it again. In memory only.
+type Searched = (PathBuf, u64, Option<SystemTime>, Vec<[u8; 16]>);
+static FOUND: Mutex<Option<Searched>> = Mutex::new(None);
+
 /// The candidates for the archive key in the game executable, located by structure: the two-halves layout of older builds first, then every
 /// aligned 16-byte window near the mark that is not all zero.  An error message when the mark is not in the executable.
 pub fn find_keys(exe: &Path) -> Result<Vec<[u8; 16]>, String> {
     let f =
         std::fs::File::open(exe).map_err(|e| format!("cannot read {}: {}", exe.display(), e))?;
+    let about = f.metadata().ok();
+    let (length, changed) = (
+        about.as_ref().map_or(0, |m| m.len()),
+        about.and_then(|m| m.modified().ok()),
+    );
+    // held while searching: two archives opened at once search once
+    let mut last = FOUND
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, _, _, keys)) = last
+        .as_ref()
+        .filter(|s| s.0 == exe && s.1 == length && s.2 == changed)
+    {
+        return Ok(keys.clone());
+    }
     let m = unsafe { memmap2::Mmap::map(&f) }
         .map_err(|e| format!("cannot read {}: {}", exe.display(), e))?;
     let mut out: Vec<[u8; 16]> = vec![];
@@ -81,7 +111,9 @@ pub fn find_keys(exe: &Path) -> Result<Vec<[u8; 16]>, String> {
             }
         }
     };
-    let mut at = find(&m, &MARK, 0);
+    // only of the mapping: giving back pages of ordinary memory would wipe it
+    let passed = |at, len| release(&m, at, len);
+    let mut at = find(&m, &MARK, 0, passed);
     let mut found = false;
     while let Some(a) = at {
         found = true;
@@ -101,9 +133,10 @@ pub fn find_keys(exe: &Path) -> Result<Vec<[u8; 16]>, String> {
             push(&m[o..o + KEY_LEN]);
             o += CANDIDATE_STEP;
         }
-        at = find(&m, &MARK, a + 1);
+        at = find(&m, &MARK, a + 1, passed);
     }
     if found {
+        *last = Some((exe.to_owned(), length, changed, out.clone()));
         Ok(out)
     } else {
         Err(format!(
@@ -133,6 +166,17 @@ pub fn decrypt(data: &[u8], key: &[u8; 16]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_match_across_two_windows_is_found() {
+        let mut hay = vec![0u8; 2 * SEARCHED + 100];
+        for at in [0, SEARCHED - 5, SEARCHED, 2 * SEARCHED + 100 - MARK.len()] {
+            hay.fill(0);
+            hay[at..at + MARK.len()].copy_from_slice(&MARK);
+            assert_eq!(find(&hay, &MARK, 0, |_, _| ()), Some(at));
+            assert_eq!(find(&hay, &MARK, at + 1, |_, _| ()), None);
+        }
+    }
 
     #[test]
     fn the_key_is_the_candidate_that_makes_a_zstd_frame() {
