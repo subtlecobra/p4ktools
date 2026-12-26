@@ -311,7 +311,7 @@ pub(crate) fn release(m: &[u8], at: usize, len: usize) {
     }
     // from the start of the first page: both systems want whole pages
     let extra = bytes.as_ptr() as usize % 4096;
-    let (from, len) = (bytes.as_ptr().wrapping_sub(extra), len + extra);
+    let (from, len) = (bytes.as_ptr().wrapping_sub(extra), bytes.len() + extra);
     #[cfg(unix)]
     {
         extern "C" {
