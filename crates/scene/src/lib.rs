@@ -77,6 +77,7 @@ pub mod station;
 pub mod swaps;
 pub mod texserve;
 pub mod textures;
+pub mod thrusters;
 pub mod tierank;
 pub mod weaponicons;
 pub mod weaponmodel;

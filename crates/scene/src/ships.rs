@@ -245,6 +245,17 @@ impl<'a> Ships<'a> {
 
     /// The components named `name` of a class record, decoded as `data(cls, depth)` decodes them (`Dcb::record_components`: the
     /// other components of the record are not decoded).  None when the class is unknown.
+    /// The item type of a class (`SItemDefinition.Type`).
+    pub(crate) fn item_type(&self, cls: &str) -> Option<String> {
+        let comps = self.components(cls, "SAttachableComponentParams", 4)?;
+        opt_str(comps.first()?.get("AttachDef")?.get("Type"))
+    }
+
+    /// The first component of struct `name` of a class, as JSON.
+    pub(crate) fn component(&self, cls: &str, name: &str, depth: usize) -> Option<serde_json::Value> {
+        Some(self.components(cls, name, depth)?.first()?.to_json())
+    }
+
     fn components(&self, cls: &str, name: &str, depth: usize) -> Option<Vec<Dv>> {
         let d = self.items.datacore()?;
         let ids = d.record_index().get(&format!("{}{}", RECORD, cls))?;
@@ -548,7 +559,7 @@ impl<'a> Ships<'a> {
 
     /// {lower-case node name: world matrix} of a model path as written in a record (cached; unreadable = empty). The nodes of a
     /// `.cdf` are the bones of its skeleton in the bind pose.
-    fn nodes_of(&self, path: &str) -> Arc<HashMap<String, Mat>> {
+    pub(crate) fn nodes_of(&self, path: &str) -> Arc<HashMap<String, Mat>> {
         if let Some(v) = self.nodes.lock().unwrap().get(path) {
             return v.clone();
         }
