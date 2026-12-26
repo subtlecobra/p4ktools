@@ -1428,7 +1428,8 @@ fn compile_decals(stats: &Stats, reg: &mut MatRegistry) -> (Vec<u8>, Vec<Value>,
         let Some(mat) = (gi >= 0).then(|| reg.materials[gi as usize].clone()) else {
             continue;
         };
-        if mat["tex"].as_i64().unwrap_or(-1) < 0 {
+        let masked = mat["decal"]["opac"].as_i64().is_some_and(|v| v >= 0);
+        if mat["tex"].as_i64().unwrap_or(-1) < 0 && !masked {
             continue; // nothing to draw (no material file, or no diffuse map in the archive)
         }
         let d = mat
@@ -1439,7 +1440,8 @@ fn compile_decals(stats: &Stats, reg: &mut MatRegistry) -> (Vec<u8>, Vec<Value>,
             "angle": d["angle"], "opac": d.get("opac").cloned().unwrap_or(json!(-1)), "color": mat["color"], "n": by_mat[path].len()});
         // the projected-decal pixel shader's other inputs (materials.rs projected_decal_params): factors, blend modes, cull masks, tile / offset, maps
         for k in [
-            "cb", "nb", "gb", "am", "nm", "sm", "ic", "ot", "dt", "nt", "norm", "spec", "sc",
+            "cb", "nb", "gb", "am", "nm", "sm", "ic", "ot", "dt", "nt", "norm", "spec", "sc", "h",
+            "disp", "bias",
         ] {
             if let Some(v) = d.get(k) {
                 row[k] = v.clone();

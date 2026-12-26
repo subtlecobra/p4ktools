@@ -2125,6 +2125,15 @@ impl<'a> MatRegistry<'a> {
                 let v = self.texture(n, "");
                 dj["spec"] = json!(v);
             }
+            // %PARALLAX_OCCLUSION_MAPPING: the height map (TexSlot8) and the march's displacement and fixed height
+            if let Some(h) = s
+                .texture("TexSlot8")
+                .filter(|_| gen_has(&s.gen_mask, "PARALLAX_OCCLUSION_MAPPING"))
+            {
+                dj["h"] = json!(self.texture(h, ""));
+                dj["disp"] = json!(num_param(&s.params, "PomDisplacement", 0.025));
+                dj["bias"] = json!(num_param(&s.params, "PomHeightBias", 0.5));
+            }
         }
     }
 
