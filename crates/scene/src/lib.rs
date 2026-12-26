@@ -53,6 +53,7 @@ pub mod outfit;
 pub mod overlay;
 pub mod paints;
 pub mod panelstyle;
+pub mod particles;
 pub mod penetration;
 pub mod placename;
 pub mod planet;

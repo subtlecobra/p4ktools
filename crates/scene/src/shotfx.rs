@@ -1,205 +1,307 @@
-//! How the game's own effects of a weapon, a missile or a tool look, flattened to the few layers a viewer can draw without the
-//! particle system: the muzzle flash of a gun, its tracer, its beam and the explosion of what flies.
+//! What the game shows when a weapon fires or something explodes, gathered for one class: the particle effects (see
+//! `particles`), the bolt of its ammunition, the lights and where on the model the shots leave.
 //!
-//! * CONFIRMED  a gun's fire actions name their effects (`fireEffects`), third and first person; a missile or bomb names its
-//!   explosion in `DeathExplosionParams`; the ammunition has a light of its own (`lightPoolParams`), a geometry radius and
-//!   the length of its tracer mesh (`visualParams`).
-//! * INFERRED   the muzzle effect is the first effect of a fire action that is not driven by heat, not a casing and not a
-//!   vent; the colour of an additive sprite is its hue at full brightness (the engine adds an emissive strength that is not
-//!   read); the light of the ammunition is the colour of its tracer.
+//! * CONFIRMED  a gun's fire actions name their effects (`fireEffects`), third and first person, and its beam effects
+//!   (`beamEffects`); the ammunition names a trail (`trailParticles`), an impact (`hitEffect`, a `MaterialEffects` entry that
+//!   names an effect per surface), an explosion and a bolt material (`Laser_projectile` shader parameters); a missile names its
+//!   explosion in `DeathExplosionParams` and its trail in its entity effects; weapon models carry `muzzle` nodes.
+//! * INFERRED   the muzzle effect is made of the effects of the first fire action that are not driven by heat, not a casing
+//!   and not a vent; a beam's purpose is told by its `hitEffectName`.
 
-use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+use p4k_formats::cryxml::{self, Element};
+use serde_json::{json, Map, Value};
 
 use crate::fxlib;
 use crate::itemstats::ItemStats;
-use crate::ships::Ships;
+use crate::particles::{self, Textures};
+use crate::weaponmodel::{self, Ctx, Mat};
 
 const WEAPON_COMPONENT: &str = "SCItemWeaponComponentParams";
 const AMMO_COMPONENT: &str = "SAmmoContainerComponentParams";
 const HEALTH_COMPONENT: &str = "SHealthComponentParams";
 const EXPLOSION_KEY: &str = "DeathExplosionParams";
 const RECORD_DEPTH: usize = 14;
+const MATERIAL_EFFECTS: &str = "Data/Libs/MaterialEffects/MaterialEffects.xml";
+const FX_LIBRARIES: &str = "Data/Libs/MaterialEffects/FXLibs/";
 /// The source of an effect that shows heat, not a shot.
 const HEAT_SOURCE: &str = "Heat";
 /// The helpers of effects that are no muzzle flash hold one of these.
 const NOT_MUZZLE: [&str; 3] = ["shell", "vent", "hole"];
-/// A sprite smaller than this (metres) that moves is a spark.
-const SPARK_SIZE_M: f64 = 0.06;
-/// The most layers of one effect.
-const MAX_LAYERS: usize = 10;
+const SHELL_HELPER: &str = "shell";
+/// The surfaces whose impacts are sent: what a shot most often ends on, and a body.
+const SURFACES: [&str; 4] = ["default", "metal", "concrete", "flesh_human"];
+/// The node names of a muzzle, the best first.
+const MUZZLE_NODES: [&str; 4] = ["muzzle_out", "muzzle_flash", "muzzle", "barrel_0"];
+/// The most muzzle points of one weapon.
+const MAX_MUZZLES: usize = 8;
+/// What a beam is for, by what the name of its hit effect contains.
+const BEAM_PURPOSES: [(&str, &str); 6] = [("tractor", "tractor"), ("salvage", "salvage"), ("repair", "salvage"), ("mining", "mining"), ("multitool", "heal"), ("med", "heal")];
 
-pub const LIGHT: &str = "light";
-pub const GLOW: &str = "glow";
-pub const SMOKE: &str = "smoke";
-pub const SPARK: &str = "spark";
-
-fn num(v: &Value, key: &str) -> f64 {
-    v.get(key).and_then(|x| x.get(0).or(Some(x))).and_then(Value::as_f64).unwrap_or(0.0)
-}
-
-/// An emitter's colour as it leaves: its colour times the first key of the curve over its age.
-fn colour(e: &Value) -> [f64; 3] {
-    let key = e.get("colorAge").and_then(|a| a.get(0));
-    [0, 1, 2].map(|i| e.pointer(&format!("/color/{i}")).and_then(Value::as_f64).unwrap_or(1.0) * key.and_then(|k| k.get(i + 1)).and_then(Value::as_f64).unwrap_or(1.0))
-}
-
-/// The hue of a colour at full brightness.
-fn bright(c: [f64; 3]) -> [f64; 3] {
-    let top = c[0].max(c[1]).max(c[2]);
-    if top > 0.0 {
-        c.map(|v| v / top)
-    } else {
-        c
-    }
-}
-
-fn round(x: f64) -> f64 {
-    (x * 1000.0).round() / 1000.0
-}
-
-/// One emitter of `fxlib` as a layer; none for what shows nothing (a casing, a trail laid by distance, an empty parent).
-fn layer(e: &Value) -> Option<Value> {
-    let role = e.get("role").and_then(Value::as_str)?;
-    if role == "shell" || e.get("perDist").is_some_and(|v| !v.is_null()) {
-        return None;
-    }
-    let life = num(e, "life");
-    let (count, speed) = (num(e, "count"), num(e, "speed").abs());
-    let (size, alpha) = (num(e, "size"), num(e, "alpha").min(1.0));
-    let textured = e.get("tex").and_then(Value::as_str).is_some_and(|t| !t.is_empty());
-    let (kind, size, color) = if role == "light" {
-        let radius = e.pointer("/light/radius").and_then(Value::as_f64)?;
-        (LIGHT, radius, bright(colour(e)))
-    } else if !textured {
-        return None;
-    } else if e.get("blend").and_then(Value::as_str) != Some("add") {
-        (SMOKE, size, colour(e))
-    } else if size < SPARK_SIZE_M && speed > 0.0 {
-        (SPARK, size, bright(colour(e)))
-    } else {
-        (GLOW, size, bright(colour(e)))
-    };
-    if life <= 0.0 || count <= 0.0 || size <= 0.0 || alpha <= 0.0 {
-        return None;
-    }
-    let grow = e.pointer("/sizeAge/0/1").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.0, 1.0);
-    Some(json!({
-        "kind": kind, "color": color.map(round), "size": round(size), "life": round(life), "count": round(count), "speed": round(speed),
-        "drag": round(num(e, "drag")), "gravity": round(num(e, "gravity")), "alpha": round(alpha), "grow": round(grow),
-    }))
-}
-
-/// The layers of an effect path (`guid|lib.name`): lights first, then the largest.
-fn layers(ships: &Ships, path: &str) -> Vec<Value> {
-    let Some((guid, lib, name)) = fxlib::split_effect_path(path) else { return vec![] };
-    let mut out: Vec<Value> = fxlib::effect_emitters(ships.p4k, &lib, &guid, &name).unwrap_or_default().iter().filter_map(layer).collect();
-    let rank = |l: &Value| (l["kind"] != LIGHT, -l["size"].as_f64().unwrap_or(0.0));
-    out.sort_by(|a, b| {
-        let (a, b) = (rank(a), rank(b));
-        a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
-    });
-    out.truncate(MAX_LAYERS);
-    out
+fn num(v: Option<&Value>) -> f64 {
+    v.and_then(Value::as_f64).unwrap_or(0.0)
 }
 
 fn effect_path<'v>(effect: &'v Value, side: &str) -> Option<&'v str> {
     effect.get(side)?.get("path")?.as_str().filter(|p| p.contains('|'))
 }
 
-/// The muzzle flash of a weapon component: the first effect of its fire actions that is one.
-fn muzzle(ships: &Ships, weapon: &Value) -> Vec<Value> {
-    for (outer, action) in ItemStats::modes(weapon) {
-        for effect in [outer, action].iter().filter_map(|a| a.get("fireEffects").and_then(Value::as_array)).flatten() {
-            let helper = effect.get("helper").and_then(Value::as_str).unwrap_or("").to_lowercase();
-            if effect.get("modifierSource").and_then(Value::as_str) == Some(HEAT_SOURCE) || NOT_MUZZLE.iter().any(|n| helper.contains(n)) {
-                continue;
-            }
-            let Some(path) = effect_path(effect, "thirdPerson").or_else(|| effect_path(effect, "firstPerson")) else { continue };
-            let found = layers(ships, path);
-            if found.iter().any(|l| l["kind"] == LIGHT || l["kind"] == GLOW) {
-                return found;
+fn record(ctx: &Ctx, index: usize) -> Option<Value> {
+    let core = ctx.items.datacore()?;
+    core.record_data(&core.record(index).ok()?, RECORD_DEPTH).ok().map(|v| v.to_json())
+}
+
+/// The record a `["ref", n, guid]` value points at.
+fn follow(ctx: &Ctx, reference: Option<&Value>) -> Option<Value> {
+    record(ctx, ctx.items.guid_record(reference?.get(2)?.as_str()?)?)
+}
+
+/// The record of an item class.
+fn entity(ctx: &Ctx, class: &str) -> Option<Value> {
+    let index = *ctx.items.datacore()?.record_index().get(&format!("{}{class}", crate::ships::RECORD))?.first()?;
+    record(ctx, index)
+}
+
+struct Gather<'a, 'c> {
+    ctx: &'a Ctx<'c>,
+    textures: Textures,
+    read: BTreeMap<String, Vec<Value>>,
+}
+
+impl Gather<'_, '_> {
+    fn effect(&mut self, path: Option<&str>) -> Vec<Value> {
+        let Some(path) = path else { return vec![] };
+        if let Some(e) = self.read.get(path) {
+            return e.clone();
+        }
+        let out = particles::effect(self.ctx.p4k, path, &mut self.textures);
+        self.read.insert(path.to_owned(), out.clone());
+        out
+    }
+
+    /// Several effects as one: the parents of the later ones are moved to their new places.
+    fn joined(&mut self, paths: &[String]) -> Vec<Value> {
+        let mut out: Vec<Value> = vec![];
+        for path in paths {
+            let base = out.len();
+            for mut e in self.effect(Some(path)) {
+                if let Some(p) = e.get("parent").and_then(Value::as_u64) {
+                    e["parent"] = json!(p as usize + base);
+                }
+                out.push(e);
             }
         }
+        out
+    }
+
+    /// The effects of the fire actions of a weapon component whose helper passes, third person then first person.
+    fn fire_effects(&mut self, weapon: &Value, casings: bool) -> (Vec<Value>, Vec<Value>) {
+        for (outer, action) in ItemStats::modes(weapon) {
+            let (mut third, mut first) = (vec![], vec![]);
+            for effect in [outer, action].iter().filter_map(|a| a.get("fireEffects").and_then(Value::as_array)).flatten() {
+                let helper = effect.get("helper").and_then(Value::as_str).unwrap_or("").to_lowercase();
+                let wanted = if casings { helper.contains(SHELL_HELPER) } else { !NOT_MUZZLE.iter().any(|n| helper.contains(n)) };
+                if !wanted || effect.get("modifierSource").and_then(Value::as_str) == Some(HEAT_SOURCE) {
+                    continue;
+                }
+                let (a, b) = (effect_path(effect, "thirdPerson"), effect_path(effect, "firstPerson"));
+                for (list, path) in [(&mut third, a.or(b)), (&mut first, b.or(a))] {
+                    if let Some(path) = path.filter(|p| !list.iter().any(|x: &String| x == p)) {
+                        list.push(path.to_owned());
+                    }
+                }
+            }
+            if !third.is_empty() {
+                return (self.joined(&third), self.joined(&first));
+            }
+        }
+        (vec![], vec![])
+    }
+
+    /// The beam effects of a weapon by what they are for.
+    fn beams(&mut self, weapon: &Value) -> Map<String, Value> {
+        fn walk<'v>(v: &'v Value, out: &mut Vec<&'v Value>) {
+            match v {
+                Value::Object(m) => {
+                    if m.contains_key("beamEffects") {
+                        out.push(v);
+                    }
+                    m.values().for_each(|x| walk(x, out));
+                }
+                Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+                _ => {}
+            }
+        }
+        let mut groups = vec![];
+        walk(weapon, &mut groups);
+        let mut paths: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for group in groups {
+            let hit = group.get("hitEffectName").and_then(Value::as_str).unwrap_or("").to_lowercase();
+            let purpose = BEAM_PURPOSES.iter().find(|(word, _)| hit.contains(word)).map_or("other", |(_, p)| p);
+            let list = paths.entry(purpose).or_default();
+            for effect in group.get("beamEffects").and_then(Value::as_array).into_iter().flatten() {
+                let path = effect_path(effect, "thirdPersonParticleEffect").or_else(|| effect_path(effect, "particleEffect"));
+                if let Some(path) = path.filter(|p| !list.iter().any(|x| x == p)) {
+                    list.push(path.to_owned());
+                }
+            }
+        }
+        paths.into_iter().map(|(purpose, list)| (purpose.to_owned(), Value::Array(self.joined(&list)))).filter(|(_, v)| v.as_array().is_some_and(|a| !a.is_empty())).collect()
+    }
+
+    fn xml(&self, path: &str) -> Option<Element> {
+        let entry = self.ctx.p4k.get(path).or_else(|| self.ctx.p4k.find_path(path.strip_prefix("Data/").unwrap_or(path), &path[path.rfind('.')?..]))?;
+        cryxml::parse(&self.ctx.p4k.read(entry).ok()?).ok()
+    }
+
+    /// The effects of a hit, per surface: the `MaterialEffects` entry of the ammunition's `hitEffect`.
+    fn impacts(&mut self, name: &str) -> Map<String, Value> {
+        let mut out = Map::new();
+        let Some(root) = self.xml(MATERIAL_EFFECTS).filter(|_| !name.is_empty()) else { return out };
+        let mut customs = vec![];
+        root.iter("CustomEffect", &mut customs);
+        let Some(custom) = customs.into_iter().find(|c| c.get("name") == Some(name)) else { return out };
+        for surface in SURFACES {
+            let Some((lib, effect)) = custom.children.iter().find(|g| g.get("name") == Some(surface)).and_then(|g| g.get("fx")?.split_once(':')) else { continue };
+            let Some(library) = self.xml(&format!("{FX_LIBRARIES}{lib}.xml")) else { continue };
+            let mut effects = vec![];
+            library.iter("Effect", &mut effects);
+            let Some(found) = effects.into_iter().find(|e| e.get("name") == Some(effect)) else { continue };
+            fn named(el: &Element) -> Option<String> {
+                Some(el.find("Name")?.text.trim().to_owned()).filter(|t| t.contains('|'))
+            }
+            let mut paths: Vec<String> = found.children.iter().filter(|c| c.tag == "Particle").filter_map(named).collect();
+            // one of a random choice
+            paths.extend(found.children.iter().filter(|c| c.tag == "RandEffect").filter_map(|r| r.children.iter().filter(|c| c.tag == "Particle").find_map(named)));
+            paths.dedup();
+            out.insert(surface.to_owned(), Value::Array(self.joined(&paths)));
+        }
+        out
+    }
+
+    /// The bolt of a `Laser_projectile` material.
+    fn bolt(&self, visual: &Value) -> Option<Value> {
+        let material = visual.pointer("/Material/path").and_then(Value::as_str).filter(|p| !p.is_empty())?;
+        let root = self.xml(&format!("Data/{}", material.replace('\\', "/")))?;
+        let mut found = vec![];
+        root.iter("PublicParams", &mut found);
+        let params = found.into_iter().find(|p| p.get("CoreColor").is_some())?;
+        let number = |k: &str, d: f64| params.get(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(d);
+        let colour = |k: &str| {
+            let mut parts = params.get(k).unwrap_or("").split(',').map(|x| x.trim().parse::<f64>().unwrap_or(0.0));
+            [0; 3].map(|_| parts.next().unwrap_or(0.0))
+        };
+        Some(json!({
+            "core": colour("CoreColor"), "fog": colour("FogColor"), "coreIntensity": number("CoreIntensity", 1.0), "coreFalloff": number("CoreFalloff", 0.0),
+            "fogIntensity": number("FogIntensity", 0.0), "fogPower": number("FogPower", 0.0), "luminance": number("Luminance", 0.5),
+            "capHead": number("CapSize1", 0.2), "capTail": number("CapSize2", 0.2), "tailFade": number("TailFadeExponent", 1.0),
+            "radius": num(visual.get("geometryRadius")), "length": num(visual.get("maxLength")),
+        }))
+    }
+
+    fn ammo(&mut self, class: &str, weapon: &Value) -> Value {
+        let named = |c: &Value| c.pointer("/ammoParamsRecord/2").and_then(Value::as_str).is_some_and(|g| !g.starts_with("00000000"));
+        let container = self.ctx.ships.component(class, AMMO_COMPONENT, RECORD_DEPTH).filter(named).or_else(|| {
+            let magazine = follow(self.ctx, weapon.get("ammoContainerRecord"))?;
+            Some(crate::itemstats::comp(&magazine, AMMO_COMPONENT).clone())
+        });
+        let Some(ammo) = container.and_then(|c| follow(self.ctx, c.get("ammoParamsRecord"))) else { return Value::Null };
+        let visual = ammo.pointer("/projectileParams/visualParams").cloned().unwrap_or(Value::Null);
+        let light = ammo.get("lightPoolParams").map(|l| {
+            let colour = ["r", "g", "b"].map(|k| num(l.pointer(&format!("/diffuseColor/{k}"))));
+            json!({ "color": colour, "radius": num(l.get("radius")), "intensity": num(l.get("diffuseMultiplier")) })
+        });
+        let trail = ammo.pointer("/trailParticles/path").and_then(Value::as_str).filter(|p| p.contains('|')).map(str::to_owned);
+        let explosion = fxlib::find_key(&ammo, "explosionParams").and_then(|x| effect_path(x, "effect")).map(str::to_owned);
+        json!({
+            "speed": num(ammo.get("speed")), "lifetime": num(ammo.get("lifetime")), "light": light, "bolt": self.bolt(&visual),
+            "trail": self.effect(trail.as_deref()), "explosion": self.effect(explosion.as_deref()),
+            "impact": self.impacts(visual.get("hitEffect").and_then(Value::as_str).unwrap_or("")),
+        })
+    }
+
+    /// Where on the weapon (its own space, +Y forward) its shots leave: the muzzle nodes of its model and of what is on it.
+    fn muzzles(&self, class: &str) -> Vec<[f64; 3]> {
+        let ctx = self.ctx;
+        let load = |cls: &str| ctx.weapons.model_path(ctx.p4k, cls).and_then(|p| weaponmodel::load_model(ctx.p4k, ctx.items, &p, None).ok());
+        let mut frames: Vec<(String, Mat)> = load(class).map(|m| m.frames.into_iter().collect()).unwrap_or_default();
+        if let Ok(scene) = weaponmodel::build_scene(ctx, class, &Default::default()) {
+            for row in scene.rows.iter().filter(|r| !r.cls.is_empty()) {
+                let (Some(at), Some(model)) = (row.m, load(&row.cls)) else { continue };
+                frames.extend(model.frames.into_iter().map(|(name, m)| (name, p4k_formats::socpak::compose(&at, &m))));
+            }
+        }
+        muzzle_points(&frames)
+    }
+}
+
+/// The places of the best-named muzzle nodes, each once, in the order of their names.
+fn muzzle_points(frames: &[(String, Mat)]) -> Vec<[f64; 3]> {
+    for word in MUZZLE_NODES {
+        let mut found: Vec<&(String, Mat)> = frames.iter().filter(|(n, _)| n.contains(word)).collect();
+        if found.is_empty() {
+            continue;
+        }
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut out: Vec<[f64; 3]> = vec![];
+        for (_, m) in found {
+            let at = [m[3], m[7], m[11]].map(|v| (v * 1000.0).round() / 1000.0);
+            if !out.contains(&at) && out.len() < MAX_MUZZLES {
+                out.push(at);
+            }
+        }
+        return out;
     }
     vec![]
 }
 
-/// The record a `["ref", n, guid]` value points at.
-fn follow(ships: &Ships, reference: Option<&Value>) -> Option<Value> {
-    let index = ships.items.guid_record(reference?.get(2)?.as_str()?)?;
-    let core = ships.items.datacore()?;
-    core.record_data(&core.record(index).ok()?, RECORD_DEPTH).ok().map(|v| v.to_json())
-}
-
-/// The ammunition of a weapon: its own container, else its default magazine's.
-fn ammo_of(ships: &Ships, class: &str, weapon: &Value) -> Option<Value> {
-    let own = ships.component(class, AMMO_COMPONENT, RECORD_DEPTH);
-    let container = own.or_else(|| {
-        let magazine = follow(ships, weapon.get("ammoContainerRecord"))?;
-        Some(crate::itemstats::comp(&magazine, AMMO_COMPONENT).clone())
-    })?;
-    follow(ships, container.get("ammoParamsRecord"))
-}
-
-/// The tracer of an ammunition: the colour of its light, how thick and how long its mesh is (length 0 when it gives none).
-fn tracer(ammo: &Value) -> Option<Value> {
-    let rgb = ammo.pointer("/lightPoolParams/diffuseColor")?;
-    let color = ["r", "g", "b"].map(|k| rgb.get(k).and_then(Value::as_f64).unwrap_or(0.0));
-    if color.iter().all(|c| *c <= 0.0) {
-        return None;
+/// What `class` shows when it fires or explodes. `textures` are the archive paths the emitters' `tex` numbers name.
+pub fn look(ctx: &Ctx, class: &str) -> Value {
+    let mut g = Gather { ctx, textures: Textures::default(), read: BTreeMap::new() };
+    let weapon = ctx.ships.component(class, WEAPON_COMPONENT, RECORD_DEPTH);
+    let health = ctx.ships.component(class, HEALTH_COMPONENT, RECORD_DEPTH);
+    let blast = health.as_ref().and_then(|h| fxlib::find_key(h, EXPLOSION_KEY)).and_then(|x| effect_path(x, "effect")).map(str::to_owned);
+    // the effects an entity plays by itself: a missile's trail
+    let trail: Vec<String> = entity(ctx, class)
+        .as_ref()
+        .and_then(|e| fxlib::find_key(e, "particleEffects")?.get("tagEffects")?.as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|t| effect_path(t, "particleEffect"))
+        .filter(|p| p.to_lowercase().contains("trail"))
+        .map(str::to_owned)
+        .collect();
+    let mut out = Map::new();
+    if let Some(weapon) = &weapon {
+        let (muzzle, muzzle1) = g.fire_effects(weapon, false);
+        let (shell, _) = g.fire_effects(weapon, true);
+        out.insert("muzzle".into(), Value::Array(muzzle));
+        out.insert("muzzle1".into(), Value::Array(muzzle1));
+        out.insert("shell".into(), Value::Array(shell));
+        out.insert("beams".into(), Value::Object(g.beams(weapon)));
+        out.insert("ammo".into(), g.ammo(class, weapon));
+        out.insert("points".into(), json!(g.muzzles(class)));
     }
-    let visual = ammo.pointer("/projectileParams/visualParams");
-    let size = |k: &str| visual.and_then(|v| v.get(k)).and_then(Value::as_f64).unwrap_or(0.0);
-    Some(json!({ "color": bright(color).map(round), "width": round(size("geometryRadius") * 2.0), "length": round(size("maxLength")) }))
-}
-
-/// The colour of the beam a weapon component's fire actions show.
-fn beam(ships: &Ships, weapon: &Value) -> Option<Value> {
-    let (_, path) = fxlib::beam_effect_paths(weapon).into_iter().next()?;
-    let found = layers(ships, &path);
-    let of = |kind: &str| found.iter().find(|l| l["kind"] == kind);
-    Some(of(GLOW).or_else(|| of(SPARK)).or_else(|| of(LIGHT))?["color"].clone())
-}
-
-/// What `class` shows when it fires or explodes: `{ tracer, muzzle, beam, blast }`; empty or null where the data has nothing.
-pub fn look(ships: &Ships, class: &str) -> Value {
-    let weapon = ships.component(class, WEAPON_COMPONENT, RECORD_DEPTH);
-    let health = ships.component(class, HEALTH_COMPONENT, RECORD_DEPTH);
-    let explosion = health.as_ref().and_then(|h| fxlib::find_key(h, EXPLOSION_KEY)).and_then(|x| effect_path(x, "effect"));
-    json!({
-        "tracer": weapon.as_ref().and_then(|w| ammo_of(ships, class, w)).as_ref().and_then(tracer),
-        "muzzle": weapon.as_ref().map_or_else(Vec::new, |w| muzzle(ships, w)),
-        "beam": weapon.as_ref().and_then(|w| beam(ships, w)),
-        "blast": explosion.map_or_else(Vec::new, |p| layers(ships, p)),
-    })
+    out.insert("blast".into(), Value::Array(g.effect(blast.as_deref())));
+    out.insert("trail".into(), Value::Array(g.joined(&trail)));
+    out.insert("textures".into(), json!(g.textures.paths));
+    Value::Object(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sprite(blend: &str, size: f64, speed: f64) -> Value {
-        json!({"role": "sprite", "blend": blend, "tex": "t", "life": [0.5, 0.0], "count": [3.0, 0.0], "speed": [speed, 0.0],
-               "size": [size, 0.0], "alpha": [2.0, 0.0], "color": [0.2, 0.1, 0.0], "colorAge": [], "sizeAge": [[0.0, 0.25], [1.0, 1.0]]})
+    fn at(x: f64, y: f64) -> Mat {
+        [1.0, 0.0, 0.0, x, 0.0, 1.0, 0.0, y, 0.0, 0.0, 1.0, 0.0]
     }
 
     #[test]
-    fn an_emitter_is_a_spark_a_glow_or_smoke_by_its_blend_and_size() {
-        let kind = |e: &Value| layer(e).map(|l| l["kind"].as_str().unwrap_or("").to_owned());
-        assert_eq!(kind(&sprite("add", 0.01, 3.0)).as_deref(), Some(SPARK));
-        assert_eq!(kind(&sprite("add", 0.5, 3.0)).as_deref(), Some(GLOW));
-        assert_eq!(kind(&sprite("alpha", 0.5, 0.0)).as_deref(), Some(SMOKE));
-        assert_eq!(kind(&sprite("add", 0.0, 0.0)), None);
-        // an additive sprite is its hue at full brightness, smoke keeps its grey
-        let glow = layer(&sprite("add", 0.5, 0.0)).unwrap_or_default();
-        assert_eq!((glow["color"].clone(), glow["alpha"].clone(), glow["grow"].clone()), (json!([1.0, 0.5, 0.0]), json!(1.0), json!(0.25)));
-        assert_eq!(layer(&sprite("alpha", 0.5, 0.0)).unwrap_or_default()["color"], json!([0.2, 0.1, 0.0]));
-    }
-
-    #[test]
-    fn a_tracer_is_the_ammunitions_own_light() {
-        let ammo = json!({"lightPoolParams": {"diffuseColor": {"r": 0.2, "g": 0.4, "b": 0.8}}, "projectileParams": {"visualParams": {"geometryRadius": 0.4, "maxLength": 15.0}}});
-        assert_eq!(tracer(&ammo), Some(json!({"color": [0.25, 0.5, 1.0], "width": 0.8, "length": 15.0})));
-        assert_eq!(tracer(&json!({"lightPoolParams": {"diffuseColor": {"r": 0.0, "g": 0.0, "b": 0.0}}})), None);
+    fn the_best_named_muzzle_nodes_are_the_muzzles() {
+        let frames = [("barrel_01".to_owned(), at(9.0, 9.0)), ("muzzle_out2".to_owned(), at(2.0, 1.0)), ("muzzle_out1".to_owned(), at(1.0, 1.0)), ("muzzle_flash".to_owned(), at(5.0, 5.0))];
+        assert_eq!(muzzle_points(&frames), [[1.0, 1.0, 0.0], [2.0, 1.0, 0.0]]);
+        assert_eq!(muzzle_points(&frames[..1]), [[9.0, 9.0, 0.0]]);
+        assert!(muzzle_points(&[]).is_empty());
     }
 }

@@ -53,7 +53,7 @@ fn matching_close(s: &str) -> Option<usize> {
 }
 
 /// Splits at `sep` outside parentheses.
-fn split_top(s: &str, sep: char) -> Vec<&str> {
+pub(crate) fn split_top(s: &str, sep: char) -> Vec<&str> {
     let (mut out, mut d, mut start) = (vec![], 0i32, 0usize);
     for (i, c) in s.char_indices() {
         match c {

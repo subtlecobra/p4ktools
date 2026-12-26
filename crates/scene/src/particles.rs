@@ -1,0 +1,429 @@
+//! The game's particle effects (`Data/Libs/Particles/*.xml`), read emitter by emitter for a viewer that plays them.
+//!
+//! * CONFIRMED (read in the libraries) an effect is a `<Particles>` element with `<Params>` attributes and nested `<Childs>`;
+//!   values are `base[,Random=r][,EmitterStrength=(keys)][,ParticleAge=(keys)][,DistanceLOD=(keys)]`; a curve key is
+//!   `t=..,v=..` and a part left out of a key is zero; `Inheritance="Parent"` emitters give only what differs from their parent;
+//!   `ExternalRefPath` names another effect.
+//! * INFERRED a component left out of a colour or vector is the one inherited (1 for a colour, 0 for an offset); a value with
+//!   no base is 1 when it carries a random part or a curve.
+//! * NOT READ: normal, flow and specular maps, refraction (heat haze) emitters, sound, camera shake, screen effects, wind,
+//!   collision and decals.
+
+use std::collections::BTreeMap;
+
+use p4k::P4k;
+use p4k_formats::cryxml::{self, Element};
+use p4k_formats::png::png_rgba;
+use serde_json::{json, Map, Value};
+
+use crate::fxlib::{find_effect, parse_node, split_effect_path, split_top, Node};
+use crate::textures::{decode_rgba, DdsTexture};
+
+/// The most emitters one effect is read as (the big beam and explosion effects have a few dozen).
+const MAX_EMITTERS: usize = 64;
+/// External references are followed this deep.
+const MAX_REFS: usize = 3;
+
+/// The textures the effects of one answer use, each given once: a page asks for them by their place in this list.
+#[derive(Default)]
+pub struct Textures {
+    pub paths: Vec<String>,
+}
+
+impl Textures {
+    pub fn index(&mut self, path: &str) -> Option<usize> {
+        let path = path.trim().replace('\\', "/").to_lowercase();
+        if path.is_empty() {
+            return None;
+        }
+        Some(self.paths.iter().position(|p| *p == path).unwrap_or_else(|| {
+            self.paths.push(path);
+            self.paths.len() - 1
+        }))
+    }
+}
+
+fn round(x: f64) -> f64 {
+    (x * 100_000.0).round() / 100_000.0
+}
+
+fn unwrap_parens(s: &str) -> &str {
+    let s = s.trim();
+    s.strip_prefix('(').and_then(|x| x.strip_suffix(')')).unwrap_or(s)
+}
+
+/// The value of `key` among the top-level `key=value` items of a list.
+fn item<'a>(s: &'a str, key: &str) -> Option<&'a str> {
+    split_top(unwrap_parens(s), ',').into_iter().find_map(|i| i.trim().strip_prefix(key)?.trim_start().strip_prefix('='))
+}
+
+/// The first item of a list that has no name: the base of a value.
+fn bare(s: &str) -> Option<&str> {
+    split_top(s, ',').first().copied().filter(|i| !i.contains('=') && !i.trim().is_empty())
+}
+
+fn number(s: &str) -> Option<f64> {
+    s.trim().parse().ok()
+}
+
+/// The keys `(t, v...)` of a curve. A part left out of a key is zero; `dim` is 1 or 3.
+fn curve(s: &str, dim: usize) -> Vec<Vec<f64>> {
+    split_top(unwrap_parens(s), ';')
+        .into_iter()
+        .map(|key| {
+            let t = item(key, "t").and_then(number).unwrap_or(0.0);
+            let v = item(key, "v");
+            let mut out = vec![round(t)];
+            if dim == 1 {
+                out.push(round(v.and_then(number).unwrap_or(0.0)));
+            } else {
+                for axis in ["x", "y", "z"] {
+                    out.push(round(v.and_then(|v| item(v, axis)).and_then(number).unwrap_or(0.0)));
+                }
+            }
+            out
+        })
+        .collect()
+}
+
+/// A value: `{v: base, r: random, s: emitter strength curve, a: particle age curve, d: distance curve}`, parts left out
+/// when the text has none. `default` is the base when nothing is said at all.
+fn value(text: Option<&str>, default: f64) -> Value {
+    let Some(text) = text else { return json!({ "v": default }) };
+    let curved = ["Random", "EmitterStrength", "ParticleAge", "DistanceLOD"].iter().any(|k| item(text, k).is_some());
+    let mut out = Map::new();
+    out.insert("v".into(), json!(round(bare(text).and_then(number).unwrap_or(if curved { 1.0 } else { default }))));
+    if let Some(r) = item(text, "Random").and_then(number) {
+        out.insert("r".into(), json!(round(r)));
+    }
+    for (key, name) in [("EmitterStrength", "s"), ("ParticleAge", "a"), ("DistanceLOD", "d")] {
+        if let Some(c) = item(text, key) {
+            out.insert(name.into(), json!(curve(c, 1)));
+        }
+    }
+    Value::Object(out)
+}
+
+/// `x=..,y=..,z=..` with a part left out taken from `default`.
+fn vector(text: Option<&str>, default: [f64; 3]) -> [f64; 3] {
+    let Some(text) = text else { return default };
+    // the base comes first, curves (which have their own x, y and z) after it
+    let head = split_top(text, ',').into_iter().take_while(|i| !i.contains("ParticleAge") && !i.contains("EmitterStrength")).collect::<Vec<_>>().join(",");
+    let head = unwrap_parens(&head).to_owned();
+    ["x", "y", "z"].iter().enumerate().map(|(i, a)| item(&head, a).and_then(number).map_or(default[i], round)).collect::<Vec<_>>().try_into().unwrap_or(default)
+}
+
+/// `Scale=(Min=..,Max=..)` of an `AlphaClip`.
+fn range(text: &str, key: &str, default: [f64; 2]) -> [f64; 2] {
+    let Some(r) = item(text, key) else { return default };
+    // a part left out is the one of the default
+    [item(r, "Min").and_then(number).unwrap_or(default[0]), item(r, "Max").and_then(number).unwrap_or(default[1])]
+}
+
+/// The attributes of an emitter after inheritance.
+type Params = BTreeMap<String, String>;
+
+fn params_of(el: &Element) -> Params {
+    el.find("Params").map(|p| p.attrs.iter().cloned().collect()).unwrap_or_default()
+}
+
+/// One emitter as the page plays it, or None for what shows nothing of its own (no sprite, light or mesh).
+fn drawn(p: &Params, textures: &mut Textures) -> Map<String, Value> {
+    let get = |k: &str| p.get(k).map(String::as_str);
+    let yes = |k: &str| get(k).is_some_and(|v| v == "true" || v.starts_with("true,"));
+    let val = |k: &str, d: f64| value(get(k), d);
+    let mut out = Map::new();
+    let mut put = |k: &str, v: Value| {
+        out.insert(k.to_owned(), v);
+    };
+
+    let texture = get("Texture").unwrap_or("").trim();
+    let refraction = get("Refraction").is_some() || get("Material").is_some_and(|m| m.to_lowercase().contains("refraction"));
+    if !texture.is_empty() && !refraction {
+        put("tex", json!(textures.index(texture)));
+    }
+    if let Some(g) = get("Geometry").filter(|g| !g.is_empty()) {
+        put("geometry", json!(g.to_lowercase()));
+    }
+    put("blend", json!(match get("BlendType") {
+        Some("Additive") => "add",
+        Some("Opaque") => "opaque",
+        _ => "alpha",
+    }));
+    put("continuous", json!(get("Continuous") != Some("false")));
+    put("count", val("Count", 1.0));
+    put("life", val("ParticleLifeTime", 1.0));
+    put("emitterLife", val("EmitterLifeTime", 0.0));
+    put("delay", val("SpawnDelay", 0.0));
+    put("pulse", val("PulsePeriod", 0.0));
+    put("prob", val("SpawnProbability", 1.0));
+    put("perDist", val("EmitPerDistance", 0.0));
+    if let Some(s) = get("Spawn") {
+        put("spawn", json!(match s {
+            "AtParentDeath" => "death",
+            "AtParentCollide" => "collide",
+            _ => "birth",
+        }));
+    }
+    put("size", val("Size", 1.0));
+    put("aspect", val("Aspect", 1.0));
+    put("stretch", val("VelocityStretch", 0.0));
+    put("alpha", val("Alpha", 1.0));
+    put("speed", val("Speed", 0.0));
+    let drag = get("Drag").or_else(|| get("AirResistance"));
+    put("drag", value(drag, 0.0));
+    put("gravity", val("GravityScale", 0.0));
+    put("inherit", val("InheritVelocity", 0.0));
+    put("accel", json!(vector(get("Acceleration"), [0.0; 3])));
+    put("offset", json!(vector(get("PositionOffset"), [0.0; 3])));
+    put("emission", json!(vector(get("EmissionSize"), [0.0; 3])));
+    put("angle", val("EmitAngle", 0.0));
+    put("spread", val("VerticalSpread", 0.0));
+    put("focus", val("FocusAngle", 0.0));
+    put("angles", json!(vector(get("InitAngles"), [0.0; 3])));
+    put("randomAngles", json!(vector(get("RandomAngles"), [0.0; 3])));
+    put("spin", json!(vector(get("RotationRate"), [0.0; 3])));
+    put("randomSpin", json!(vector(get("RandomRotationRate"), [0.0; 3])));
+
+    let colour = get("Color");
+    put("color", json!(vector(colour, [1.0; 3])));
+    if let Some(c) = colour.and_then(|c| item(c, "ParticleAge")) {
+        put("colorAge", json!(curve(c, 3)));
+    }
+    put("emissive", val("EmissiveLighting", 0.0));
+    put("diffuse", val("DiffuseLighting", 1.0));
+
+    let facing = match get("Facing") {
+        Some("Free") => "free",
+        Some("Velocity") => "velocity",
+        Some("CameraX") => "x",
+        Some("CameraY") => "y",
+        Some("CameraZ") => "z",
+        Some("Decal") => "decal",
+        _ => "camera",
+    };
+    put("facing", json!(facing));
+    put("orient", json!(yes("OrientToVelocity") || yes("OrientToInitialVelocity")));
+    if let Some(c) = get("FacingSetup").and_then(|f| item(f, "SideSpriteCutAngle")).and_then(number) {
+        put("cut", json!(c));
+    }
+    put("moves", json!(yes("MoveRelativeEmitter")));
+    put("flipU", json!(yes("RandomFlipU")));
+    put("flipV", json!(yes("RandomFlipV")));
+
+    // two spellings of a flipbook: `TextureAnimation` and `TextureTiling`
+    let anim = get("TextureAnimation").map(parse_node).unwrap_or_default();
+    let tiling = get("TextureTiling").map(parse_node).unwrap_or_default();
+    let num = |n: &Node, k: &str| n.get(k).and_then(Node::num);
+    let flag = |n: &Node, k: &str| n.get(k).and_then(Node::text) == Some("true");
+    let grid = [num(&anim, "NumFramesU").or_else(|| num(&tiling, "TilesX")).unwrap_or(1.0).max(1.0), num(&anim, "NumFramesV").or_else(|| num(&tiling, "TilesY")).unwrap_or(1.0).max(1.0)];
+    put("grid", json!(grid));
+    let frames = num(&tiling, "AnimFramesCount").unwrap_or(if anim.get("NumFramesU").is_some() { grid[0] * grid[1] } else { 1.0 });
+    put("frames", json!(frames.min(grid[0] * grid[1]).max(1.0)));
+    put("frameBlend", json!(flag(&anim, "FrameBlend") || flag(&tiling, "AnimBlend")));
+    put("loop", json!(flag(&anim, "Loop")));
+    put("animRate", json!(if anim.get("LifetimeRate").and_then(Node::text) == Some("false") { num(&anim, "AnimRate").unwrap_or(0.0) } else { 0.0 }));
+    put("lifeRate", json!(anim.get("LifetimeRate").and_then(Node::text) != Some("false")));
+    // where the animation starts: a random frame of this many from the first
+    put("firstFrames", json!(num(&anim, "FirstFrameIntervalEnd").unwrap_or(0.0)));
+    let variants = num(&tiling, "VariantCount").unwrap_or(0.0);
+    put("variants", json!(variants));
+
+    if let Some(c) = get("AlphaClip") {
+        put("clip", json!({ "scale": range(c, "Scale", [1.0, 1.0]), "min": range(c, "SourceMin", [0.0, 0.0]), "width": range(c, "SourceWidth", [1.0, 1.0]) }));
+    }
+    if get("AlphaErosion").is_some() {
+        put("erosion", val("AlphaErosion", 0.0));
+    }
+    if let Some(h) = get("HeatGradientTexture").filter(|h| !h.is_empty()) {
+        put("heat", json!({ "tex": textures.index(h), "max": value(get("HeatMax"), 1.0) }));
+    }
+    for (key, name) in [("CameraMinDistance", "camMin"), ("CameraMaxDistance", "camMax"), ("MinPixels", "minPx"), ("MaxPixels", "maxPx"), ("MaxDistanceLOD", "lod")] {
+        if let Some(v) = get(key).and_then(bare).and_then(number) {
+            put(name, json!(v));
+        }
+    }
+    if let Some(l) = get("LightSource") {
+        if let Some(radius) = item(l, "Radius") {
+            put("light", json!({ "radius": value(Some(unwrap_parens(radius)), 0.0), "intensity": value(item(l, "Intensity").map(unwrap_parens), 1.0) }));
+        }
+    }
+    if let Some(s) = get("SplineGuided") {
+        let noise = item(s, "SplineNoise");
+        let amp = noise.and_then(|n| item(n, "Amplitude")).map(|a| vector(Some(unwrap_parens(a)), [0.0; 3]));
+        let wave = noise.and_then(|n| item(n, "SpatialWavelength")).map(|a| vector(Some(unwrap_parens(a)), [0.0; 3]));
+        if !s.starts_with("false") {
+            put("spline", json!({ "amp": amp, "wave": wave }));
+        }
+    }
+    let segments = value(get("NumTrailSegments"), 0.0);
+    if segments["v"].as_f64().unwrap_or(0.0) > 1.0 || yes("Connection") || yes("Ribbon") {
+        put("trail", json!({ "segments": segments, "time": value(get("TrailTime"), 0.0), "connected": yes("Connection") || yes("Ribbon") }));
+    }
+    if let Some(f) = get("Flare").filter(|f| !f.is_empty()) {
+        put("flare", json!(f));
+    }
+    out
+}
+
+struct Reader<'a, 'b> {
+    p4k: &'a P4k,
+    textures: &'b mut Textures,
+    libraries: BTreeMap<String, Option<Element>>,
+    out: Vec<Value>,
+}
+
+impl Reader<'_, '_> {
+    fn library(&mut self, lib: &str) -> Option<&Element> {
+        if !self.libraries.contains_key(lib) {
+            let rel = format!("Libs/Particles/{lib}.xml");
+            let read = self.p4k.get(&format!("Data/{rel}")).or_else(|| self.p4k.find_path(&rel, ".xml")).and_then(|e| cryxml::parse(&self.p4k.read(e).ok()?).ok());
+            self.libraries.insert(lib.to_owned(), read);
+        }
+        self.libraries.get(lib)?.as_ref()
+    }
+
+    /// The emitter `el` and everything under it; `parent` is its place in the list.
+    fn walk(&mut self, el: &Element, inherited: &Params, parent: Option<usize>, refs: usize) {
+        if self.out.len() >= MAX_EMITTERS {
+            return;
+        }
+        let own = params_of(el);
+        if own.get("Enabled").is_some_and(|e| e == "false") {
+            return;
+        }
+        let mut params = if own.get("Inheritance").is_some_and(|i| i == "Parent") { inherited.clone() } else { Params::new() };
+        // an effect that is another one by name: that one's parameters under its own, and its children
+        let external = own.get("ExternalRefPath").filter(|_| refs < MAX_REFS).and_then(|p| split_effect_path(p));
+        let mut other = None;
+        if let Some((guid, lib, name)) = external {
+            if let Some(found) = self.library(&lib).and_then(|root| find_effect(root, &guid, &name)).cloned() {
+                params.extend(params_of(&found));
+                other = Some(found);
+            }
+        }
+        // what a parent is spawned by is its own, not its children's
+        if own.get("Inheritance").is_some_and(|i| i == "Parent") {
+            params.remove("Spawn");
+        }
+        params.extend(own);
+        // an emitter with no parameters of its own only groups
+        let at = if el.find("Params").is_some() {
+            let mut e = drawn(&params, self.textures);
+            e.insert("name".into(), json!(el.get("Name").unwrap_or("")));
+            if let Some(parent) = parent {
+                e.insert("parent".into(), json!(parent));
+            }
+            self.out.push(Value::Object(e));
+            Some(self.out.len() - 1)
+        } else {
+            parent
+        };
+        let children = |el: &Element| el.find("Childs").map(|c| c.children.iter().filter(|c| c.tag == "Particles").cloned().collect::<Vec<_>>()).unwrap_or_default();
+        for child in children(el) {
+            self.walk(&child, &params, at, refs);
+        }
+        for child in other.as_ref().map(children).unwrap_or_default() {
+            self.walk(&child, &params, at, refs + 1);
+        }
+    }
+}
+
+/// The emitters of an effect (`guid|Dir/Lib.name`), parents before children; empty when it cannot be read.
+pub fn effect(p4k: &P4k, path: &str, textures: &mut Textures) -> Vec<Value> {
+    let Some((guid, lib, name)) = split_effect_path(path) else { return vec![] };
+    let mut reader = Reader { p4k, textures, libraries: BTreeMap::new(), out: vec![] };
+    let Some(root) = reader.library(&lib).and_then(|l| find_effect(l, &guid, &name)).cloned() else { return vec![] };
+    reader.walk(&root, &Params::new(), None, 0);
+    reader.out
+}
+
+/// The side of the square pictures `picture` gives, so a viewer can hold them as the layers of one texture array. A
+/// flipbook sheet keeps its grid: the frames are told by shares of the picture.
+pub const PICTURE_SIDE: usize = 512;
+
+/// A square picture resampled to `side` pixels (bilinear), from `w` by `h` pixels of RGBA.
+fn resampled(rgba: &[u8], w: usize, h: usize, side: usize) -> Vec<u8> {
+    let at = |x: usize, y: usize, c: usize| f32::from(rgba[(y * w + x) * 4 + c]);
+    // where a pixel of the new picture falls among the old ones
+    let place = |i: usize, from: usize| {
+        let p = ((i as f32 + 0.5) * from as f32 / side as f32 - 0.5).clamp(0.0, (from - 1) as f32);
+        (p.floor() as usize, (p.floor() as usize + 1).min(from - 1), p.fract())
+    };
+    let mut out = vec![0; side * side * 4];
+    for y in 0..side {
+        let (y0, y1, fy) = place(y, h);
+        for x in 0..side {
+            let (x0, x1, fx) = place(x, w);
+            for c in 0..4 {
+                let top = at(x0, y0, c) * (1.0 - fx) + at(x1, y0, c) * fx;
+                let low = at(x0, y1, c) * (1.0 - fx) + at(x1, y1, c) * fx;
+                out[(y * side + x) * 4 + c] = (top * (1.0 - fy) + low * fy).round() as u8;
+            }
+        }
+    }
+    out
+}
+
+/// A texture of an effect (its archive path as `Textures` holds it) as a PNG of `PICTURE_SIDE` pixels a side.
+pub fn picture(p4k: &P4k, path: &str) -> Option<Vec<u8>> {
+    let base = path.strip_suffix(".tif").or_else(|| path.strip_suffix(".dds")).unwrap_or(path);
+    let entry = p4k.find_path(&format!("{base}.dds"), ".dds")?;
+    let texture = DdsTexture::new(p4k, entry, false).ok()?;
+    // the mip of that size, or the smallest one there is above it
+    let (w, h, rgba) = decode_rgba(&texture, PICTURE_SIDE).or_else(|| decode_rgba(&texture, usize::MAX))?;
+    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
+        return None;
+    }
+    Some(png_rgba(PICTURE_SIDE as u32, PICTURE_SIDE as u32, &resampled(&rgba, w, h, PICTURE_SIDE)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_is_resampled_to_the_side_asked_for() {
+        let out = resampled(&[0, 0, 0, 0, 200, 0, 0, 255], 2, 1, 4);
+        assert_eq!(out.len(), 64);
+        assert_eq!(&out[..4], [0, 0, 0, 0]);
+        assert_eq!(&out[12..16], [200, 0, 0, 255]);
+        assert_eq!(&out[4..8], [50, 0, 0, 64]);
+    }
+
+    #[test]
+    fn a_part_left_out_of_a_curve_key_is_zero() {
+        assert_eq!(curve("(;t=0.5,v=1;t=1)", 1), vec![vec![0.0, 0.0], vec![0.5, 1.0], vec![1.0, 0.0]]);
+        assert_eq!(curve("(t=0.25,v=(x=1,z=0.5);t=1)", 3), vec![vec![0.25, 1.0, 0.0, 0.5], vec![1.0, 0.0, 0.0, 0.0]]);
+    }
+
+    #[test]
+    fn a_value_has_its_base_random_part_and_curves() {
+        let v = value(Some("0.5,Random=0.2,ParticleAge=(v=1;t=1),DistanceLOD=(v=1;t=1,v=0.3)"), 0.0);
+        assert_eq!((v["v"].clone(), v["r"].clone(), v["a"].clone(), v["d"][1][1].clone()), (json!(0.5), json!(0.2), json!([[0.0, 1.0], [1.0, 0.0]]), json!(0.3)));
+        // no base: 1 where there is something to scale, else what the caller says
+        assert_eq!(value(Some("Random=0.4"), 0.0)["v"], json!(1.0));
+        assert_eq!(value(Some(""), 0.0)["v"], json!(0.0));
+    }
+
+    #[test]
+    fn a_colour_takes_the_parts_it_leaves_out_from_the_default() {
+        assert_eq!(vector(Some("(y=0.5,z=0.25),ParticleAge=(t=0.1,v=(x=0.2,y=1,z=1))"), [1.0; 3]), [1.0, 0.5, 0.25]);
+        assert_eq!(vector(Some("y=-0.1"), [0.0; 3]), [0.0, -0.1, 0.0]);
+        assert_eq!(vector(Some("ParticleAge=(t=0.1,v=(x=0.2,y=1,z=1))"), [1.0; 3]), [1.0; 3]);
+    }
+
+    #[test]
+    fn an_emitter_is_read_with_its_flipbook_and_light() {
+        let p: Params = [("Texture", "A/B.tif"), ("Continuous", "false"), ("BlendType", "Additive"), ("TextureAnimation", "NumFramesU=5,NumFramesV=4,FrameBlend=true"), ("LightSource", "Radius=(6,Random=0.25),Intensity=(0.1,ParticleAge=(v=1;t=1))")]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect();
+        let mut textures = Textures::default();
+        let e = drawn(&p, &mut textures);
+        assert_eq!((e["tex"].clone(), e["grid"].clone(), e["frames"].clone()), (json!(0), json!([5.0, 4.0]), json!(20.0)));
+        assert_eq!((e["blend"].clone(), e["continuous"].clone(), e["frameBlend"].clone()), (json!("add"), json!(false), json!(true)));
+        assert_eq!((e["light"]["radius"]["v"].clone(), e["light"]["intensity"]["v"].clone()), (json!(6.0), json!(0.1)));
+        assert_eq!(textures.paths, ["a/b.tif"]);
+    }
+}
