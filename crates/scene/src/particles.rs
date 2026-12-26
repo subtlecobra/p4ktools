@@ -7,7 +7,7 @@
 //! * INFERRED a component left out of a colour or vector is the one inherited (1 for a colour, 0 for an offset); a value with
 //!   no base is 1 when it carries a random part or a curve.
 //! * NOT READ: normal, flow and specular maps, refraction (heat haze) emitters, sound, camera shake, screen effects, wind,
-//!   collision and decals.
+//!   collision and decal materials.
 
 use std::collections::BTreeMap;
 
@@ -107,8 +107,8 @@ fn value(text: Option<&str>, default: f64) -> Value {
 /// `x=..,y=..,z=..` with a part left out taken from `default`.
 fn vector(text: Option<&str>, default: [f64; 3]) -> [f64; 3] {
     let Some(text) = text else { return default };
-    // the base comes first, curves (which have their own x, y and z) after it
-    let head = split_top(text, ',').into_iter().take_while(|i| !i.contains("ParticleAge") && !i.contains("EmitterStrength")).collect::<Vec<_>>().join(",");
+    // the base comes first, as parts or as a group of them; curves (with their own x, y and z) and tints after it
+    let head = split_top(text, ',').into_iter().take_while(|i| i.trim_start().starts_with('(') || ["x=", "y=", "z="].iter().any(|a| i.trim_start().starts_with(a))).collect::<Vec<_>>().join(",");
     let head = unwrap_parens(&head).to_owned();
     ["x", "y", "z"].iter().enumerate().map(|(i, a)| item(&head, a).and_then(number).map_or(default[i], round)).collect::<Vec<_>>().try_into().unwrap_or(default)
 }
@@ -142,7 +142,7 @@ fn drawn(p: &Params, textures: &mut Textures) -> Map<String, Value> {
     if !texture.is_empty() && !refraction {
         put("tex", json!(textures.index(texture)));
     }
-    if let Some(g) = get("Geometry").filter(|g| !g.is_empty()) {
+    if let Some(g) = get("Geometry").filter(|g| !g.is_empty() && !refraction) {
         put("geometry", json!(g.to_lowercase()));
     }
     put("blend", json!(match get("BlendType") {
@@ -177,6 +177,9 @@ fn drawn(p: &Params, textures: &mut Textures) -> Map<String, Value> {
     put("accel", json!(vector(get("Acceleration"), [0.0; 3])));
     put("offset", json!(vector(get("PositionOffset"), [0.0; 3])));
     put("emission", json!(vector(get("EmissionSize"), [0.0; 3])));
+    // a rounded emission volume, and particles that leave from the middle of it
+    put("round", json!(get("EmissionRoundness").and_then(bare).and_then(number).unwrap_or(0.0)));
+    put("outward", json!(yes("EmitOffsetDir") || yes("VelDirFromShape")));
     put("angle", val("EmitAngle", 0.0));
     put("spread", val("VerticalSpread", 0.0));
     put("focus", val("FocusAngle", 0.0));
@@ -236,7 +239,8 @@ fn drawn(p: &Params, textures: &mut Textures) -> Map<String, Value> {
         put("erosion", val("AlphaErosion", 0.0));
     }
     if let Some(h) = get("HeatGradientTexture").filter(|h| !h.is_empty()) {
-        put("heat", json!({ "tex": textures.index(h), "max": value(get("HeatMax"), 1.0) }));
+        // a fire sheet's red shades its smoke and its green is the heat that glows
+        put("heat", json!({ "tex": textures.index(h), "max": value(get("HeatMax"), 1.0), "ao": yes("AOHeatMap") }));
     }
     for (key, name) in [("CameraMinDistance", "camMin"), ("CameraMaxDistance", "camMax"), ("MinPixels", "minPx"), ("MaxPixels", "maxPx"), ("MaxDistanceLOD", "lod")] {
         if let Some(v) = get(key).and_then(bare).and_then(number) {
@@ -289,7 +293,10 @@ impl Reader<'_, '_> {
             return;
         }
         let own = params_of(el);
-        if own.get("Enabled").is_some_and(|e| e == "false") {
+        // a disabled emitter shows nothing. INFERRED: the effect the data names is not itself nothing for that, so under a
+        // disabled root its children play.
+        let disabled = own.get("Enabled").is_some_and(|e| e == "false");
+        if disabled && !(parent.is_none() && refs == 0 && el.find("Childs").is_some()) {
             return;
         }
         let mut params = if own.get("Inheritance").is_some_and(|i| i == "Parent") { inherited.clone() } else { Params::new() };
@@ -308,7 +315,7 @@ impl Reader<'_, '_> {
         }
         params.extend(own);
         // an emitter with no parameters of its own only groups
-        let at = if el.find("Params").is_some() {
+        let at = if el.find("Params").is_some() && !disabled {
             let mut e = drawn(&params, self.textures);
             e.insert("name".into(), json!(el.get("Name").unwrap_or("")));
             if let Some(parent) = parent {
@@ -410,6 +417,7 @@ mod tests {
     fn a_colour_takes_the_parts_it_leaves_out_from_the_default() {
         assert_eq!(vector(Some("(y=0.5,z=0.25),ParticleAge=(t=0.1,v=(x=0.2,y=1,z=1))"), [1.0; 3]), [1.0, 0.5, 0.25]);
         assert_eq!(vector(Some("y=-0.1"), [0.0; 3]), [0.0, -0.1, 0.0]);
+        assert_eq!(vector(Some("(x=0.4,y=0.4,z=0.4),ExternalTinting=(0.3,Random=0.2)"), [1.0; 3]), [0.4; 3]);
         assert_eq!(vector(Some("ParticleAge=(t=0.1,v=(x=0.2,y=1,z=1))"), [1.0; 3]), [1.0; 3]);
     }
 

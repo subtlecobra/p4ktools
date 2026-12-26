@@ -1,10 +1,12 @@
 //! What the game shows when a weapon fires or something explodes, gathered for one class: the particle effects (see
 //! `particles`), the bolt of its ammunition, the lights and where on the model the shots leave.
 //!
+//! * CONFIRMED  a blast is an `ExplosionParams` (of the entity, its destruction or the ammunition) that names an effect or a
+//!   `MaterialEffects` entry, whose effects differ by the surface; a vehicle's `Destroy` damage group names a damage effect.
 //! * CONFIRMED  a gun's fire actions name their effects (`fireEffects`), third and first person, and its beam effects
 //!   (`beamEffects`); the ammunition names a trail (`trailParticles`), an impact (`hitEffect`, a `MaterialEffects` entry that
-//!   names an effect per surface), an explosion and a bolt material (`Laser_projectile` shader parameters); a missile names its
-//!   explosion in `DeathExplosionParams` and its trail in its entity effects; weapon models carry `muzzle` nodes.
+//!   names an effect per surface) and a bolt material (`Laser_projectile` shader parameters); a missile names its trail in its
+//!   entity effects; weapon models carry `muzzle` nodes.
 //! * INFERRED   the muzzle effect is made of the effects of the first fire action that are not driven by heat, not a casing
 //!   and not a vent; a beam's purpose is told by its `hitEffectName`.
 
@@ -20,8 +22,12 @@ use crate::weaponmodel::{self, Ctx, Mat};
 
 const WEAPON_COMPONENT: &str = "SCItemWeaponComponentParams";
 const AMMO_COMPONENT: &str = "SAmmoContainerComponentParams";
-const HEALTH_COMPONENT: &str = "SHealthComponentParams";
-const EXPLOSION_KEY: &str = "DeathExplosionParams";
+const VEHICLE_COMPONENT: &str = "VehicleComponentParams";
+const EXPLOSION_STRUCT: &str = "ExplosionParams";
+/// The parameters of the explosion of a thing that is destroyed, as against one that goes off.
+const DEATH_KEY: &str = "DeathExplosionParams";
+/// The damage group of a vehicle that plays as the whole of it is destroyed.
+const DESTROY_GROUP: &str = "Destroy";
 const RECORD_DEPTH: usize = 14;
 const MATERIAL_EFFECTS: &str = "Data/Libs/MaterialEffects/MaterialEffects.xml";
 const FX_LIBRARIES: &str = "Data/Libs/MaterialEffects/FXLibs/";
@@ -32,6 +38,9 @@ const NOT_MUZZLE: [&str; 3] = ["shell", "vent", "hole"];
 const SHELL_HELPER: &str = "shell";
 /// The surfaces whose impacts are sent: what a shot most often ends on, and a body.
 const SURFACES: [&str; 4] = ["default", "metal", "concrete", "flesh_human"];
+/// The surfaces a blast's material effect is read for, the first it names: a built one (ships, stations) and the ground.
+const HARD: [&str; 3] = ["metal", "default", "concrete"];
+const GROUND: [&str; 6] = ["soil", "rock", "sand", "gravel", "default", "metal"];
 /// The node names of a muzzle, the best first.
 const MUZZLE_NODES: [&str; 4] = ["muzzle_out", "muzzle_flash", "muzzle", "barrel_0"];
 /// The most muzzle points of one weapon.
@@ -155,19 +164,119 @@ impl Gather<'_, '_> {
         cryxml::parse(&self.ctx.p4k.read(entry).ok()?).ok()
     }
 
+    /// The effect a `MaterialEffects` entry names for a surface.
+    fn surface_effect(&self, root: &Element, name: &str, surface: &str) -> Option<Element> {
+        let mut customs = vec![];
+        root.iter("CustomEffect", &mut customs);
+        let custom = customs.into_iter().find(|c| c.get("name") == Some(name))?;
+        let (lib, effect) = custom.children.iter().find(|g| g.get("name") == Some(surface)).and_then(|g| g.get("fx")?.split_once(':'))?;
+        let library = self.xml(&format!("{FX_LIBRARIES}{lib}.xml"))?;
+        let mut effects = vec![];
+        library.iter("Effect", &mut effects);
+        effects.into_iter().find(|e| e.get("name") == Some(effect)).cloned()
+    }
+
+    /// One effect of a blast as the page takes it, with how large the data says it is.
+    fn part(&mut self, path: &str, size: &Map<String, Value>) -> Option<Value> {
+        let fx = self.effect(Some(path));
+        if fx.is_empty() {
+            return None;
+        }
+        let mut out = size.clone();
+        out.insert("fx".into(), Value::Array(fx));
+        Some(Value::Object(out))
+    }
+
+    /// What a blast plays on the first of `surfaces` its material effect names: parts that play together, each a list to
+    /// pick one of.
+    fn material(&mut self, name: &str, surfaces: &[&str]) -> Vec<Value> {
+        let Some(root) = self.xml(MATERIAL_EFFECTS).filter(|_| !name.is_empty()) else { return vec![] };
+        let Some(found) = surfaces.iter().find_map(|s| self.surface_effect(&root, name, s)) else { return vec![] };
+        let mut out = vec![];
+        for child in &found.children {
+            let among: Vec<&Element> = match child.tag.as_str() {
+                "Particle" => vec![child],
+                "RandEffect" => child.children.iter().filter(|c| c.tag == "Particle").collect(),
+                _ => continue,
+            };
+            let choice: Vec<Value> = among
+                .into_iter()
+                .filter_map(|p| {
+                    let named = p.find("Name")?;
+                    let number = |k: &str| named.get(k).and_then(|v| v.parse::<f64>().ok());
+                    let mut size = Map::new();
+                    if let Some(s) = number("scale") {
+                        size.insert("scale".into(), json!(s));
+                    }
+                    if let (Some(min), Some(max)) = (number("minscale"), number("maxscale")) {
+                        size.insert("far".into(), json!([min, max, number("maxscaledist").unwrap_or(0.0)]));
+                    }
+                    let path = named.text.trim();
+                    self.part(path, &size).filter(|_| path.contains('|'))
+                })
+                .collect();
+            if !choice.is_empty() {
+                out.push(Value::Array(choice));
+            }
+        }
+        out
+    }
+
+    /// A blast by an `ExplosionParams`: the effect it names itself and those of its material effect, for both kinds of surface.
+    fn explosion(&mut self, params: &Value, death: bool) -> Option<Value> {
+        let mut direct = vec![];
+        if let Some(path) = effect_path(params, "effect").map(str::to_owned) {
+            let mut size = Map::new();
+            size.insert("scale".into(), json!(params.get("effectScale").and_then(Value::as_f64).unwrap_or(1.0)));
+            if params.get("useRandomScale").and_then(Value::as_bool) == Some(true) {
+                size.insert("random".into(), json!([num(params.get("effectScaleMin")), num(params.get("effectScaleMax"))]));
+            }
+            direct.extend(self.part(&path, &size).map(|p| json!([p])));
+        }
+        let custom = params.get("customMaterialEffect").and_then(Value::as_str).unwrap_or("").to_owned();
+        let [hard, ground] = [&HARD[..], &GROUND[..]].map(|surfaces| [direct.clone(), self.material(&custom, surfaces)].concat());
+        (!hard.is_empty() || !ground.is_empty()).then(|| json!({ "radius": num(params.get("maxRadius")), "death": death, "hard": hard, "ground": ground }))
+    }
+
+    /// The blasts of every `ExplosionParams` of a record.
+    fn explosions(&mut self, record: &Value) -> Vec<Value> {
+        let mut found = vec![];
+        explosion_params(record, false, &mut found);
+        let mut out: Vec<Value> = vec![];
+        for (params, death) in found {
+            if let Some(blast) = self.explosion(params, death).filter(|b| !out.contains(b)) {
+                out.push(blast);
+            }
+        }
+        out
+    }
+
+    /// What plays as a vehicle is destroyed: the damage effect its `Destroy` group names, and the radius of its explosion.
+    fn wreck(&mut self, class: &str) -> Option<Value> {
+        let vehicle = self.ctx.ships.component(class, VEHICLE_COMPONENT, 1)?;
+        let definition = vehicle.get("vehicleDefinition").and_then(Value::as_str).filter(|p| !p.is_empty())?;
+        let root = self.xml(&format!("Data/{definition}"))?;
+        let (name, radius) = destroy_group(&root)?;
+        let mut effects = vec![];
+        root.iter("DamageEffect", &mut effects);
+        let damage = effects.into_iter().find(|e| e.get("name") == Some(name.as_str()))?;
+        let mut size = Map::new();
+        if let Some(s) = damage.get("scaleMax").and_then(|v| v.parse::<f64>().ok()) {
+            size.insert("scale".into(), json!(s));
+        }
+        // some vehicles name the effect without its identifier
+        let named = damage.get("effect")?;
+        let path = if named.contains('|') { named.to_owned() } else { format!("|{named}") };
+        let part = json!([[self.part(&path, &size)?]]);
+        Some(json!({ "radius": radius, "death": true, "hard": part, "ground": part }))
+    }
+
     /// The effects of a hit, per surface: the `MaterialEffects` entry of the ammunition's `hitEffect`.
     fn impacts(&mut self, name: &str) -> Map<String, Value> {
         let mut out = Map::new();
         let Some(root) = self.xml(MATERIAL_EFFECTS).filter(|_| !name.is_empty()) else { return out };
-        let mut customs = vec![];
-        root.iter("CustomEffect", &mut customs);
-        let Some(custom) = customs.into_iter().find(|c| c.get("name") == Some(name)) else { return out };
         for surface in SURFACES {
-            let Some((lib, effect)) = custom.children.iter().find(|g| g.get("name") == Some(surface)).and_then(|g| g.get("fx")?.split_once(':')) else { continue };
-            let Some(library) = self.xml(&format!("{FX_LIBRARIES}{lib}.xml")) else { continue };
-            let mut effects = vec![];
-            library.iter("Effect", &mut effects);
-            let Some(found) = effects.into_iter().find(|e| e.get("name") == Some(effect)) else { continue };
+            let Some(found) = self.surface_effect(&root, name, surface) else { continue };
             fn named(el: &Element) -> Option<String> {
                 Some(el.find("Name")?.text.trim().to_owned()).filter(|t| t.contains('|'))
             }
@@ -213,10 +322,9 @@ impl Gather<'_, '_> {
             json!({ "color": colour, "radius": num(l.get("radius")), "intensity": num(l.get("diffuseMultiplier")) })
         });
         let trail = ammo.pointer("/trailParticles/path").and_then(Value::as_str).filter(|p| p.contains('|')).map(str::to_owned);
-        let explosion = fxlib::find_key(&ammo, "explosionParams").and_then(|x| effect_path(x, "effect")).map(str::to_owned);
         json!({
             "speed": num(ammo.get("speed")), "lifetime": num(ammo.get("lifetime")), "light": light, "bolt": self.bolt(&visual),
-            "trail": self.effect(trail.as_deref()), "explosion": self.effect(explosion.as_deref()),
+            "trail": self.effect(trail.as_deref()), "blasts": self.explosions(&ammo),
             "impact": self.impacts(visual.get("hitEffect").and_then(Value::as_str).unwrap_or("")),
         })
     }
@@ -234,6 +342,32 @@ impl Gather<'_, '_> {
         }
         muzzle_points(&frames)
     }
+}
+
+/// Every `ExplosionParams` under `v`, with whether it is that of a destruction.
+fn explosion_params<'v>(v: &'v Value, death: bool, out: &mut Vec<(&'v Value, bool)>) {
+    match v {
+        Value::Object(m) if m.get("__struct__").and_then(Value::as_str) == Some(EXPLOSION_STRUCT) => out.push((v, death)),
+        Value::Object(m) => m.iter().for_each(|(k, x)| explosion_params(x, death || k == DEATH_KEY, out)),
+        Value::Array(a) => a.iter().for_each(|x| explosion_params(x, death, out)),
+        _ => {}
+    }
+}
+
+/// The name of the effect a vehicle's `Destroy` damage group plays, and the radius of the explosion it makes.
+fn destroy_group(root: &Element) -> Option<(String, f64)> {
+    let mut groups = vec![];
+    root.iter("DamagesGroup", &mut groups);
+    for group in groups.into_iter().filter(|g| g.get("name") == Some(DESTROY_GROUP)) {
+        let (mut effects, mut blasts) = (vec![], vec![]);
+        group.iter("Effect", &mut effects);
+        group.iter("Explosion", &mut blasts);
+        if let Some(name) = effects.iter().find_map(|e| e.get("effect")) {
+            let radius = blasts.iter().find_map(|b| b.get("radius")?.parse().ok()).unwrap_or(0.0);
+            return Some((name.to_owned(), radius));
+        }
+    }
+    None
 }
 
 /// The places of the best-named muzzle nodes, each once, in the order of their names.
@@ -260,10 +394,9 @@ fn muzzle_points(frames: &[(String, Mat)]) -> Vec<[f64; 3]> {
 pub fn look(ctx: &Ctx, class: &str) -> Value {
     let mut g = Gather { ctx, textures: Textures::default(), read: BTreeMap::new() };
     let weapon = ctx.ships.component(class, WEAPON_COMPONENT, RECORD_DEPTH);
-    let health = ctx.ships.component(class, HEALTH_COMPONENT, RECORD_DEPTH);
-    let blast = health.as_ref().and_then(|h| fxlib::find_key(h, EXPLOSION_KEY)).and_then(|x| effect_path(x, "effect")).map(str::to_owned);
+    let record = entity(ctx, class);
     // the effects an entity plays by itself: a missile's trail
-    let trail: Vec<String> = entity(ctx, class)
+    let trail: Vec<String> = record
         .as_ref()
         .and_then(|e| fxlib::find_key(e, "particleEffects")?.get("tagEffects")?.as_array().cloned())
         .unwrap_or_default()
@@ -283,7 +416,9 @@ pub fn look(ctx: &Ctx, class: &str) -> Value {
         out.insert("ammo".into(), g.ammo(class, weapon));
         out.insert("points".into(), json!(g.muzzles(class)));
     }
-    out.insert("blast".into(), Value::Array(g.effect(blast.as_deref())));
+    let mut blasts = record.as_ref().map(|r| g.explosions(r)).unwrap_or_default();
+    blasts.extend(g.wreck(class));
+    out.insert("blasts".into(), Value::Array(blasts));
     out.insert("trail".into(), Value::Array(g.joined(&trail)));
     out.insert("textures".into(), json!(g.textures.paths));
     Value::Object(out)
@@ -295,6 +430,14 @@ mod tests {
 
     fn at(x: f64, y: f64) -> Mat {
         [1.0, 0.0, 0.0, x, 0.0, 1.0, 0.0, y, 0.0, 0.0, 1.0, 0.0]
+    }
+
+    #[test]
+    fn explosion_parameters_are_found_and_told_apart() {
+        let record = json!({ "Components": [{ "explosionParams": { "__struct__": "ExplosionParams", "maxRadius": 5 } }, { "DeathExplosionParams": { "__struct__": "ExplosionParams" } }] });
+        let mut found = vec![];
+        explosion_params(&record, false, &mut found);
+        assert_eq!(found.iter().map(|(_, death)| *death).collect::<Vec<_>>(), [false, true]);
     }
 
     #[test]
