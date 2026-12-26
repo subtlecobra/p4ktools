@@ -674,10 +674,11 @@ pub fn undrawn_features(
 
 /// Base colour and glow of a render-target screen that has no picture and no glow of its own (see `describe`).
 const RTT_SCREEN_FACE: [f64; 3] = [0.004, 0.008, 0.012];
-const RTT_SCREEN_GLOW: [f64; 3] = [0.14, 0.46, 0.66];
+const RTT_SCREEN_GLOW: [f64; 3] = [0.0015, 0.008, 0.018];
 
 /// (face colour, glow) of a render-target screen that has no picture and no glow of its own: VIEWER CHOICE, INFERRED from how the game
 /// looks (no data names the colour).  The .mtl glows with nothing, so the screen would draw as a pale wall; the game shows a lit UI there.
+/// The glow is dim: a brighter one is past the display's range in the viewer and draws the screen as a blank white rectangle.
 fn lit_screen(
     rtt: Option<&str>,
     shader: &str,
