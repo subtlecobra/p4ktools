@@ -222,33 +222,31 @@ pub fn parse_vehicle_xml(data: &[u8]) -> Result<HashMap<String, Port>> {
 
 /// `{lower-case part name: Port}` of a ship from its vehicle definition XML; empty when unreadable.
 pub fn vehicle_ports(p4k: &P4k, items: &ItemMaterials, cls: &str) -> HashMap<String, Port> {
-    let Some(d) = items.datacore() else {
-        return HashMap::new();
-    };
-    let Some(ids) = d.record_index().get(&format!("{}{}", RECORD, cls)) else {
-        return HashMap::new();
-    };
-    let Ok(rec) = d.record(ids[0]) else {
-        return HashMap::new();
-    };
-    let Ok(data) = d.record_data(&rec, 3) else {
-        return HashMap::new();
-    };
-    let data = data.to_json();
-    let path = comp(&data, "VehicleComponentParams")
-        .and_then(|c| c.get("vehicleDefinition"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if path.is_empty() {
-        return HashMap::new();
-    }
-    let Some(ent) = p4k.find_path(path, ".xml") else {
-        return HashMap::new();
-    };
-    p4k.read(ent)
-        .ok()
-        .and_then(|b| parse_vehicle_xml(&b).ok())
+    vehicle_definition(p4k, items, cls)
+        .and_then(|(xml, _)| parse_vehicle_xml(&xml).ok())
         .unwrap_or_default()
+}
+
+/// The vehicle definition XML of a ship class and the name of the modification of it that the class is ("" for none).
+pub(crate) fn vehicle_definition(
+    p4k: &P4k,
+    items: &ItemMaterials,
+    cls: &str,
+) -> Option<(Vec<u8>, String)> {
+    let d = items.datacore()?;
+    let ids = d.record_index().get(&format!("{}{}", RECORD, cls))?;
+    let data = d
+        .record_data(&d.record(ids[0]).ok()?, 3)
+        .ok()?
+        .to_json();
+    let vehicle = comp(&data, "VehicleComponentParams")?;
+    let text = |key: &str| vehicle.get(key).and_then(Value::as_str).unwrap_or("");
+    let path = text("vehicleDefinition");
+    if path.is_empty() {
+        return None;
+    }
+    let xml = p4k.read(p4k.find_path(path, ".xml")?).ok()?;
+    Some((xml, text("modification").to_string()))
 }
 
 /// `{lower-case port name: Port}` of an item record (SItemPortContainerComponentParams), in port order.

@@ -174,7 +174,7 @@ fn bone_map(full: &[Bone], part: &[Bone]) -> Vec<usize> {
 }
 
 /// `move_part`, and the normals turned too when the part has no tangents (`move_part` turns them with the tangent frame only).
-fn move_part_with_normals(part: &MPart, m: &Mat) -> MPart {
+pub(crate) fn move_part_with_normals(part: &MPart, m: &Mat) -> MPart {
     let mut out = move_part(part, m);
     if part.tan.is_empty() && !part.nrm.is_empty() {
         out.nrm = part
@@ -257,7 +257,7 @@ impl Motion {
 }
 
 /// A skin that hangs every one of `n` vertices on `bone`.
-fn rigid(bone: u8, n: usize) -> PartSkin {
+pub(crate) fn rigid(bone: u8, n: usize) -> PartSkin {
     PartSkin {
         bi: [bone, 0, 0, 0].repeat(n),
         bw: FULL_WEIGHT.repeat(n),
@@ -517,31 +517,7 @@ pub fn gear_rig(
                 .iter_mut()
                 .for_each(|b| *b = (usize::from(*b) + rig.bones) as u8);
             let p = move_part_with_normals(&p, &m);
-            let key = p.key.clone().unwrap_or_default();
-            let slot = Slot {
-                src: SLOT_SOURCE.into(),
-                cls: None,
-                mtl: Some(key.0).filter(|m| !m.is_empty()),
-                sub: key.1,
-            };
-            let at = match rig.scene.slots.iter().position(|s| *s == slot) {
-                Some(i) => i,
-                None => {
-                    rig.scene.slots.push(slot);
-                    rig.scene.slots.len() - 1
-                }
-            };
-            rig.scene.parts.push(ScenePart {
-                name: p.name,
-                verts: p.verts,
-                tris: p.tris,
-                uv: p.uv,
-                slot: at,
-                nrm: p.nrm,
-                tan: p.tan,
-                vc: p.vc,
-            });
-            rig.skins.push(skin);
+            push_part(&mut rig, p, skin);
         }
         rig.bones += count;
     }
@@ -549,6 +525,35 @@ pub fn gear_rig(
         Some(e) if rig.scene.parts.is_empty() => Err(e.clone()),
         _ => Ok(rig),
     }
+}
+
+/// Adds a part (in the hull's space) and its skin to a rig, its material as one of the scene's slots.
+pub(crate) fn push_part(rig: &mut GearRig, p: MPart, skin: PartSkin) {
+    let key = p.key.clone().unwrap_or_default();
+    let slot = Slot {
+        src: SLOT_SOURCE.into(),
+        cls: None,
+        mtl: Some(key.0).filter(|m| !m.is_empty()),
+        sub: key.1,
+    };
+    let at = match rig.scene.slots.iter().position(|s| *s == slot) {
+        Some(i) => i,
+        None => {
+            rig.scene.slots.push(slot);
+            rig.scene.slots.len() - 1
+        }
+    };
+    rig.scene.parts.push(ScenePart {
+        name: p.name,
+        verts: p.verts,
+        tris: p.tris,
+        uv: p.uv,
+        slot: at,
+        nrm: p.nrm,
+        tan: p.tan,
+        vc: p.vc,
+    });
+    rig.skins.push(skin);
 }
 
 /// Column-major 4x4 floats, as the page's bone textures take them.

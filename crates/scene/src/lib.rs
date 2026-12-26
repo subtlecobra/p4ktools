@@ -67,6 +67,7 @@ pub mod shipgear;
 pub mod ships;
 pub mod shipsounds;
 pub mod shipsys;
+pub mod shipwheels;
 pub mod shops;
 pub mod shopsidx;
 pub mod skybox;
