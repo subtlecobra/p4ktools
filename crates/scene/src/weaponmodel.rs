@@ -1081,8 +1081,12 @@ pub fn slot_materials_worn(
                 m.insert("md".into(), md.clone());
                 m.insert("alpha_test".into(), base["alpha_test"].clone());
                 m.remove("decal");
-                if lazy && truthy(md.get("tm")) && pal.is_some() && !m.contains_key("pal") {
-                    // MeshDecal palette tint: the object's own palette only
+                // a palette tint, or a stencil painted with the palette's decal texture or colours
+                let st = md.get("st");
+                let painted = truthy(md.get("tm"))
+                    || st.is_some_and(|s| truthy(s.get("pal")) || truthy(s.get("tint")));
+                if lazy && painted && pal.is_some() && !m.contains_key("pal") {
+                    // MeshDecal: the object's own palette only
                     let k = look.palette.clone();
                     let n = palettes.len();
                     let i = *pal_idx.entry(k).or_insert_with(|| {
@@ -1125,28 +1129,50 @@ pub fn slot_materials_worn(
         }
         mats.push(Value::Object(m));
     }
+    let palettes = model_palettes(&palettes, |tex| reg.texture(tex, ""));
     let mut out = Map::new();
     out.insert("materials".into(), Value::Array(mats));
     out.insert("textures".into(), Value::Array(reg.textures.clone()));
     if lazy {
         out.insert("lazy".into(), json!(true));
-        out.insert(
-            "palettes".into(),
-            Value::Array(
-                palettes
-                    .iter()
-                    .map(|p| json!({"entries": p["entries"]}))
-                    .collect(),
-            ),
-        );
+        out.insert("palettes".into(), Value::Array(palettes));
     }
     Value::Object(out)
+}
+
+/// What a model's palettes give the viewer: their entries, and their decal texture (stencils) as one more of the model's textures.
+fn model_palettes(palettes: &[Value], mut texture: impl FnMut(&str) -> i64) -> Vec<Value> {
+    palettes
+        .iter()
+        .map(|p| {
+            let mut out = json!({"entries": p["entries"]});
+            if let Some(tex) = p["decal"]["tex"].as_str() {
+                out["decal"] = json!({"tid": texture(tex), "col": p["decal"]["col"]});
+            }
+            out
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use p4k_formats::mtl::SubMaterial;
+
+    #[test]
+    fn a_palettes_decal_texture_is_one_of_the_models() {
+        let palettes = [
+            json!({"entries": [1], "decal": {"tex": "logo", "col": [2]}}),
+            json!({"entries": [3], "decal": null}),
+        ];
+        assert_eq!(
+            model_palettes(&palettes, |t| if t == "logo" { 9 } else { -1 }),
+            vec![
+                json!({"entries": [1], "decal": {"tid": 9, "col": [2]}}),
+                json!({"entries": [3]})
+            ]
+        );
+    }
 
     #[test]
     fn a_pane_takes_the_palettes_glass_colour() {
