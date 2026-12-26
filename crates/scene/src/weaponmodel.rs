@@ -938,6 +938,10 @@ pub fn slot_materials_worn(
         for k in ["name", "color", "emissive", "opacity", "alpha_test", "tex"] {
             m.insert(k.into(), base[k].clone());
         }
+        // a glow of the surface's own colour, which the viewer evaluates per pixel
+        if let Some(emit) = base.get("emit") {
+            m.insert("emit".into(), emit.clone());
+        }
         if base.get("nodraw") == Some(&Value::Bool(true)) || is_empty_hud(&base) {
             m.insert("opacity".into(), json!(0.0));
         }
