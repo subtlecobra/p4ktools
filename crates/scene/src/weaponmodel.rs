@@ -880,7 +880,7 @@ fn body_shading(
 }
 
 /// `slot_materials` of an item that the game authors with `wear` (0 to 1, see `itemwear`): above 0, the layered materials of a lazy
-/// answer keep their wear layers and every one carries the amount as `wear`.  At 0 the answer has no wear.
+/// answer carries the amount as `wear`.  The wear layers are sent either way: a placed item may be more worn than it is authored.
 #[allow(clippy::too_many_arguments)]
 pub fn slot_materials_worn(
     p4k: &P4k,
@@ -953,8 +953,6 @@ pub fn slot_materials_worn(
                 let mut l = lv.clone();
                 if wear > 0.0 {
                     m.insert("wear".into(), json!(wear));
-                } else {
-                    l["wear"] = Value::Null;
                 }
                 l["pom"] = Value::Null;
                 m.insert("layered".into(), l);
