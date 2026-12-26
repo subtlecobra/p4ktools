@@ -119,11 +119,18 @@ pub fn worn_nodes(geometry: &Value) -> Vec<(String, WornNode)> {
     out
 }
 
+fn other_sex(sex: &str) -> &'static str {
+    if sex == "male" {
+        "female"
+    } else {
+        "male"
+    }
+}
+
 /// (path, material, palette_ref, tag) of the worn model for `sex`: the node of that tag, else the other sex's node, else the main node
 /// when its path is not a carry box; empty strings when there is none.  The material falls back to a sibling node's, then "".
 pub fn worn_model(nodes: &[(String, WornNode)], sex: &str) -> (String, String, Value, String) {
-    let other = if sex == "male" { "female" } else { "male" };
-    for tag in [sex, other, "main"] {
+    for tag in [sex, other_sex(sex), "main"] {
         let Some((_, n)) = nodes.iter().find(|(k, _)| k == tag) else {
             continue;
         };
@@ -576,9 +583,20 @@ pub fn look(
         }
     }
     let geo = geo.filter(|x| truthy(x))?;
-    let (path, mut mat, pal, _t) = worn_model(&worn_nodes(geo), sex);
+    let nodes = worn_nodes(geo);
+    let (path, mut mat, pal, _t) = worn_model(&nodes, sex);
     if mat.is_empty() && convention {
         mat = convention_material(p4k, &path, cls);
+        // EMPIRICAL: a female armour `.skin` often has no material file of its own, and the one next to the male
+        // model carries the slots of both.
+        if mat.is_empty() {
+            let (other_path, other_mat, ..) = worn_model(&nodes, other_sex(sex));
+            mat = if other_mat.is_empty() {
+                convention_material(p4k, &other_path, cls)
+            } else {
+                other_mat
+            };
+        }
     }
     let _ = items;
     Some(
