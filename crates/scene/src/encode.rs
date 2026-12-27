@@ -62,6 +62,13 @@ pub fn encode_parts(parts: &[Part], colours: bool) -> (Vec<Value>, Value) {
                 json!(b64(&f32_bytes(pt.uv.iter().flatten().copied()))),
             );
         }
+        if !pt.uv2.is_empty() && pt.uv2.len() == pt.verts.len() {
+            // the second uvs (a HardSurface stencil may be laid out on them)
+            enc.insert(
+                "u2".into(),
+                json!(b64(&f32_bytes(pt.uv2.iter().flatten().copied()))),
+            );
+        }
         if !pt.nrm.is_empty() && pt.nrm.len() == pt.verts.len() {
             let mut na = Vec::new();
             for n in &pt.nrm {
@@ -167,5 +174,17 @@ mod tests {
         assert_eq!(bbox, json!([[1.0, 2.0, 3.0], [1.0, 2.0, 3.0]]));
         assert!(enc[0].get("uv").is_none() && enc[0].get("mat").is_none());
         assert_eq!(encode_parts(&[], false).1, json!([[-1, -1, -1], [1, 1, 1]]));
+    }
+
+    #[test]
+    fn second_uvs_are_sent_for_a_part_that_has_them_all() {
+        let part = |uv2| Part {
+            verts: vec![[0.0; 3]],
+            uv2,
+            ..Default::default()
+        };
+        let (enc, _) = encode_parts(&[part(vec![[1.0, 2.0]]), part(vec![])], false);
+        assert_eq!(enc[0]["u2"], b64(&[0, 0, 128, 63, 0, 0, 0, 64]));
+        assert!(enc[1].get("u2").is_none());
     }
 }

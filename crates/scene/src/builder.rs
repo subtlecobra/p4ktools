@@ -100,6 +100,8 @@ pub struct Part {
     pub verts: Vec<V3>,
     pub tris: Vec<[u32; 3]>,
     pub uv: Vec<[f64; 2]>,
+    /// the mesh's second uvs (render parts of a mesh that has them)
+    pub uv2: Vec<[f64; 2]>,
     /// vertex colours r,g,b,a (render parts only)
     pub vc: Vec<[u8; 4]>,
     pub nrm: Vec<V3>,
@@ -881,6 +883,7 @@ fn render_groups(
     let pos = m.positions().map_err(e2s)?;
     let uvs = m.uvs().map_err(e2s)?;
     let cols = m.colors().map_err(e2s)?;
+    let second = m.second_uvs().map_err(e2s)?;
     let idx = m.indices().map_err(e2s)?;
     let frames = if with_frames {
         FrameReader::new(m)
@@ -913,6 +916,7 @@ fn render_groups(
         };
         let mut sparse: HashMap<(i64, usize), u32> = HashMap::new();
         let (mut verts, mut uv, mut vc, mut tris): Geometry = (vec![], vec![], vec![], vec![]);
+        let mut uv2: Vec<[f64; 2]> = vec![];
         let (mut nrm, mut tan): (Vec<V3>, Vec<[f64; 4]>) = (vec![], vec![]);
         // helper nodes do not move their vertices; subsets stored in object space neither (vertex_matrices)
         let mut fill = || -> Result<(), String> {
@@ -949,6 +953,9 @@ fn render_groups(
                             verts.push(ivo::xform(world, pos[vu]));
                             uv.push(uvs.get(vu).copied().unwrap_or([0.0, 0.0]));
                             vc.push(cols.get(vu).map_or([0xFF; 4], |c| ivo::bgra_to_rgba(*c)));
+                            if !second.is_empty() {
+                                uv2.push(second.get(vu).copied().unwrap_or([0.0, 0.0]));
+                            }
                             if let Some(fr) = &frames {
                                 let f: Frame = ivo::rotate_frame(world, fr.get(vu).map_err(e2s)?);
                                 nrm.push(f.n);
@@ -979,6 +986,7 @@ fn render_groups(
             verts,
             tris,
             uv,
+            uv2,
             vc,
             ..Default::default()
         };

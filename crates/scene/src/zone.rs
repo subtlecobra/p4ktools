@@ -3040,6 +3040,11 @@ impl<'a> Zone<'a> {
         // (material number of its own, material it copies, key of its picture) of the screens with a display canvas
         let mut displays = vec![];
         let (mut tn, mut have_tn): (Vec<u8>, bool) = (vec![], false);
+        // the second uvs, sent for a geometry with a stencil that is laid out on them (a mesh without them takes its first)
+        let second_uv = used
+            .values()
+            .any(|m| m["layered"]["stencil"]["uv2"] == Value::Bool(true));
+        let mut uv2: Vec<u8> = vec![];
         // the dashboard of a seat model / a panel with a display: its render-target screens get an MFD role (`mfd`)
         let base = lod_base(name).unwrap_or_else(|| name.to_owned());
         let gkey = mfd::geo_key(&base);
@@ -3144,6 +3149,11 @@ impl<'a> Zone<'a> {
                             vbuf.extend((x as f32).to_le_bytes());
                         }
                         vbuf.extend(c);
+                        if second_uv {
+                            for x in pt.uv2.get(i).copied().unwrap_or(t) {
+                                uv2.extend((x as f32).to_le_bytes());
+                            }
+                        }
                     }
                     if ZONE_FRAMES {
                         if !pt.nrm.is_empty() && !pt.tan.is_empty() && pt.nrm.len() == n {
@@ -3292,6 +3302,10 @@ impl<'a> Zone<'a> {
         if have_tn {
             hd.insert("tn".into(), json!(body.len()));
             body.extend(tn);
+        }
+        if !uv2.is_empty() {
+            hd.insert("uv2".into(), json!(body.len()));
+            body.extend(uv2);
         }
         let mut head = serde_json::to_vec(&Value::Object(hd)).unwrap();
         pad4(&mut head);

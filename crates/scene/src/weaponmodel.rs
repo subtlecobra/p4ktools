@@ -54,6 +54,7 @@ pub struct MPart {
     pub verts: Vec<[f64; 3]>,
     pub tris: Vec<[u32; 3]>,
     pub uv: Vec<[f64; 2]>,
+    pub uv2: Vec<[f64; 2]>,
     pub key: Option<(String, i64)>,
     pub nrm: Vec<[f64; 3]>,
     pub tan: Vec<[f64; 4]>,
@@ -172,6 +173,7 @@ pub fn cgf_model_nodes(
             verts: pt.verts.clone(),
             tris: pt.tris.clone(),
             uv: pt.uv.clone(),
+ uv2: pt.uv2.clone(),
             key: keys.get(&pt.mat.unwrap_or(-1)).cloned(),
             nrm: pt.nrm.clone(),
             tan: pt.tan.clone(),
@@ -258,6 +260,7 @@ pub fn skin_parts(p4k: &P4k, skin_path: &str, mtl_path: &str) -> Vec<MPart> {
         return vec![];
     };
     let cols = m.colors().unwrap_or_default();
+    let second = m.second_uvs().unwrap_or_default();
     let frames = ivo::FrameReader::new(m);
     let groups = material_groups(m);
     let name = stem.rsplit('/').next().unwrap_or(stem).to_string();
@@ -286,6 +289,9 @@ pub fn skin_parts(p4k: &P4k, skin_path: &str, mtl_path: &str) -> Vec<MPart> {
                         p.verts.push(pos.get(u).copied().unwrap_or([0.0; 3]));
                         p.src.push(u as u32);
                         p.uv.push(uvs.get(u).copied().unwrap_or([0.0, 0.0]));
+                        if !second.is_empty() {
+                            p.uv2.push(second.get(u).copied().unwrap_or([0.0, 0.0]));
+                        }
                         if !cols.is_empty() {
                             p.vc.push(
                                 cols.get(u)
@@ -569,6 +575,7 @@ pub struct ScenePart {
     pub verts: Vec<[f64; 3]>,
     pub tris: Vec<[u32; 3]>,
     pub uv: Vec<[f64; 2]>,
+    pub uv2: Vec<[f64; 2]>,
     pub slot: usize,
     pub nrm: Vec<[f64; 3]>,
     pub tan: Vec<[f64; 4]>,
@@ -641,6 +648,7 @@ pub fn build_scene(ctx: &Ctx, cls: &str, load: &HashMap<String, String>) -> Resu
                 verts: mv.verts,
                 tris: pt.tris.clone(),
                 uv: pt.uv.clone(),
+ uv2: pt.uv2.clone(),
                 slot,
                 nrm: mv.nrm,
                 tan: mv.tan,
@@ -709,6 +717,7 @@ pub fn encode_parts(parts: &[ScenePart]) -> (Vec<Value>, Value) {
             verts: p.verts.clone(),
             tris: p.tris.clone(),
             uv: p.uv.clone(),
+ uv2: p.uv2.clone(),
             vc: p.vc.clone(),
             nrm: p.nrm.clone(),
             tan: p.tan.clone(),

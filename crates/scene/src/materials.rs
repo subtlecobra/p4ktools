@@ -2419,6 +2419,49 @@ impl<'a> MatRegistry<'a> {
         )
     }
 
+    /// %STENCIL_MAP of a HardSurface material (ship names, numbers, hazard marks, painted patterns).  CONFIRMED (HardSurfaceZPassPS,
+    /// with and without %STENCIL_AS_STICKER): the map TexSlot7 (`t`) at uv * StencilTiling (`tile`), the second uvs with
+    /// UseUV2ForStencil (`uv2`); its channels are thresholded into exclusive weights (see `stencil`) times a coverage from the wear
+    /// amount and the breakup map TexSlot8 (`br`, at StencilBreakupTiling `btile`), times StencilOpacity `op`.  The colour
+    /// sum(weight * colour) * (1 + (breakup.r * 2 - 1) * StencilDiffuseBreakup `brk`) replaces that share of the diffuse of every
+    /// layer but the wear's.  A sticker (`sticker`) has its own specular colours `spec` and gloss `gloss` (broken up by
+    /// breakup.g, `gb`), and wears at its edges: TexSlot9 (`ew`, at StencilEdgeWearTiling `etile`) by StencilEdgeWearStrength `ews`.
+    /// `tint`, `pal`, `col` as in `stencil`.  The slots are EMPIRICAL (file names).  None without the flag or without a map.
+    fn hs_stencil(&mut self, s: &Sub) -> Option<Value> {
+        if !self.lazy_textures {
+            return None;
+        }
+        let mut st = self.stencil(s)?;
+        let p = &s.params;
+        let sticker = gen_has(&s.gen_mask, "STENCIL_AS_STICKER");
+        let mut slot = |name: &str| s.texture(name).map_or(-1, |t| self.texture(t, ""));
+        st["t"] = st["tex"].take();
+        st["br"] = json!(slot("TexSlot8"));
+        st["ew"] = json!(if sticker { slot("TexSlot9") } else { -1 });
+        let col = |k: &str| g4(&vec3(p, k).unwrap_or([0.04; 3]));
+        for (key, name, default) in [
+            ("btile", "StencilBreakupTiling", 1.0),
+            ("brk", "StencilDiffuseBreakup", 0.0),
+            ("gloss", "StencilGlossiness", 0.5),
+            ("gb", "StencilGlossBreakup", 0.0),
+            ("etile", "StencilEdgeWearTiling", 1.0),
+            ("ews", "StencilEdgeWearStrength", 0.0),
+        ] {
+            st[key] = json!(num_param(p, name, default));
+        }
+        st["sticker"] = json!(sticker);
+        st["uv2"] = json!(num_param(p, "UseUV2ForStencil", 0.0) != 0.0);
+        st["spec"] = json!([
+            col("StencilSpecularColor"),
+            col("StencilSpecularColor2"),
+            col("StencilSpecularColor3")
+        ]);
+        if let Some(o) = st.as_object_mut() {
+            o.remove("tex");
+        }
+        Some(st)
+    }
+
     /// HardSurface %MACRO_EMISSIVE_MAP: {t: TexSlot14 texture id, tile: EmissiveTiling} or None.
     ///
     /// EMPIRICAL: TexSlot14 exists exactly when %MACRO_EMISSIVE_MAP (9,840 sampled HardSurface sub-materials, see `layered`); its
@@ -2841,6 +2884,9 @@ impl<'a> MatRegistry<'a> {
         };
         if let Some(d) = dec {
             out.insert("dec".into(), d);
+        }
+        if let Some(st) = (!lb).then(|| self.hs_stencil(s)).flatten() {
+            out.insert("stencil".into(), st);
         }
         Some(Value::Object(out))
     }
@@ -3508,6 +3554,31 @@ mod tests {
                 sh
             );
         }
+    }
+
+    /// Real archive: a HardSurface stencil has its map, its breakup map and the uv set it is laid out on.  Skips without the archive.
+    #[test]
+    fn real_archive_hard_surface_stencil() {
+        let Ok(path) = std::env::var("P4K_PATH") else {
+            return;
+        };
+        let Ok(p4k) = P4k::open(std::path::Path::new(&path)) else {
+            return;
+        };
+        let mut reg = MatRegistry::with_options(&p4k, 256, false, true);
+        let mtl = "objects/spaceships/ships/rsi/perseus/rsi_perseus_g";
+        let i = reg
+            .load_mtl(mtl)
+            .expect("the hull's materials")
+            .iter()
+            .position(|s| s.shader == "HardSurface" && gen_has(&s.gen_mask, "STENCIL_MAP"))
+            .expect("a stencilled sub-material") as i64;
+        let gi = reg.resolve(mtl, i);
+        assert!(gi >= 0);
+        let st = &reg.materials[gi as usize]["layered"]["stencil"];
+        assert!(st["t"].as_i64().is_some_and(|t| t >= 0), "{st}");
+        assert!(st["br"].is_i64() && st["uv2"].is_boolean(), "{st}");
+        assert_eq!(st["spec"].as_array().map(Vec::len), Some(3));
     }
 
     /// Real archive: an Organic cave material carries the generic `fam` block (flags, numeric params, registered textures, layers); an Illum one does not.  Skips without the archive.

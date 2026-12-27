@@ -165,6 +165,7 @@ fn add_part(sc: &mut Scene, idx: &mut SlotIndex, pt: &MPart, src: &str, others: 
         verts: pt.verts.clone(),
         tris: pt.tris.clone(),
         uv: pt.uv.clone(),
+ uv2: pt.uv2.clone(),
         slot,
         nrm: pt.nrm.clone(),
         tan: pt.tan.clone(),
@@ -602,6 +603,7 @@ mod tests {
             slot: 0,
             nrm: vec![],
             tan: vec![],
+            uv2: vec![],
             vc: vec![],
         }];
         super::lay_down(&mut parts);

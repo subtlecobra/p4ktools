@@ -900,6 +900,7 @@ impl<'a> OutfitPages<'a> {
                 verts: p.verts.clone(),
                 tris: p.tris.clone(),
                 uv: p.uv.clone(),
+ uv2: p.uv2.clone(),
                 slot: 0,
                 nrm: p.nrm.clone(),
                 tan: p.tan.clone(),

@@ -549,6 +549,7 @@ pub(crate) fn push_part(rig: &mut GearRig, p: MPart, skin: PartSkin) {
         verts: p.verts,
         tris: p.tris,
         uv: p.uv,
+ uv2: p.uv2,
         slot: at,
         nrm: p.nrm,
         tan: p.tan,

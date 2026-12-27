@@ -33,6 +33,10 @@ pub const CH_MESH: u32 = 0xB8757777;
 pub const CH_MESHSET: u32 = 0xB32459D2;
 pub const CH_MESH_EXTRA: u32 = 0xE0181074;
 
+/// The second UV set (HardSurface `SECOND_UV`): two float16 a vertex, on the meshes that have one.  EMPIRICAL: the only stream of
+/// stride 4 on the ship meshes.
+pub const STREAM_SECOND_UV: u32 = 0x38A581FE;
+
 // ---- stream ids (the engine's table has 14 entries {u32 id, u16 stride, u16 slot, u64 dest}) ----
 pub const STREAM_INDEX: u32 = 0xEECDC168; // u16 indices, first stream of every mesh
 pub const STREAM_P3F_C4B_T2H: u32 = 0x91329AE9; // stride 20, slot 21, mesh+0x08 (loader error text: eVF_P3F_C4B_T2H)
@@ -310,6 +314,19 @@ impl<'a> Mesh<'a> {
         (0..s.cnt)
             .map(|i| {
                 let o = s.off + s.stride * i + uo;
+                Ok([half(u16_at(self.buf, o)?), half(u16_at(self.buf, o + 2)?)])
+            })
+            .collect()
+    }
+
+    /// The second texture coordinates (`STREAM_SECOND_UV`); empty when the mesh has none.
+    pub fn second_uvs(&self) -> Result<Vec<[f64; 2]>> {
+        let Some(s) = self.streams.get(&STREAM_SECOND_UV).filter(|s| s.stride >= 4) else {
+            return Ok(vec![]);
+        };
+        (0..s.cnt)
+            .map(|i| {
+                let o = s.off + s.stride * i;
                 Ok([half(u16_at(self.buf, o)?), half(u16_at(self.buf, o + 2)?)])
             })
             .collect()
