@@ -36,6 +36,9 @@ const LANGUAGE_SEPARATOR: char = '\u{2}';
 const BRAND_SEPARATOR: char = ',';
 /// The kinds of the style kits' buttons start with this.
 const BUTTON_KIND: &str = "ComponentGeneralButton";
+/// The variable of a list element that gives the canvas inside it its first parameter, and that parameter.
+pub(crate) const ELEMENT_PARAM: &str = "paraminput0";
+const FIRST_PARAM: &str = "ParamInput0";
 const PARAM_PREFIX: &str = "ParamInput";
 const PARAMETER_SUFFIX: &str = "ComponentParameter";
 /// The struct of a canvas widget's own parameter that is a number (not a whole one) ends so.
@@ -160,6 +163,8 @@ pub struct Ctx<'a> {
 struct Scope<'a> {
     params: &'a [Slot],
     ns: &'a str,
+    /// What the clone being drawn writes over widgets of the one it copies (`BuildingBlocks_FieldModifierPair`).
+    over: &'a [Value],
 }
 
 /// The variable a binding node names: under the canvas's namespace when the node inherits it and the name is not absolute.
@@ -870,6 +875,12 @@ impl Fields {
     }
 }
 
+/// The place of a widget among the items of its box, `None` for the first place (the default).
+fn order_of(ctx: &Ctx, w: &Value) -> Option<f64> {
+    let common = w.get("layoutItemCommon").map(|c| ctx.follow(c));
+    Some(num(common.as_ref().and_then(|c| c.get("order")))).filter(|o| *o != 0.0)
+}
+
 fn selector_kind(kind: &str) -> &'static str {
     match kind {
         "DisplayWidget" => "Base",
@@ -1267,6 +1278,7 @@ fn expand(ctx: &Ctx, rec: usize, place: &Place, depth: usize, out: &mut Vec<Json
             Scope {
                 params: place.params,
                 ns: place.ns,
+                over: &[],
             },
             depth,
             out,
@@ -1416,6 +1428,17 @@ fn widget(
                     }
                 }
                 None => {}
+            }
+        }
+    }
+    // a clone's own writing on the widget it copies
+    for pair in sc.over {
+        let target = pair.get("target").map(|t| ctx.follow(t));
+        if target.is_some_and(|t| text(t.get("name")) == text(w.get("name"))) {
+            if let Some(m) = pair.get("modifier").map(|m| ctx.follow(m)) {
+                if let (Some(Value::Str(name)), Some(v)) = (m.get("field"), m.get("value")) {
+                    fields.values.insert(name.clone(), v.clone());
+                }
             }
         }
     }
@@ -1613,6 +1636,10 @@ fn widget(
         _ => grow("shrinkProportion"),
     };
     o.insert("shrink".into(), json!(shrink));
+    // the place among the items of its box: the screen header puts its name between the two arrows this way
+    if let Some(order) = order_of(ctx, w) {
+        o.insert("order".into(), json!(order));
+    }
     let mut flex = flex
         .as_ref()
         .map_or(Json::Null, |f| flex_json(f, 1.0, ctx.deep_styles));
@@ -1904,6 +1931,7 @@ fn widget(
                     Scope {
                         params: sc.params,
                         ns: &ns,
+                        over: sc.over,
                     },
                     depth + 1,
                     out,
@@ -1914,7 +1942,20 @@ fn widget(
     // a clone draws the widget it copies, with that one's children
     if kind == "WidgetClone" && depth < MAX_DEPTH {
         if let Some(&target) = pointer(w.get("target")).and_then(|p| tree.pos.get(&p)) {
-            widget(ctx, tree, target, at, &inside, sc, depth + 1, out);
+            // the copy reads the variables of its own element, and takes what the clone writes over it
+            let ns = namespace(sc.ns, text(w.get("urlPostfix")));
+            let over: Vec<Value> = list(w, "modifiers").iter().map(|m| ctx.follow(m)).collect();
+            let first = out.len();
+            let copy = Scope {
+                params: sc.params,
+                ns: &ns,
+                over: &over,
+            };
+            widget(ctx, tree, target, at, &inside, copy, depth + 1, out);
+            // the copy stands where the clone does among the items around
+            if let (Some(order), Some(made)) = (order_of(ctx, w), out.get_mut(first)) {
+                made["order"] = json!(order);
+            }
         }
     }
     if kind == "WidgetCanvas"
@@ -1962,6 +2003,12 @@ fn widget(
             }
             for (field, value, given) in &bound {
                 hand(field, value.clone(), *given);
+            }
+            // what the game's code hands the canvas of one element of a list, given as a variable of the element
+            if !sc.ns.is_empty() {
+                if let Some(v) = ctx.vars.get(&format!("{}{ELEMENT_PARAM}", sc.ns)) {
+                    hand(FIRST_PARAM, v.clone(), true);
+                }
             }
             // the nested canvas fills the widget's box
             let ns = namespace(sc.ns, text(w.get("urlPostfix")));
@@ -2157,6 +2204,7 @@ mod tests {
         let sc = Scope {
             params: &[],
             ns: "",
+            over: &[],
         };
         assert_eq!(
             ctx.eval(&node("kind"), sc, 0),
@@ -2168,6 +2216,69 @@ mod tests {
         );
         ctx.deep_styles = false;
         assert_eq!(ctx.eval(&node("kind"), sc, 0), None);
+    }
+
+    #[test]
+    fn a_clone_writes_over_its_target_and_stands_in_its_own_order() {
+        let text = |v: &str| Value::Str(v.into());
+        let target = obj(
+            "BuildingBlocks_WidgetTextField",
+            vec![("name", text("text_Test"))],
+        );
+        let written = obj(
+            "BuildingBlocks_FieldModifierLocalization",
+            vec![
+                ("field", text("ParamInput0")),
+                ("value", text("@test_word")),
+            ],
+        );
+        let pair = obj(
+            "BuildingBlocks_FieldModifierPair",
+            vec![("target", target.clone()), ("modifier", written)],
+        );
+        let clone = obj(
+            "BuildingBlocks_WidgetClone",
+            vec![
+                ("target", Value::Weak(1, 0)),
+                ("modifiers", Value::List(vec![pair])),
+                (
+                    "layoutItemCommon",
+                    obj("Item", vec![("order", Value::Float(3.0))]),
+                ),
+            ],
+        );
+        let d = crate::bbcanvas::tests::empty_dcb();
+        let loc: TextOf = &|key| Some([key.to_string(), key.to_string()]);
+        let ctx = Ctx {
+            d: &d,
+            loc,
+            brand: String::new(),
+            palette: HashMap::new(),
+            vars: HashMap::new(),
+            aspect: 1.0,
+            deep_styles: false,
+            looks: false,
+            library_rows: false,
+            inventory: false,
+        };
+        let scene = [clone, target];
+        let tree = Tree {
+            scene: &scene,
+            kids: HashMap::new(),
+            ops: HashMap::new(),
+            entries: vec![],
+            pos: HashMap::from([((1, 0), 1)]),
+        };
+        let sc = Scope {
+            params: &[],
+            ns: "",
+            over: &[],
+        };
+        let mut out = vec![];
+        widget(&ctx, &tree, 0, -1, &[], sc, 0, &mut out);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[1]["order"], json!(3.0));
+        assert_eq!(out[1]["label"]["key"], json!("@test_word"));
     }
 
     #[test]

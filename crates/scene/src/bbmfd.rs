@@ -10,8 +10,9 @@
 //! The self status page's two fuel gauges are bound to nothing (the game's code fills them): they are given the share of the
 //! tanks' room their recorded contents take.
 
+use crate::bbcanvas::Rgba;
 use crate::bbcanvas::TextOf;
-use crate::bbflat::{doc_json, flatten, palette, Ctx, Var};
+use crate::bbflat::{doc_json, flatten, palette, Ctx, Var, ELEMENT_PARAM};
 use crate::bbhud::fonts_of;
 use p4k_formats::dcb::{Dcb, Value};
 use p4k_formats::swffont::Font;
@@ -57,12 +58,27 @@ const HOLOGRAM_NAME: &str = "Own Vehicle Hologram";
 /// The picture of a ship's hologram: this, the ship's class and `HOLOGRAM_SUFFIX` (made by `shipsys::outline_svg`).
 pub const HOLOGRAM_PREFIX: &str = "hologram:";
 pub const HOLOGRAM_SUFFIX: &str = ".svg";
-/// The page that draws its controls over the hologram, and how strong the hologram stays under them. VIEWER CHOICE.
-const HOLOGRAM_BEHIND: &str = "Shields";
-const HOLOGRAM_BEHIND_ALPHA: f64 = 0.4;
-/// The share of its box the hologram's outline takes: the box is taller than the view and the outline fills it to the
-/// edges, where the game's camera leaves room. VIEWER CHOICE.
-const HOLOGRAM_SCALE: f64 = 0.85;
+/// The share of its box the hologram's picture takes: the box is taller than the view and the picture would fill it to the
+/// edges, where the game's camera leaves room. The shields page leaves more, for the faces around the ship. VIEWER CHOICE.
+const HOLOGRAM_SCALE: f64 = 0.8;
+const SHIELD_HOLOGRAM_SCALE: f64 = 0.5;
+const SHIELDS_VIEW: &str = "Shields";
+/// The variable of the shield faces, the widget of one in their list and the part that only the faces drawn as shapes around
+/// the ship have.
+const SHIELD_CONTROLS: &str = "shieldcontroller/shieldcontrols";
+const SHIELD_ITEM: &str = "base_ShieldOptionListItem";
+const SHIELD_SHAPED: &str = "base_InteractionContainer_Vertical";
+/// Where each face of a generator stands around the ship, by its number: the side of the view (its anchor and pivot), whether
+/// it lies across (the item's first parameter) and how its shape is mirrored. INFERRED: the faces come in the order front,
+/// back, left, right; the game's code places them.
+const SHIELD_PLACES: [([f64; 2], bool, [bool; 2]); 4] = [
+    ([0.5, 0.0], true, [false, false]),
+    ([0.5, 1.0], true, [false, true]),
+    ([0.0, 0.5], false, [false, false]),
+    ([1.0, 0.5], false, [true, false]),
+];
+/// The item's parameter of a face that lies across.
+const ACROSS: f64 = 1.0;
 /// The fuel gauges of the self status page: the widget and the attachment types of the tanks it sums.
 const FUEL_GAUGES: [(&str, &[&str]); 2] = [
     ("progress_HydrogenFuel", &["FuelTank", "ExternalFuelTank"]),
@@ -78,6 +94,58 @@ const FUEL_BOX: &str = "base_IFCSBars";
 const FUEL_BOX_DOWN: f64 = 30.0;
 /// The colour of a gauge. INFERRED, as for a ring the records give no colour.
 const GAUGE_COLOR: &str = "Base";
+/// The settings the configuration page lists, by its three lists (flight, gunnery, display), as the localization keys of
+/// their names.  INFERRED: the game's code fills the lists; which settings and in what order is not in the records.
+const SETTING_LISTS: [&[&str]; 3] = [
+    &[
+        "ifcs_coupled",
+        "ifcs_gravity_compensation",
+        "ifcs_precision_mode",
+        "ifcs_gsafe",
+        "ifcs_boost_disables_gsafe",
+        "ifcs_esp_on",
+        "lights",
+        "light_amplification",
+    ],
+    &[
+        "gunnery_gimbals_locked",
+        "gunnery_staggered_firing",
+        "gunnery_single_pips",
+        "gunnery_lag_pips",
+        "gunnery_precision_lines",
+        "gunnery_fade_pips",
+    ],
+    &[
+        "dashboard_mfd_casts",
+        "dashboard_advanced_hud",
+        "dashboard_ui",
+        "course_prediction",
+    ],
+];
+const SETTING_KEY_PREFIX: &str = "@ui_mfd_config_";
+const SETTINGS_VAR: &str = "uicontroller/configuration";
+/// The kind of control of a setting that the list's rows draw as a switch (0 switch, 1 choice, 2 slider).
+const SWITCH: f64 = 0.0;
+/// The switch of a row, whose position no capture records.
+const SWITCH_WIDGET: &str = "toggle_Option";
+/// The readouts that hold what no capture records: the ship's emissions and power output.
+const UNRECORDED_TEXTS: [&str; 5] = [
+    "text_Emitted",
+    "text_Ambient",
+    "text_CurrentOutputValue",
+    "text_TotalOutputValue",
+    "text_Health",
+];
+/// The widgets left out as they only frame a value no capture records: the card of a weapon's rounds, which stays empty
+/// beside the readout with their icon, and the fill behind an emitted value, which would hide the mark written on it.
+const UNRECORDED_FRAMES: [&str; 2] = ["Card_AmmoAmount", "base_CurrentEmittedTextBackground"];
+/// What stands where a value was not recorded.
+const NOT_RECORDED: &str = "--";
+const TEXT_FIELD_KIND: &str = "WidgetTextField";
+/// The shapes behind a header that the styles leave black, where the game shows the screen's own colour.
+const BLACK_SHAPES: [&str; 2] = ["shape_Background", "shape_SecondaryBackground"];
+const SHAPE_KIND: &str = "WidgetCustomShape";
+const BLACK: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
 const CONTAINER_STRUCT: &str = "ResourceContainer";
 /// The units of a capacity, each with how many of it make a hundredth of an SCU.
 const CAPACITY_UNITS: [(&str, f64); 3] = [
@@ -498,6 +566,24 @@ fn gauge_shares(tanks: &[Tank]) -> [Option<f64>; 2] {
     })
 }
 
+/// The rows of the configuration page: the settings' names, with no position for their switches.
+fn setting_vars(loc: TextOf) -> Vec<(String, Var)> {
+    let mut vars = vec![];
+    for (list, keys) in SETTING_LISTS.iter().enumerate() {
+        let at = format!("{SETTINGS_VAR}{}", list + 1);
+        vars.push((at.clone(), Var::Num(keys.len() as f64)));
+        for (i, key) in keys.iter().enumerate() {
+            let row = format!("{at}/[{i:04}]");
+            vars.push((
+                format!("{row}/displayname"),
+                lit(loc, &format!("{SETTING_KEY_PREFIX}{key}")),
+            ));
+            vars.push((format!("{row}/widgettype"), Var::Num(SWITCH)));
+        }
+    }
+    vars
+}
+
 /// The variables of the lists and numbers a readout fills.
 fn readout_vars(d: &Dcb, r: &Readout, loc: TextOf) -> HashMap<String, Var> {
     let mut vars = HashMap::new();
@@ -511,9 +597,15 @@ fn readout_vars(d: &Dcb, r: &Readout, loc: TextOf) -> HashMap<String, Var> {
         set("health/ratio".into(), Var::Num(f64::from(h) / PERCENT));
     }
     if !r.shields.is_empty() {
-        const CONTROLS: &str = "shieldcontroller/shieldcontrols";
+        const CONTROLS: &str = SHIELD_CONTROLS;
         set(CONTROLS.into(), Var::Num(r.shields.len() as f64));
         for (i, face) in r.shields.iter().enumerate() {
+            if SHIELD_PLACES.get(i).is_some_and(|p| p.1) {
+                set(
+                    format!("{CONTROLS}/[{i:04}]/{ELEMENT_PARAM}"),
+                    Var::Num(ACROSS),
+                );
+            }
             if let Some(face) = face {
                 set(
                     format!("{CONTROLS}/[{i:04}]/shieldlevel"),
@@ -602,6 +694,7 @@ pub fn mfd_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json>
         (VAR_BACKGROUND.to_string(), Var::Bool(true)),
         (VAR_POWER.to_string(), Var::Num(POWERED)),
     ]);
+    vars.extend(setting_vars(loc));
     vars.extend(readout_vars(d, &readout, loc));
     let tanks: Vec<_> = readout
         .tanks
@@ -638,6 +731,14 @@ pub fn mfd_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json>
             w["meter"] = json!({"progress": share, "color": ctx.palette.get(GAUGE_COLOR)});
         }
     }
+    arrange_shields(&mut widgets);
+    mark_unrecorded(&mut widgets, ctx.palette.get(GAUGE_COLOR).copied());
+    for w in widgets
+        .iter_mut()
+        .filter(|w| BLACK_SHAPES.iter().any(|n| w["name"] == *n) && w["bg"] == json!(BLACK))
+    {
+        w["bg"] = Json::Null;
+    }
     if let Some(class) = &readout.class {
         let base = ctx.palette.get("Base").copied();
         for w in widgets
@@ -646,11 +747,13 @@ pub fn mfd_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json>
         {
             w["image"] = json!(format!("{HOLOGRAM_PREFIX}{class}{HOLOGRAM_SUFFIX}"));
             w["color"] = json!(base);
-            if view.eq_ignore_ascii_case(HOLOGRAM_BEHIND) {
-                w["alpha"] = json!(HOLOGRAM_BEHIND_ALPHA);
-            }
             w["contain"] = json!(true);
-            w["scale"] = json!([HOLOGRAM_SCALE, HOLOGRAM_SCALE]);
+            let scale = if view.eq_ignore_ascii_case(SHIELDS_VIEW) {
+                SHIELD_HOLOGRAM_SCALE
+            } else {
+                HOLOGRAM_SCALE
+            };
+            w["scale"] = json!([scale, scale]);
         }
     }
     let glyphs = fonts_of(&mut widgets, fonts);
@@ -665,6 +768,73 @@ pub fn mfd_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json>
     );
     doc["fonts"] = json!(glyphs);
     Some(doc)
+}
+
+/// Puts the items of the shield list around the ship, each on its face's side, for the pages that draw them as shapes (the
+/// others list them as the canvas does).
+fn arrange_shields(widgets: &mut [Json]) {
+    if !widgets.iter().any(|w| w["name"] == SHIELD_SHAPED) {
+        return;
+    }
+    let items: Vec<usize> = (0..widgets.len())
+        .filter(|&i| widgets[i]["name"] == SHIELD_ITEM)
+        .collect();
+    for (&at, (side, _, mirror)) in items.iter().zip(SHIELD_PLACES) {
+        widgets[at]["inLayout"] = json!(false);
+        widgets[at]["anchor"] = json!(side);
+        widgets[at]["pivot"] = json!(side);
+        widgets[at]["pos"] = json!([0.0, 0.0]);
+        if mirror == [false, false] {
+            continue;
+        }
+        // the parents come before what they hold
+        for i in at + 1..widgets.len() {
+            let mut up = widgets[i]["parent"].as_i64().unwrap_or(-1);
+            while up > at as i64 {
+                up = widgets[up as usize]["parent"].as_i64().unwrap_or(-1);
+            }
+            if up == at as i64 && widgets[i]["kind"] == SHAPE_KIND {
+                widgets[i]["flip"] = json!(mirror);
+            }
+        }
+    }
+}
+
+/// Writes that a value was not recorded where a page would show one, or a switch in one of its two positions.
+fn mark_unrecorded(widgets: &mut [Json], colour: Option<Rgba>) {
+    let dash =
+        json!({"key": "", "en": NOT_RECORDED, "es": NOT_RECORDED, "style": "", "upper": false});
+    let mut switches = vec![];
+    for w in widgets
+        .iter_mut()
+        .filter(|w| UNRECORDED_FRAMES.iter().any(|n| w["name"] == *n))
+    {
+        w["active"] = json!(false);
+    }
+    for (i, w) in widgets.iter_mut().enumerate() {
+        let switch = w["name"] == SWITCH_WIDGET;
+        let empty = UNRECORDED_TEXTS.iter().any(|n| w["name"] == *n) && w.get("label").is_none();
+        if !(switch || empty) {
+            continue;
+        }
+        w["kind"] = json!(TEXT_FIELD_KIND);
+        w["label"] = dash.clone();
+        w["color"] = json!(colour);
+        w["textAlign"] = json!("Center");
+        for key in ["image", "bg", "border"] {
+            w[key] = Json::Null;
+        }
+        if switch {
+            switches.push(i as i64);
+        }
+    }
+    // the parts of a switch are inside it, and the parents come first
+    for (i, w) in widgets.iter_mut().enumerate() {
+        if switches.contains(&w["parent"].as_i64().unwrap_or(-1)) {
+            w["active"] = json!(false);
+            switches.push(i as i64);
+        }
+    }
 }
 
 const MANUFACTURER_PREFIX: &str = "SCItemManufacturer.";
@@ -697,6 +867,46 @@ mod tests {
     fn a_key_keeps_the_name_of_the_makers_record() {
         let k = key("RSI_2025", "Shields", 1.33);
         assert_eq!(parse_key(&k), Some(("RSI_2025", "Shields", 133)));
+    }
+
+    #[test]
+    fn the_shield_faces_stand_around_the_ship() {
+        let mut widgets = vec![
+            json!({"name": SHIELD_SHAPED, "parent": -1}),
+            json!({"name": SHIELD_ITEM, "parent": -1}),
+            json!({"name": SHIELD_ITEM, "parent": -1}),
+            json!({"name": "shape_Arc", "kind": SHAPE_KIND, "parent": 2}),
+        ];
+        arrange_shields(&mut widgets);
+        assert_eq!(widgets[1]["anchor"], json!(SHIELD_PLACES[0].0));
+        assert_eq!(widgets[2]["anchor"], json!(SHIELD_PLACES[1].0));
+        assert_eq!(widgets[2]["inLayout"], json!(false));
+        assert_eq!(widgets[3]["flip"], json!(SHIELD_PLACES[1].2));
+    }
+
+    #[test]
+    fn the_configuration_page_lists_each_tabs_settings() {
+        let vars: std::collections::HashMap<_, _> = setting_vars(&|_| None).into_iter().collect();
+        for (list, keys) in SETTING_LISTS.iter().enumerate() {
+            let at = format!("{SETTINGS_VAR}{}", list + 1);
+            assert!(matches!(vars.get(&at), Some(Var::Num(n)) if *n == keys.len() as f64));
+            assert!(vars.contains_key(&format!("{at}/[0000]/displayname")));
+        }
+    }
+
+    #[test]
+    fn what_no_capture_records_is_marked() {
+        let mut widgets = vec![
+            json!({"name": SWITCH_WIDGET, "parent": -1}),
+            json!({"name": "thumb", "parent": 0}),
+            json!({"name": UNRECORDED_TEXTS[0], "parent": -1}),
+            json!({"name": UNRECORDED_FRAMES[0], "parent": -1}),
+        ];
+        mark_unrecorded(&mut widgets, None);
+        assert_eq!(widgets[0]["label"]["en"], NOT_RECORDED);
+        assert_eq!(widgets[1]["active"], json!(false));
+        assert_eq!(widgets[2]["label"]["es"], NOT_RECORDED);
+        assert_eq!(widgets[3]["active"], json!(false));
     }
 
     #[test]

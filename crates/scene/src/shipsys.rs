@@ -401,6 +401,8 @@ pub fn hull_outline(
     let mut edges: Vec<Edge> = vec![];
     let mut index: HashMap<PlaceKey, usize> = HashMap::new();
     let (mut lo, mut hi) = ([1e9f64; 3], [-1e9f64; 3]);
+    // the triangles with their size, the largest of which give the hologram its body
+    let mut tris: Vec<(f64, [[f64; 3]; 3])> = vec![];
     for pt in &parts {
         if pt.kind != "render" {
             continue;
@@ -418,6 +420,7 @@ pub fn hull_outline(
                 continue;
             }
             let n = [n[0] / ln, n[1] / ln, n[2] / ln];
+            tris.push((ln, [a, b, c]));
             for p in [a, b, c] {
                 for k in 0..3 {
                     lo[k] = lo[k].min(p[k]);
@@ -485,35 +488,47 @@ pub fn hull_outline(
     let ext: Vec<f64> = (0..3)
         .map(|k| crate::materials::rnd(hi[k] - lo[k], 2))
         .collect();
+    tris.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut face: Vec<i64> = vec![];
+    for (_, t) in tris.iter().take(MAX_FACES) {
+        for p in t {
+            for k in 0..3 {
+                face.push((((p[k] - cen[k]) / half) * 1000.0).round_ties_even() as i64);
+            }
+        }
+    }
     let _ = (HashSet::<u8>::new(), Map::new());
-    Some(json!({"seg": flat, "ext": ext}))
+    Some(json!({"seg": flat, "face": face, "ext": ext}))
 }
 
-/// How a hologram shows the ship: turned about its own up axis and looked down on, in degrees.
-const HOLOGRAM_YAW: f64 = 35.0;
-const HOLOGRAM_PITCH: f64 = 50.0;
+/// The most triangles that give a hologram its body.
+const MAX_FACES: usize = 6000;
+/// How a hologram shows the ship: looked down on from behind, the nose up, by this many degrees above the level.
+const HOLOGRAM_PITCH: f64 = 68.0;
 /// The longer side of the picture, in pixels, and the width of its lines.
 const HOLOGRAM_PX: f64 = 768.0;
 const HOLOGRAM_LINE: f64 = 1.5;
+/// The body shows through itself: it is drawn in this many layers, each this strong, and the lines stronger over them.
+const HOLOGRAM_LAYERS: usize = 16;
+const HOLOGRAM_BODY_ALPHA: f64 = 0.13;
+const HOLOGRAM_LINE_ALPHA: f64 = 0.75;
 
-/// The picture of a `hull_outline` as the displays show the ship: its edges in white, seen from behind and above, the nose up
-/// and to the right.  `None` for an outline with no segment.
+/// The picture of a `hull_outline` as the displays show the ship: a see-through body with its edges, in white, seen from above
+/// and behind with the nose up, as the game's hologram stands. `None` for an outline with no segment.
 pub fn outline_svg(outline: &Value) -> Option<String> {
-    let flat: Vec<f64> = outline
-        .get("seg")?
-        .as_array()?
-        .iter()
-        .filter_map(Value::as_f64)
-        .collect();
-    let (yaw, pitch) = (HOLOGRAM_YAW.to_radians(), HOLOGRAM_PITCH.to_radians());
-    // ship space is y forward, z up; a picture's y runs down
-    let seen = |p: &[f64]| {
-        let (x, y) = (
-            p[0] * yaw.cos() + p[1] * yaw.sin(),
-            p[1] * yaw.cos() - p[0] * yaw.sin(),
-        );
-        [x, -(y * pitch.sin() + p[2] * pitch.cos())]
+    let numbers = |key: &str| -> Vec<f64> {
+        outline
+            .get(key)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_f64)
+            .collect()
     };
+    let (flat, faces) = (numbers("seg"), numbers("face"));
+    let pitch = HOLOGRAM_PITCH.to_radians();
+    // ship space is y forward, z up; a picture's y runs down
+    let seen = |p: &[f64]| [p[0], -(p[1] * pitch.sin() + p[2] * pitch.cos())];
     let segments: Vec<[[f64; 2]; 2]> = flat
         .as_chunks::<6>()
         .0
@@ -535,6 +550,19 @@ pub fn outline_svg(outline: &Value) -> Option<String> {
             (p[1] - low[1]) * scale + HOLOGRAM_LINE,
         ]
     };
+    let mut layers = vec![String::new(); HOLOGRAM_LAYERS];
+    for (i, t) in faces.as_chunks::<9>().0.iter().enumerate() {
+        let [a, b, c] = [&t[..3], &t[3..6], &t[6..]].map(|p| at(seen(p)));
+        layers[i % HOLOGRAM_LAYERS].push_str(&format!(
+            "M{:.1} {:.1}L{:.1} {:.1}L{:.1} {:.1}Z",
+            a[0], a[1], b[0], b[1], c[0], c[1]
+        ));
+    }
+    let body: String = layers
+        .iter()
+        .filter(|d| !d.is_empty())
+        .map(|d| format!(r##"<path d="{d}" fill="#fff" fill-opacity="{HOLOGRAM_BODY_ALPHA}"/>"##))
+        .collect();
     let path: String = segments
         .iter()
         .map(|[a, b]| (at(*a), at(*b)))
@@ -546,7 +574,7 @@ pub fn outline_svg(outline: &Value) -> Option<String> {
     ]
     .map(f64::ceil);
     Some(format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}"><path d="{path}" fill="none" stroke="#fff" stroke-width="{HOLOGRAM_LINE}" stroke-linecap="round"/></svg>"##
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">{body}<path d="{path}" fill="none" stroke="#fff" stroke-opacity="{HOLOGRAM_LINE_ALPHA}" stroke-width="{HOLOGRAM_LINE}" stroke-linecap="round"/></svg>"##
     ))
 }
 
