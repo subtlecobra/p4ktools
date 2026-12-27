@@ -921,7 +921,7 @@ struct VolOut {
 }
 
 /// A water volume placed in the zone: its surface outline in the zone's frame, how far the water reaches below it (metres) and what
-/// the game says of its colour (`socpak::volume_info`, `"water"`).
+/// the game says of its colour (`socpak::volume_info`, `"water"`).  `look` is added from its material (`MatRegistry::water_look`).
 fn water_surface(vol: &Value, m: &Mat) -> Value {
     let pts: Vec<[f64; 3]> = vol["pts"]
         .as_array()
@@ -931,7 +931,7 @@ fn water_surface(vol: &Value, m: &Mat) -> Value {
         .iter()
         .map(|p| json!([r4(p[0]), r4(p[1]), r4(p[2])]))
         .collect();
-    json!({"pts": pts, "depth": vol["depth"], "fog": vol["fog"], "density": vol["density"], "material": vol["material"]})
+    json!({"pts": pts, "depth": vol["depth"], "fog": vol["fog"], "density": vol["density"], "uv": vol["uv"], "material": vol["material"]})
 }
 
 /// AreaBox boxes (12 floats each: the matrix taking the unit cube [-1, 1]^3 to the world box), Room spheres (the matrix taking the
@@ -2382,7 +2382,14 @@ impl<'a> Zone<'a> {
                 st.mark("instance buffer");
                 (decals, decal_table, decal_skipped) = compile_decals(&stats, &mut registry);
                 st.mark("decals");
-                vol = Some(compile_volumes(&stats));
+                let mut volumes = compile_volumes(&stats);
+                for w in &mut volumes.water {
+                    let material = w["material"].as_str().unwrap_or("").to_string();
+                    if let Some(look) = registry.water_look(&material) {
+                        w["look"] = look;
+                    }
+                }
+                vol = Some(volumes);
                 st.mark("volumes");
                 let mut door_of = HashMap::new();
                 if let Some(cat) = cat {

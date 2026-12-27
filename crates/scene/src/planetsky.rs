@@ -88,8 +88,8 @@ pub const FROZEN_OCEAN_SHADER: &str = "FrozenOcean";
 pub const ICE_CRACKS_SLOT: &str = "TexSlot3";
 pub const ICE_NOISE_SLOT: &str = "TexSlot12";
 
-/// The ice numbers of a frozen ocean's material: `{ tiling, crack_opacity, roughness, snow_threshold, snow_falloff, snow_tint, cracks, noise }`
-/// (`IceGroundTiling`, `CrackOpacity`, `IceRoughness`, `SnowMaskThreshold`, `SnowMaskFalloff`, `SnowTintColor`; a value the material does not give
+/// The ice numbers of a frozen ocean's material: `{ tiling, crack_opacity, roughness, snow_threshold, snow_falloff, snow_tint, distance_colour, cracks, noise }`
+/// (`IceGroundTiling`, `CrackOpacity`, `IceRoughness`, `SnowMaskThreshold`, `SnowMaskFalloff`, `SnowTintColor`, `DistanceOceanColor`; a value the material does not give
 /// is `null`), and the archive paths of the pictures in `ICE_CRACKS_SLOT` and `ICE_NOISE_SLOT` (`null` when it names none or the archive does not
 /// hold one). `null` for a material of another shader.
 pub fn ocean_ice(sm: &mtl::SubMaterial, cracks: Option<String>, noise: Option<String>) -> Value {
@@ -100,6 +100,7 @@ pub fn ocean_ice(sm: &mtl::SubMaterial, cracks: Option<String>, noise: Option<St
     json!({
         "tiling": num("IceGroundTiling"), "crack_opacity": num("CrackOpacity"), "roughness": num("IceRoughness"),
         "snow_threshold": num("SnowMaskThreshold"), "snow_falloff": num("SnowMaskFalloff"), "snow_tint": colour(sm, "SnowTintColor"),
+        "distance_colour": colour(sm, "DistanceOceanColor"),
         "cracks": cracks, "noise": noise,
     })
 }

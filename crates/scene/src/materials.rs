@@ -111,6 +111,29 @@ fn param<'a>(params: &'a [(String, String)], k: &str) -> Option<&'a str> {
         .map(|(_, v)| v.as_str())
 }
 
+/// The shader of a water volume's material, its picture of what floats on the water and the flag that turns it on.
+const WATER_VOLUME_SHADER: &str = "WaterVolume";
+const WATER_SCUM_SLOT: &str = "TexSlot3";
+const WATER_SCUM_FLAG: &str = "%DECAL_MAP";
+/// The wave map that stands in for the engine's simulated one.
+const WATER_WAVES_PICTURE: &str = "EngineAssets/Textures/oceanwaves_ddn.tif";
+
+/// The numbers `water_look` gives of a water volume's material, and with scum its picture's path and numbers.
+#[allow(clippy::type_complexity)]
+fn water_numbers(s: &Sub) -> Option<(Value, Option<(&str, Value)>)> {
+    if s.shader != WATER_VOLUME_SHADER {
+        return None;
+    }
+    let p = &s.params;
+    let look = json!({"tiling": num_param(p, "Tilling", 1.0), "wave": num_param(p, "WaveScale", 0.0)});
+    let scum = s.texture(WATER_SCUM_SLOT).filter(|_| s.gen_mask.contains(WATER_SCUM_FLAG)).map(|picture| {
+        let n = json!({"tiling": num_param(p, "DecalTilling", 1.0), "strength": num_param(p, "DecalStrength", 1.0),
+            "falloff": num_param(p, "DecalFalloff", 1.0)});
+        (picture, n)
+    });
+    Some((look, scum))
+}
+
 /// `float(params.get(k, d))` with a default for a missing or malformed value.
 pub fn num_param(params: &[(String, String)], k: &str, d: f64) -> f64 {
     param(params, k).and_then(float_text).unwrap_or(d)
@@ -1367,6 +1390,30 @@ impl<'a> MatRegistry<'a> {
         }
         self.mat_idx.insert(key, gi);
         gi
+    }
+
+    /// What a water volume's material says of its surface: how often the waves repeat per metre (`Tilling`), how steep they are
+    /// (`WaveScale`), the picture they are read from, and with `%DECAL_MAP` the scum that floats on the water.  None for another
+    /// shader.  CONFIRMED (WaterVolume WaterPS and WV_WaterBufferProducerPS) for the numbers.  The engine makes the waves' picture
+    /// itself by simulation; the archive's ocean wave map stands in for it (INFERRED).
+    pub fn water_look(&mut self, mtl_path: &str) -> Option<Value> {
+        let subs = self.load_mtl(mtl_path)?;
+        let s = subs.first()?;
+        let (mut look, scum) = water_numbers(s)?;
+        if self.lazy_textures {
+            let map = self.texture(WATER_WAVES_PICTURE, "");
+            if map >= 0 {
+                look["map"] = json!(map);
+            }
+            if let Some((picture, mut scum)) = scum {
+                let tex = self.texture(picture, "");
+                if tex >= 0 {
+                    scum["tex"] = json!(tex);
+                    look["scum"] = scum;
+                }
+            }
+        }
+        Some(look)
     }
 
     /// The material description of one sub-material.
@@ -3014,6 +3061,25 @@ fn slot_is_missing(subs: usize, sub_idx: i64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_water_volume_material_gives_its_waves_and_scum() {
+        let param = |k: &str, v: &str| (k.to_string(), v.to_string());
+        let mut s = Sub {
+            shader: WATER_VOLUME_SHADER.into(),
+            params: vec![param("Tilling", "0.5"), param("WaveScale", "0.25"), param("DecalStrength", "0.8")],
+            textures: vec![(WATER_SCUM_SLOT.to_string(), "a/scum.tif".to_string())],
+            ..Default::default()
+        };
+        let (look, scum) = water_numbers(&s).unwrap();
+        assert_eq!(look, json!({"tiling": 0.5, "wave": 0.25}));
+        assert!(scum.is_none(), "without the flag the picture is not drawn");
+        s.gen_mask = format!("%SSREFL{WATER_SCUM_FLAG}");
+        let (_, scum) = water_numbers(&s).unwrap();
+        assert_eq!(scum.unwrap(), ("a/scum.tif", json!({"tiling": 1.0, "strength": 0.8, "falloff": 1.0})));
+        s.shader = "Illum".into();
+        assert!(water_numbers(&s).is_none());
+    }
 
     #[test]
     fn a_plant_is_coloured_by_its_table_unless_it_has_its_own_picture() {

@@ -685,7 +685,8 @@ pub fn volume_info(root: &Element) -> Option<Value> {
         "WaterVolume" => {
             // EMPIRICAL (110 containers of the live archive: pools, flooded rooms, cave ponds): the component's areaVertices are the
             // outline of the surface in entity space, at z = 0; the volume reaches waterVolumeDepth below it (INFERRED: the direction).
-            // waterFogColor may exceed 1 (linear, unscaled); the unit of waterFogDensity is not known.
+            // waterFogColor may exceed 1 (linear, unscaled).  CONFIRMED (WaterVolume WaterPS): light in the water falls as
+            // exp(-0.033 * waterFogDensity * metres).  waterUVScale scales the surface's texture coordinates (INFERRED: they are metres).
             let c = find_desc(root, "EntityComponentWaterVolume")?;
             let pts = points(c.find("areaVertices"), "pos", Some("Vertex"));
             if pts.len() < 3 {
@@ -696,7 +697,8 @@ pub fn volume_info(root: &Element) -> Option<Value> {
                 .unwrap_or("");
             Some(
                 json!({"kind": "water", "pts": pts, "depth": fl_or(c, "waterVolumeDepth", 0.0), "fog": floats_or(c.get("waterFogColor"), [0.0; 3]),
-                "density": fl_or(c, "waterFogDensity", 0.0), "material": material.replace('\\', "/")}),
+                "density": fl_or(c, "waterFogDensity", 0.0), "uv": floats_or(c.get("waterUVScale"), [1.0; 2]),
+                "material": material.replace('\\', "/")}),
             )
         }
         "ParticleEffect" | "HarvestableTagPoint" | "AudioTriggerSpot" | "TagPoint" => {
@@ -1557,6 +1559,7 @@ mod tests {
         assert_eq!(v["kind"], "water");
         assert_eq!(v["pts"].as_array().unwrap().len(), 3);
         assert_eq!(v["pts"][2], json!([-2.0, -3.0, 0.0]));
+        assert_eq!(v["uv"], json!([1.0, 1.0]));
         assert_eq!(
             (
                 v["depth"].as_f64(),
