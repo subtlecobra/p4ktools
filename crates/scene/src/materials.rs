@@ -307,8 +307,11 @@ fn crack_maps(s: &Sub) -> Option<(String, Option<String>)> {
     Some((mask.to_string(), find("ddna").map(str::to_string)))
 }
 
+/// Whether a texture is a normal map: `ddna` / `ddn` is a part of its name, not always the last (a layer's `*_ddna_wear`).
 fn is_ddna(n: &str) -> bool {
-    matches!(name_tail(n).as_str(), "ddna" | "ddn")
+    let name = n.rsplit('/').next().unwrap_or(n).to_lowercase();
+    let stem = name.split('.').next().unwrap_or("");
+    stem.split('_').any(|p| p == "ddna" || p == "ddn")
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -3365,6 +3368,7 @@ mod tests {
     #[test]
     fn slot_name_tests() {
         assert!(is_ddna("a/b_ddna.tif") && is_ddna("A_DDN.TIF") && !is_ddna("a_diff.tif"));
+        assert!(is_ddna("a/trim_c_ddna_wear.tif") && !is_ddna("a_ddna/trim_diff.tif"));
         assert_eq!(suffix("Data\\x\\foo_Spec.tif"), "spec");
         assert_eq!(suffix("$TintPaletteDecal"), "");
         assert_eq!(name_tail("a_b.c.d"), "b");
