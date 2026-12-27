@@ -24,6 +24,7 @@ use serde_json::{json, Map, Value};
 use crate::builder::{self, Options};
 use crate::fxlib::{find_effect, parse_node, split_effect_path, split_top, Node};
 use crate::materials::MatRegistry;
+use p4k_formats::mtl;
 use crate::skybox::{diffuse_texture, sub_material, MatFiles};
 use crate::planetsurface::srgb_byte;
 use crate::textures::{decode_rgba, DdsTexture};
@@ -134,6 +135,20 @@ type Params = BTreeMap<String, String>;
 
 fn params_of(el: &Element) -> Params {
     el.find("Params").map(|p| p.attrs.iter().cloned().collect()).unwrap_or_default()
+}
+
+/// The parameters of an emitter that is drawn with a material: what the emitter leaves out is the material's. A material that refracts makes heat
+/// haze of it; its first picture is the emitter's and its second the normals.
+fn with_material(p: &mut Params, m: &mtl::SubMaterial) {
+    if m.gen_mask.contains("%REFRACTION") {
+        p.entry("Refraction".into()).or_insert_with(|| "true".into());
+    }
+    for (param, slot) in [("Texture", "TexSlot1"), ("NormalTexture", "TexSlot2")] {
+        let named = p.get(param).is_some_and(|v| !v.trim().is_empty());
+        if let Some((_, file)) = m.textures.iter().find(|(k, _)| k == slot).filter(|_| !named) {
+            p.insert(param.into(), file.clone());
+        }
+    }
 }
 
 /// One emitter as the page plays it, or None for what shows nothing of its own (no sprite, light or mesh).
@@ -353,6 +368,7 @@ struct Reader<'a, 'b> {
     p4k: &'a P4k,
     textures: &'b mut Textures,
     libraries: BTreeMap<String, Option<Element>>,
+    materials: MatFiles,
     out: Vec<Value>,
 }
 
@@ -395,7 +411,13 @@ impl Reader<'_, '_> {
         params.extend(own);
         // an emitter with no parameters of its own only groups
         let at = if el.find("Params").is_some() && !disabled {
-            let mut e = drawn(&params, self.textures);
+            let mut given = params.clone();
+            if let Some(name) = given.get("Material").filter(|m| !m.is_empty()).cloned() {
+                if let Some(m) = sub_material(self.p4k, &(name, 0), &mut self.materials) {
+                    with_material(&mut given, m);
+                }
+            }
+            let mut e = drawn(&given, self.textures);
             e.insert("name".into(), json!(el.get("Name").unwrap_or("")));
             if let Some(parent) = parent {
                 e.insert("parent".into(), json!(parent));
@@ -418,7 +440,7 @@ impl Reader<'_, '_> {
 /// The emitters of an effect (`guid|Dir/Lib.name`), parents before children; empty when it cannot be read.
 pub fn effect(p4k: &P4k, path: &str, textures: &mut Textures) -> Vec<Value> {
     let Some((guid, lib, name)) = split_effect_path(path) else { return vec![] };
-    let mut reader = Reader { p4k, textures, libraries: BTreeMap::new(), out: vec![] };
+    let mut reader = Reader { p4k, textures, libraries: BTreeMap::new(), materials: MatFiles::new(), out: vec![] };
     let Some(root) = reader.library(&lib).and_then(|l| find_effect(l, &guid, &name)).cloned() else { return vec![] };
     reader.walk(&root, &Params::new(), None, 0);
     reader.out
@@ -621,6 +643,15 @@ mod tests {
         assert_eq!(vector(Some("y=-0.1"), [0.0; 3]), [0.0, -0.1, 0.0]);
         assert_eq!(vector(Some("(x=0.4,y=0.4,z=0.4),ExternalTinting=(0.3,Random=0.2)"), [1.0; 3]), [0.4; 3]);
         assert_eq!(vector(Some("ParticleAge=(t=0.1,v=(x=0.2,y=1,z=1))"), [1.0; 3]), [1.0; 3]);
+    }
+
+    #[test]
+    fn a_material_gives_an_emitter_what_it_leaves_out() {
+        let slots = [("TexSlot1", "A/M.tif"), ("TexSlot2", "A/M_ddn.tif")].map(|(k, v)| (k.to_owned(), v.to_owned()));
+        let material = mtl::SubMaterial { gen_mask: "%REFRACTION%NORMAL_MAP".into(), textures: slots.to_vec(), ..Default::default() };
+        let mut p: Params = [("NormalTexture".to_owned(), "A/Own_ddn.tif".to_owned())].into_iter().collect();
+        with_material(&mut p, &material);
+        assert_eq!((p["Texture"].as_str(), p["NormalTexture"].as_str(), p["Refraction"].as_str()), ("A/M.tif", "A/Own_ddn.tif", "true"));
     }
 
     #[test]
