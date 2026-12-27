@@ -26,6 +26,7 @@ pub mod dynv;
 pub mod elevator;
 pub mod encode;
 pub mod fxlib;
+pub mod gasclouds;
 pub mod gear;
 pub mod gearmodel;
 pub mod gearstats;

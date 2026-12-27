@@ -5,6 +5,7 @@ pub mod bc6h;
 pub mod bc7;
 pub mod bnk;
 pub mod cdf;
+pub mod cigvoxel;
 pub mod cryxml;
 pub mod dba;
 pub mod dcb;
