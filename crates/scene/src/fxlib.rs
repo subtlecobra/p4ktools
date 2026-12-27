@@ -331,7 +331,9 @@ pub fn find_effect<'a>(lib: &'a Element, guid: &str, name: &str) -> Option<&'a E
     all.iter()
         .copied()
         .find(|e| e.get("GUID").is_some_and(|g| g.eq_ignore_ascii_case(guid)))
+        // EMPIRICAL: a name may differ in case from the one that asks for it (vehicle destructions name no identifier)
         .or_else(|| all.iter().copied().find(|e| e.get("Name") == Some(name)))
+        .or_else(|| all.iter().copied().find(|e| e.get("Name").is_some_and(|n| n.eq_ignore_ascii_case(name))))
         // EMPIRICAL: some libraries (template_fps_impacts) prefix the effect names with the library name ("Template_FPS_Impacts.Imp_Metal")
         .or_else(|| {
             all.iter().copied().find(|e| {
@@ -614,6 +616,13 @@ mod tests {
             )
         );
         assert!(split_effect_path("no pipe").is_none());
+    }
+
+    #[test]
+    fn an_effect_is_found_by_its_name_in_another_case() {
+        let library = lib(r#"<lib><Particles Name="ALL.Wreck"/></lib>"#);
+        assert!(find_effect(&library, "", "all.wreck").is_some());
+        assert!(find_effect(&library, "", "all.other").is_none());
     }
 
     #[test]
