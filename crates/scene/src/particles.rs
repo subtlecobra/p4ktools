@@ -24,6 +24,7 @@ use serde_json::{json, Map, Value};
 use crate::builder::{self, Options};
 use crate::fxlib::{find_effect, parse_node, split_effect_path, split_top, Node};
 use crate::materials::MatRegistry;
+use crate::skybox::{diffuse_texture, sub_material, MatFiles};
 use crate::planetsurface::srgb_byte;
 use crate::textures::{decode_rgba, DdsTexture};
 
@@ -484,27 +485,62 @@ fn resampled(rgba: &[u8], w: usize, h: usize, side: usize) -> Vec<u8> {
 /// The most triangles of a particle's mesh.
 const MAX_MESH_TRIS: usize = 20_000;
 
-/// The mesh of particles that are of geometry, piece by piece (a node of the file each, in its own frame): the number of pieces and each one's
-/// number of vertices as little-endian u32, then the vertices of the triangles of all of them, x, y, z as f32.
-pub fn mesh(p4k: &P4k, path: &str) -> Option<Vec<u8>> {
+/// The mesh of particles that are of geometry: its pieces (a node of the file each, in its own frame), each of one or more groups of triangles
+/// by material. Little-endian: the number of groups; per group u32 piece, u32 number of vertices, u32 `number` of its diffuse texture (all ones
+/// for none) and the material's diffuse colour as three f32; then the vertices of the triangles of all groups, x, y, z, u, v as f32.
+pub fn mesh(p4k: &P4k, path: &str, number: &mut dyn FnMut(&str) -> u32) -> Option<Vec<u8>> {
     let entry = p4k.find_path(path, ".cgf")?;
     let opts = Options { with_render: true, with_collision: false, max_render_tris: Some(MAX_MESH_TRIS), mtl_override: None, with_frames: false };
-    let (_info, parts) = builder::build_scene(p4k, entry, &opts, &mut MatRegistry::new(p4k)).ok()?;
-    let mut pieces: BTreeMap<i64, Vec<[f64; 3]>> = BTreeMap::new();
+    let mut registry = MatRegistry::new(p4k);
+    let (_info, parts) = builder::build_scene(p4k, entry, &opts, &mut registry).ok()?;
+    let mut vertices: BTreeMap<(i64, Option<i64>), Vec<MeshVertex>> = BTreeMap::new();
     for part in parts.iter().filter(|p| p.kind == "render") {
-        let vertices = part.tris.iter().flat_map(|t| t.iter().filter_map(|&i| part.verts.get(i as usize).copied()));
-        pieces.entry(part.node).or_default().extend(vertices);
+        let corner = |i: u32| {
+            let v = part.verts.get(i as usize)?;
+            let uv = part.uv.get(i as usize).copied().unwrap_or([0.0, 0.0]);
+            Some([v[0] as f32, v[1] as f32, v[2] as f32, uv[0] as f32, uv[1] as f32])
+        };
+        vertices.entry((part.node, part.mat)).or_default().extend(part.tris.iter().flat_map(|t| t.iter().filter_map(|&i| corner(i))));
     }
-    pieces.retain(|_, v| !v.is_empty());
-    (!pieces.is_empty()).then(|| packed_mesh(&pieces.into_values().collect::<Vec<_>>()))
+    vertices.retain(|_, v| !v.is_empty());
+    let (keys, mut files) = (registry.mat_keys(), MatFiles::new());
+    let mut nodes: Vec<i64> = vertices.keys().map(|k| k.0).collect();
+    nodes.dedup();
+    let groups: Vec<MeshGroup> = vertices
+        .into_iter()
+        .map(|((node, mat), vertices)| {
+            let material = mat.and_then(|m| keys.get(&m)).and_then(|k| sub_material(p4k, k, &mut files));
+            MeshGroup {
+                piece: nodes.partition_point(|&n| n < node),
+                texture: material.and_then(diffuse_texture).map_or(u32::MAX, |t| number(&t)),
+                colour: material.map_or([1.0; 3], |m| m.diffuse),
+                vertices,
+            }
+        })
+        .collect();
+    (!groups.is_empty()).then(|| packed_mesh(&groups))
 }
 
-/// The answer of `mesh` for these pieces.
-fn packed_mesh(pieces: &[Vec<[f64; 3]>]) -> Vec<u8> {
-    let count = |n: usize| (n as u32).to_le_bytes();
-    let mut out = count(pieces.len()).to_vec();
-    out.extend(pieces.iter().flat_map(|p| count(p.len())));
-    out.extend(pieces.iter().flatten().flat_map(|v| v.map(|x| (x as f32).to_le_bytes())).flatten());
+/// x, y, z, u, v.
+type MeshVertex = [f32; 5];
+
+/// The triangles of a piece of a mesh that one material draws.
+struct MeshGroup {
+    piece: usize,
+    texture: u32,
+    colour: [f64; 3],
+    vertices: Vec<MeshVertex>,
+}
+
+/// The answer of `mesh` for these groups.
+fn packed_mesh(groups: &[MeshGroup]) -> Vec<u8> {
+    let word = |n: usize| (n as u32).to_le_bytes();
+    let mut out = word(groups.len()).to_vec();
+    for g in groups {
+        out.extend([word(g.piece), word(g.vertices.len()), g.texture.to_le_bytes()].concat());
+        out.extend(g.colour.iter().flat_map(|&c| (c as f32).to_le_bytes()));
+    }
+    out.extend(groups.iter().flat_map(|g| g.vertices.iter().flatten()).flat_map(|x| x.to_le_bytes()));
     out
 }
 
@@ -540,11 +576,13 @@ mod tests {
     }
 
     #[test]
-    fn a_mesh_gives_its_pieces_and_then_their_triangles() {
-        let out = packed_mesh(&[vec![[1.0, 0.0, 0.0]; 3], vec![[0.0, 2.0, 0.0]; 6]]);
-        assert_eq!(out.len(), 4 * 3 + 9 * 12);
-        assert_eq!(out[..12], [2, 0, 0, 0, 3, 0, 0, 0, 6, 0, 0, 0]);
-        assert_eq!(out[12..16], 1.0f32.to_le_bytes());
+    fn a_mesh_gives_its_groups_and_then_their_triangles() {
+        let group = |piece, texture, n| MeshGroup { piece, texture, colour: [0.5, 1.0, 1.0], vertices: vec![[1.0, 2.0, 3.0, 0.25, 0.75]; n] };
+        let out = packed_mesh(&[group(0, 4, 3), group(1, u32::MAX, 6)]);
+        assert_eq!(out.len(), 4 + 2 * 24 + 9 * 20);
+        assert_eq!(out[..16], [2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0]);
+        assert_eq!(out[16..20], 0.5f32.to_le_bytes());
+        assert_eq!(out[52..56], 1.0f32.to_le_bytes());
     }
 
     #[test]

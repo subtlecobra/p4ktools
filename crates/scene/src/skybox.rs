@@ -190,6 +190,25 @@ pub fn nodes(p4k: &P4k, system: &str) -> Result<Vec<SkyNode>, String> {
     Ok(out)
 }
 
+/// The material files read so far, by their names.
+pub(crate) type MatFiles = HashMap<String, Vec<mtl::SubMaterial>>;
+
+/// The sub-material a registry's key (material file and index) names.
+pub(crate) fn sub_material<'a>(p4k: &P4k, (file, index): &(String, i64), files: &'a mut MatFiles) -> Option<&'a mtl::SubMaterial> {
+    let list = files.entry(file.clone()).or_insert_with(|| {
+        p4k.find_path(&format!("{}{MATERIAL_EXTENSION}", file.trim_end_matches(MATERIAL_EXTENSION)), MATERIAL_EXTENSION)
+            .and_then(|e| p4k.read(e).ok())
+            .and_then(|b| mtl::parse_mtl(&b).ok())
+            .unwrap_or_default()
+    });
+    list.get((*index).max(0) as usize)
+}
+
+/// The archive path of a sub-material's diffuse texture, when it names one.
+pub(crate) fn diffuse_texture(m: &mtl::SubMaterial) -> Option<String> {
+    m.textures.iter().find(|(k, _)| k == SLOT_DIFFUSE).map(|(_, f)| texture_path(f))
+}
+
 /// The mesh of one brush geometry with its materials; `material` overrides the geometry's own (empty for none). Kept after the first read.
 pub fn mesh(p4k: &P4k, path: &str, material: &str) -> Option<Arc<SkyMesh>> {
     static CACHE: OnceLock<Mutex<HashMap<String, Option<Arc<SkyMesh>>>>> = OnceLock::new();
@@ -216,7 +235,7 @@ fn build(p4k: &P4k, path: &str, material: &str) -> Option<SkyMesh> {
     let mut registry = MatRegistry::new(p4k);
     let (_info, parts) = builder::build_scene(p4k, entry, &opts, &mut registry).ok()?;
     let keys = registry.mat_keys();
-    let mut files: HashMap<String, Vec<mtl::SubMaterial>> = HashMap::new();
+    let mut files = MatFiles::new();
     let (mut vb, mut ib, mut cb) = (Vec::<u8>::new(), Vec::<u8>::new(), Vec::<u8>::new());
     let (mut nv, mut ni) = (0u32, 0u32);
     let mut out = vec![];
@@ -265,31 +284,17 @@ fn build(p4k: &P4k, path: &str, material: &str) -> Option<SkyMesh> {
             params: Vec::new(),
             srgb: false,
         };
-        if let Some((file, index)) = p.mat.and_then(|m| keys.get(&m)) {
-            let list = files.entry(file.clone()).or_insert_with(|| {
-                p4k.find_path(
-                    &format!(
-                        "{}{MATERIAL_EXTENSION}",
-                        file.trim_end_matches(MATERIAL_EXTENSION)
-                    ),
-                    MATERIAL_EXTENSION,
-                )
-                .and_then(|e| p4k.read(e).ok())
-                .and_then(|b| mtl::parse_mtl(&b).ok())
-                .unwrap_or_default()
-            });
-            if let Some(sm) = list.get((*index).max(0) as usize) {
-                part.shader = sm.shader.clone();
-                part.diffuse = sm.diffuse;
-                part.opacity = sm.opacity;
-                part.glow = sm.glow;
-                part.name = sm.name.clone();
-                part.mask = sm.gen_mask.clone();
-                part.params = sm.params.clone();
-                if let Some((_, f)) = sm.textures.iter().find(|(k, _)| k == SLOT_DIFFUSE) {
-                    part.texture = texture_path(f);
-                    part.srgb = stored_srgb(p4k, &part.texture);
-                }
+        if let Some(sm) = p.mat.and_then(|m| keys.get(&m)).and_then(|k| sub_material(p4k, k, &mut files)) {
+            part.shader = sm.shader.clone();
+            part.diffuse = sm.diffuse;
+            part.opacity = sm.opacity;
+            part.glow = sm.glow;
+            part.name = sm.name.clone();
+            part.mask = sm.gen_mask.clone();
+            part.params = sm.params.clone();
+            if let Some(texture) = diffuse_texture(sm) {
+                part.srgb = stored_srgb(p4k, &texture);
+                part.texture = texture;
             }
         }
         out.push(part);
