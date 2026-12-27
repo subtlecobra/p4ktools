@@ -244,6 +244,26 @@ fn glass_decal(s: &Sub) -> Option<(&str, Value)> {
     ))
 }
 
+/// The %CONDENSATION droplets of a GlassPBR pane: their normal map and {tile, amount}, or None where the material has no amount or no map.
+///
+/// CONFIRMED (GlassPBR_PS GL41): the map's xy at uv0 * CondensationTiling, times the material's Condensation, is laid onto the pane's
+/// normal (reoriented, the channels swapped as for the normal map).  Both numbers are the material's own, nothing per instance.
+/// EMPIRICAL: the map is TexSlot15; materials with an amount but no map there show none.
+fn glass_condensation(s: &Sub) -> Option<(&str, Value)> {
+    if !gen_has(&s.gen_mask, "CONDENSATION") {
+        return None;
+    }
+    let p = &s.params;
+    let amount = num_param(p, "Condensation", 0.0);
+    let map = s.texture("TexSlot15").filter(|m| is_ddna(m))?;
+    (amount > 0.0).then(|| {
+        (
+            map,
+            json!({"tile": num_param(p, "CondensationTiling", 1.0), "amount": amount}),
+        )
+    })
+}
+
 /// A pane's own gloss (`shine`: Shininess as 0..1, which the normal map's smoothness multiplies), left out when the file says none.
 fn insert_pane_gloss(out: &mut Value, s: &Sub) {
     if s.shininess > 0.0 {
@@ -1650,7 +1670,7 @@ impl<'a> MatRegistry<'a> {
     /// by GlassVStretch; transmittance Tr = (1 - fresnel) * exp(-0.1 (1/tint - 1) L).  The blend is dual-source (INFERRED); the
     /// viewer draws a multiplicative pass for Tr and an additive pass for the reflection.  Dirt: see `glass_dirt`.  Thin film (system
     /// texture, sc-45) and the tint palette (GL2000001 diff) are drawn.  Refraction: see `glass_refraction`.  Wear and decal: see `glass_wear`, `glass_decal`.  Not drawn: emissive map /
-    /// drop shadow, cracks and frost (their amount is per instance), condensation and the tint map.
+    /// drop shadow, cracks and frost (their amount is per instance) and the tint map.  Condensation: see `glass_condensation`.
     fn glass(&mut self, s: &Sub) -> Option<Value> {
         let p = &s.params;
         let n = s.texture("TexSlot2");
@@ -1698,9 +1718,13 @@ impl<'a> MatRegistry<'a> {
             if let Some(c) = self.glass_cracks(s) {
                 out["crack"] = c;
             }
-            for (key, layer) in [("wear", glass_wear(s)), ("decal", glass_decal(s))] {
+            for (key, chan, layer) in [
+                ("wear", "", glass_wear(s)),
+                ("decal", "", glass_decal(s)),
+                ("cond", "ng", glass_condensation(s)),
+            ] {
                 if let Some((map, mut numbers)) = layer {
-                    numbers["t"] = json!(self.texture(map, ""));
+                    numbers["t"] = json!(self.texture(map, chan));
                     out[key] = numbers;
                 }
             }
@@ -3030,6 +3054,27 @@ mod tests {
         let mut none = json!({});
         insert_pane_gloss(&mut none, &Sub::default());
         assert_eq!(none, json!({}));
+    }
+
+    #[test]
+    fn only_a_pane_with_an_amount_and_a_map_has_condensation() {
+        let mut s = Sub {
+            gen_mask: "%CONDENSATION".into(),
+            textures: vec![("TexSlot15".into(), "drops_ddna.tif".into())],
+            params: vec![("Condensation".into(), "0".into())],
+            ..Sub::default()
+        };
+        assert_eq!(glass_condensation(&s), None);
+        s.params = vec![
+            ("Condensation".into(), "0.5".into()),
+            ("CondensationTiling".into(), "4".into()),
+        ];
+        assert_eq!(
+            glass_condensation(&s),
+            Some(("drops_ddna.tif", json!({"tile": 4.0, "amount": 0.5})))
+        );
+        s.textures.clear();
+        assert_eq!(glass_condensation(&s), None);
     }
 
     #[test]
