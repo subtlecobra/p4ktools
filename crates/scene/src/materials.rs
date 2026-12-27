@@ -407,6 +407,19 @@ pub fn is_supported_shader(shader: &str) -> bool {
         || shader_fx(shader).is_some()
 }
 
+/// The `MtlFlags` bit of a decal whose diffuse map is a picture of its shading (dark in the cavities), not of its colour: the parallax screws,
+/// vents, panel lines and embossed marks, which take the colour of what they lie on. EMPIRICAL: 2,781 of 2,965 sub-materials of weapons,
+/// characters and ships with a `pom` map carry it, 555 of 6,264 others (mostly panel lines), and the maps looked at with it are all grey.
+/// INFERRED: that it picks the game's decal blend state which leaves the colour and specular targets alone.
+const MTL_DECAL_KEEPS_SURFACE: u64 = 0x2000_0000;
+
+/// `cav` for a decal whose picture is its shading (`MTL_DECAL_KEEPS_SURFACE`).
+fn insert_cavity(out: &mut Map<String, Value>, s: &Sub) {
+    if s.flags & MTL_DECAL_KEEPS_SURFACE != 0 {
+        out.insert("cav".into(), json!(true));
+    }
+}
+
 /// A MeshDecal whose diffuse is the engine placeholder '$RenderToTexture' (EMPIRICAL: the 'RTT_Text_To_Decal' sub-materials of ship
 /// hulls, %USE_RTT_UV_FOR_DIFFUSE: the ship's name painted at run time by a RenderToTexture entity).  The viewer has no such texture
 /// and drew the decal quad in its flat Diffuse colour; these ranges are left out of the zone meshes instead.
@@ -444,6 +457,15 @@ fn unlit_emits(s: &SubMaterial) -> bool {
         "Organic" | "Vegetation" => glow_intensity(s) > 0.0,
         _ => true,
     }
+}
+
+/// The uniform colour such a sub-material (`unlit_emits`) gives out. A GlassPBR pane's shader has MatEmissiveColor only with %EMISSIVE_MAP
+/// (CONFIRMED, the permutations' resources), so a lens or visor without the map is dark whatever its Emissive says. The map is not drawn on a
+/// pane: a glow of full strength (a lit sign) stays on the whole pane, a weaker one, which marks only parts of a lens, is left out (our choice).
+fn unlit_colour(s: &SubMaterial) -> Option<[f64; 3]> {
+    let pane_dark = s.shader == "GlassPBR"
+        && !(gen_has(&s.gen_mask, "EMISSIVE_MAP") && glow_intensity(s) >= 1.0);
+    (unlit_emits(s) && !pane_dark).then_some(s.emissive)
 }
 
 /// How a sub-material emits light (`emission`): kind 'd' = the lit / blended diffuse is the emission colour, 'm' = HardSurface
@@ -1504,8 +1526,8 @@ impl<'a> MatRegistry<'a> {
                     None
                 }),
             );
-        } else if unlit_emits(s) {
-            mat.insert("emissive".into(), g4(&s.emissive)); // Hologram, Monitor, ...: the Emissive colour as before
+        } else if let Some(c) = unlit_colour(s) {
+            mat.insert("emissive".into(), g4(&c)); // Hologram, Monitor, ...: the Emissive colour as before
         }
         // the cap under the hair cards: a density map the engine blends over the skin, for a viewer that cannot to leave out
         if sh == "HairPBR" && gen_has(&s.gen_mask, "HAIR_CAP") {
@@ -2376,6 +2398,7 @@ impl<'a> MatRegistry<'a> {
         );
         out.insert("k".into(), json!(if mesh { 1 } else { 0 }));
         out.insert("v".into(), json!(decal_variant(&s.shader, &s.gen_mask)));
+        insert_cavity(&mut out, s);
         let mut ga = s.glow_amount;
         if ga.is_none() && param(p, "GlowAmount").is_some() {
             ga = Some(num(&["GlowAmount"], 0.0));
@@ -3200,6 +3223,15 @@ mod tests {
     }
 
     #[test]
+    fn a_decal_says_its_picture_is_shading_only_with_the_material_flag() {
+        for (flags, want) in [(0x6300_00A0, json!({"cav": true})), (0x0300_00A0, json!({}))] {
+            let mut out = Map::new();
+            insert_cavity(&mut out, &Sub { flags, ..Sub::default() });
+            assert_eq!(Value::Object(out), want);
+        }
+    }
+
+    #[test]
     fn a_pane_gives_its_own_gloss_when_the_file_says_one() {
         let mut out = json!({});
         insert_pane_gloss(
@@ -3362,6 +3394,27 @@ mod tests {
         s.shader = "Monitor".into();
         s.glow = 0.0;
         assert!(unlit_emits(&s));
+    }
+
+    #[test]
+    fn a_pane_gives_out_light_only_through_an_emissive_map() {
+        let mut s = SubMaterial {
+            shader: "GlassPBR".into(),
+            emissive: [1.0; 3],
+            ..Sub::default()
+        };
+        assert_eq!(unlit_colour(&s), None);
+        // a glow without the map changes nothing
+        s.glow = 1.0;
+        assert_eq!(unlit_colour(&s), None);
+        s.gen_mask = "%NORMAL_MAP%EMISSIVE_MAP".into();
+        assert_eq!(unlit_colour(&s), Some([1.0; 3]));
+        // a faint glow marks only parts of a lens
+        s.glow = 0.015;
+        assert_eq!(unlit_colour(&s), None);
+        s.glow = 0.0;
+        s.shader = "Monitor".into();
+        assert_eq!(unlit_colour(&s), Some([1.0; 3]));
     }
 
     #[test]
@@ -3800,6 +3853,7 @@ mod tests {
             alpha_test: 0.0,
             glow: 0.0,
             glow_amount: None,
+            flags: 0,
             diffuse_tex: None,
             default_palette: String::new(),
             lone: false,

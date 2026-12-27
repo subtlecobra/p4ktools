@@ -155,6 +155,8 @@ pub struct SubMaterial {
     pub glow: f64,
     /// `GlowAmount`, None when absent (the engine prefers it to Glow, CONFIRMED)
     pub glow_amount: Option<f64>,
+    /// `MtlFlags`, the material's render flags (0 when absent).
+    pub flags: u64,
     pub diffuse_tex: Option<String>,
     /// The root material's `DefaultPalette`: the tint palette the engine applies to an object that names none (empty when absent)
     pub default_palette: String,
@@ -277,6 +279,7 @@ pub fn parse_mtl(data: &[u8]) -> Result<Vec<SubMaterial>> {
             alpha_test: strict_float(m, "AlphaTest", 0.0)?,
             glow: float(m.get("Glow"), 0.0),
             glow_amount: m.get("GlowAmount").and_then(float_text),
+            flags: m.get("MtlFlags").and_then(|v| v.parse().ok()).unwrap_or(0),
             diffuse_tex,
             default_palette: root.get("DefaultPalette").unwrap_or("").to_string(),
             lone,
