@@ -10,7 +10,7 @@
 //! * Materials: one *slot* per (material file, sub-material); `slot_materials` turns the slots into materials, with the layered description
 //!   and texture list the item pages evaluate when `lazy` (see `slot_materials`).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use p4k::P4k;
 use p4k_formats::{cdf, ivo, skeleton, socpak};
@@ -68,6 +68,9 @@ pub struct ItemModel {
     pub parts: Vec<MPart>,
     pub frames: HashMap<String, Mat>,
     pub notes: Vec<String>,
+    /// The material files (as in the parts' keys) of pieces hung on the model that have one of their own, such as a stock or an
+    /// iron sight: a colour's material file takes the place of the model's own only.
+    pub others: HashSet<String>,
 }
 
 /// Copy of an item-model part with its vertices and its stored tangent frame (when both `nrm` and `tan` are present) moved by `m`.
@@ -101,6 +104,11 @@ pub(crate) fn strip_mtl(p: &str) -> String {
     } else {
         p.to_string()
     }
+}
+
+/// Whether two material paths name one file, whatever their case, slashes, leading `Data/` and extension.
+fn same_mtl(a: &str, b: &str) -> bool {
+    crate::paints::material_key(a) == crate::paints::material_key(b)
 }
 
 /// ItemModel of a .cgf / .cga (render parts only; collision and NoDraw proxies are skipped).
@@ -357,6 +365,13 @@ pub fn cdf_model(
         out.frames
             .insert(b.name.to_lowercase(), row_major(b.aq, b.ap));
     }
+    // the model's own material: its skin's, else the character definition's
+    let own_mtl = c.attachments.iter().find(|a| a.atype == "CA_SKIN" && !a.binding.is_empty()).map(|a| {
+        let named = strip_mtl(&a.material.replace('\\', "/"));
+        let of_cdf = strip_mtl(&c.material.replace('\\', "/"));
+        [named, of_cdf].into_iter().find(|m| !m.is_empty()).unwrap_or_else(|| skin_own_material(p4k, items, &a.binding))
+    });
+    let own_mtl = own_mtl.unwrap_or_else(|| strip_mtl(&c.material.replace('\\', "/")));
     for a in &c.attachments {
         if a.atype == "CA_SKIN" && !a.binding.is_empty() {
             let pick = material
@@ -388,6 +403,10 @@ pub fn cdf_model(
                 Some(a.material.as_str()).filter(|m| !m.is_empty()),
             )?;
             let m = socpak::compose(&frame, &cdf_matrix(a.pos, a.rot));
+            if !own_mtl.is_empty() {
+                let foreign = sub.parts.iter().filter_map(|p| p.key.as_ref()).filter(|k| !same_mtl(&k.0, &own_mtl));
+                out.others.extend(foreign.map(|k| k.0.clone()));
+            }
             out.parts
                 .extend(sub.parts.iter().map(|pt| move_part(pt, &m)));
         }
@@ -562,6 +581,8 @@ pub struct Slot {
     pub cls: Option<String>,
     pub mtl: Option<String>,
     pub sub: i64,
+    /// the material is a hung piece's own (see [`ItemModel::others`]): a colour's material file does not replace it
+    pub keeps: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -607,6 +628,7 @@ pub fn build_scene(ctx: &Ctx, cls: &str, load: &HashMap<String, String>) -> Resu
                     cls: src_cls.get(src).cloned(),
                     mtl: pt.key.as_ref().map(|k| k.0.clone()),
                     sub: pt.key.as_ref().map_or(-1, |k| k.1),
+                    keeps: pt.key.as_ref().is_some_and(|k| model.others.contains(&k.0)),
                 });
                 sc.slots.len() - 1
             });
@@ -920,7 +942,7 @@ pub fn slot_materials_worn(
         };
         let pal = palette_of(&look.palette);
         if let (Some(lm), Some(_)) = (
-            look.material.as_ref().filter(|m| !m.is_empty()),
+            look.material.as_ref().filter(|m| !m.is_empty() && !s.keeps),
             mtl.as_ref(),
         ) {
             mtl = Some(strip_mtl(lm));
@@ -1078,6 +1100,11 @@ pub fn slot_materials_worn(
                 .filter(|md| truthy(Some(md)) && truthy(md.get("blend")))
             {
                 // MeshDecal / Illum %DECAL: the viewer shapes the alpha and the glow itself, so the material's own alpha test replaces the cut-out
+                let mut md = md.clone();
+                // a mesh decal keeps its normal map and specular colour in other slots than a plain surface (see `maps`)
+                if let Some(maps) = base.get("maps").filter(|_| sm.shader == "MeshDecal") {
+                    decal_surface(maps, &mut m, &mut md);
+                }
                 m.insert("md".into(), md.clone());
                 m.insert("alpha_test".into(), base["alpha_test"].clone());
                 m.remove("decal");
@@ -1140,6 +1167,22 @@ pub fn slot_materials_worn(
     Value::Object(out)
 }
 
+/// What a viewer's plain program lights a mesh decal with, from its `maps` block: the normal and gloss map as the material's `nrm`,
+/// and on `md` the specular colour `sc`, the specular map `sp` that multiplies it and the factor `gl` on the map's gloss.
+fn decal_surface(maps: &Value, material: &mut Map<String, Value>, md: &mut Value) {
+    let texture = |key: &str| maps.get(key).and_then(Value::as_i64).filter(|i| *i >= 0);
+    if let Some(normal) = texture("norm") {
+        material.insert("nrm".into(), json!(normal));
+    }
+    if let Some(spec) = texture("spec") {
+        md["sp"] = json!(spec);
+    }
+    md["sc"] = maps["specColor"].clone();
+    if let Some(gloss) = maps.get("gloss") {
+        md["gl"] = gloss.clone();
+    }
+}
+
 /// What a model's palettes give the viewer: their entries, and their decal texture (stencils) as one more of the model's textures.
 fn model_palettes(palettes: &[Value], mut texture: impl FnMut(&str) -> i64) -> Vec<Value> {
     palettes
@@ -1156,6 +1199,14 @@ fn model_palettes(palettes: &[Value], mut texture: impl FnMut(&str) -> i64) -> V
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_mesh_decal_is_lit_with_its_own_maps() {
+        let (mut material, mut md) = (serde_json::Map::new(), serde_json::json!({}));
+        super::decal_surface(&serde_json::json!({"norm": 3, "spec": -1, "specColor": [0.5, 0.5, 0.5], "gloss": 0.8}), &mut material, &mut md);
+        assert_eq!(material["nrm"], 3);
+        assert_eq!(md, serde_json::json!({"sc": [0.5, 0.5, 0.5], "gl": 0.8}));
+    }
+
     use super::*;
     use p4k_formats::mtl::SubMaterial;
 

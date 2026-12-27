@@ -535,6 +535,7 @@ pub(crate) fn push_part(rig: &mut GearRig, p: MPart, skin: PartSkin) {
         cls: None,
         mtl: Some(key.0).filter(|m| !m.is_empty()),
         sub: key.1,
+        keeps: false,
     };
     let at = match rig.scene.slots.iter().position(|s| *s == slot) {
         Some(i) => i,

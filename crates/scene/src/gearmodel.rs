@@ -6,7 +6,7 @@
 //! * 'Worn' adds the body (`body/m_body.skin` / `f_body`) in the same bind pose, drawn in a flat skin tone; the pose is the skeleton's bind
 //!   pose (a T-pose).  A rigid backpack is moved onto the back by `back_frame` (INFERRED and approximate).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use p4k::P4k;
 use p4k_formats::skeleton;
@@ -121,7 +121,7 @@ pub fn body_scene(p4k: &P4k, sex: &str) -> Scene {
     let mut sc = Scene::default();
     let mut idx = SlotIndex::new();
     for pt in body_parts(p4k, sex) {
-        add_part(&mut sc, &mut idx, &pt, "body");
+        add_part(&mut sc, &mut idx, &pt, "body", &HashSet::new());
     }
     sc
 }
@@ -147,7 +147,7 @@ pub fn match_skin_tone(mats: &mut Value) {
 }
 
 /// Append a part, giving it the slot of its source and material.
-fn add_part(sc: &mut Scene, idx: &mut SlotIndex, pt: &MPart, src: &str) {
+fn add_part(sc: &mut Scene, idx: &mut SlotIndex, pt: &MPart, src: &str, others: &HashSet<String>) {
     let slot = *idx
         .entry((src.to_string(), pt.key.clone()))
         .or_insert_with(|| {
@@ -156,6 +156,7 @@ fn add_part(sc: &mut Scene, idx: &mut SlotIndex, pt: &MPart, src: &str) {
                 cls: None,
                 mtl: pt.key.as_ref().map(|k| k.0.clone()),
                 sub: pt.key.as_ref().map_or(-1, |k| k.1),
+                keeps: pt.key.as_ref().is_some_and(|k| others.contains(&k.0)),
             });
             sc.slots.len() - 1
         });
@@ -456,7 +457,7 @@ pub fn build_scene(
     let model = load_worn(p4k, items, &path, &mat)?;
     let mut idx: SlotIndex = HashMap::new();
     for pt in &model.parts {
-        add_part(&mut sc, &mut idx, pt, "body");
+        add_part(&mut sc, &mut idx, pt, "body", &model.others);
     }
     let mut notes: Vec<String> = model.notes.clone();
     let low = path.to_lowercase();
@@ -485,7 +486,7 @@ pub fn build_scene(
                 Ok(m) => {
                     let src = att_src(&apal);
                     for pt in &m.parts {
-                        add_part(&mut sc, &mut idx, pt, &src);
+                        add_part(&mut sc, &mut idx, pt, &src, &m.others);
                     }
                     notes.push(format!("default-loadout part {} added", acls));
                 }
@@ -496,7 +497,7 @@ pub fn build_scene(
     if worn && !sc.parts.is_empty() {
         // one flat slot for the whole body: the item pages do not draw its materials
         for pt in body_parts(p4k, sex) {
-            add_part(&mut sc, &mut idx, &MPart { key: None, ..pt }, "human");
+            add_part(&mut sc, &mut idx, &MPart { key: None, ..pt }, "human", &HashSet::new());
         }
     }
     let set: std::collections::BTreeSet<String> = notes.into_iter().collect();

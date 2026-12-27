@@ -889,6 +889,7 @@ impl<'a> OutfitPages<'a> {
             cls: None,
             mtl: None,
             sub: -1,
+            keeps: false,
         }];
         let mats =
             gearmodel::slot_materials(c.p4k, c.items, &slots, None, None, None, true, true, 0.0);
