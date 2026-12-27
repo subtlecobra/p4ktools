@@ -297,7 +297,14 @@ fn drawn(p: &Params, textures: &mut Textures) -> Map<String, Value> {
     if get("ParticleSystem").is_some_and(|v| v.starts_with("RParticle")) {
         let part = |k: &str, name: &str, d: f64| get(k).and_then(|s| item(s, name)).and_then(number).unwrap_or(d);
         let soft = yes("SoftParticleV2") || yes("SoftParticle");
+        // and by its own distance from the eye: it comes in from the nearest it shows at and goes before the farthest, on a curve (INFERRED: the
+        // two "fraction" settings are the metres each takes; some are far more than a share)
+        let plain = |k: &str, d: f64| get(k).and_then(bare).and_then(number).unwrap_or(d);
+        let far = plain("CameraMaxDistance", 0.0);
+        let fade = (far > 0.0).then(|| json!({ "near": plain("CameraMinDistance", 0.0), "nearFade": plain("CameraMinDistanceFraction", 0.0),
+            "far": far, "farFade": plain("CameraMaxDistanceFraction", 0.0), "curve": plain("CameraFadeController", 1.0) }));
         put("gpu", json!({
+            "fade": fade,
             "thickness": if soft { part("SoftParticleV2", "FadeThickness", 1.0) } else { 0.0 },
             "offset": part("SoftParticleV2", "DepthOffset", 0.0),
             "reflect": val("Reflectiveness", 0.5),
@@ -597,7 +604,7 @@ mod tests {
 
     #[test]
     fn a_gpu_emitter_says_how_that_system_shades_it() {
-        let p: Params = [("ParticleSystem", "RParticleGPU"), ("Texture", "A/B.tif"), ("SoftParticleV2", "true,FadeThickness=1.5,DepthOffset=0.25"), ("Reflectiveness", "0.5"), ("Scattering", "LightingModel=Dice,OmniScattering=0.4,Translucency=0.1")]
+        let p: Params = [("ParticleSystem", "RParticleGPU"), ("Texture", "A/B.tif"), ("SoftParticleV2", "true,FadeThickness=1.5,DepthOffset=0.25"), ("Reflectiveness", "0.5"), ("Scattering", "LightingModel=Dice,OmniScattering=0.4,Translucency=0.1"), ("CameraMinDistance", "6"), ("CameraMinDistanceFraction", "3"), ("CameraMaxDistance", "100")]
             .into_iter()
             .map(|(k, v)| (k.to_owned(), v.to_owned()))
             .collect();
@@ -605,6 +612,7 @@ mod tests {
         assert_eq!((e["gpu"]["thickness"].clone(), e["gpu"]["offset"].clone(), e["gpu"]["reflect"]["v"].clone()), (json!(1.5), json!(0.25), json!(0.5)));
         assert_eq!((e["gpu"]["scatter"].clone(), e["gpu"]["translucency"].clone()), (json!(0.4), json!(0.1)));
         assert!(!e.contains_key("soft"));
+        assert_eq!(e["gpu"]["fade"], json!({ "near": 6.0, "nearFade": 3.0, "far": 100.0, "farFade": 0.0, "curve": 1.0 }));
     }
 
     #[test]
