@@ -946,6 +946,27 @@ fn ground_layers(fam: &mut Value, planet: PlanetColours) {
     }
 }
 
+/// The `eco` block of an Illum %TERRAIN_BLENDING material on a planet: the game's shader overlays the ground's colour (the
+/// vertex shader's `nearColorGlossLUT` sample, here the soil's) on the albedo of the first layer by `BlendEcoSystemColor`
+/// and on the blend layer's by `BlendEcoSystemBlendLayer`, both in the screen's colour space (CONFIRMED, Illum
+/// IlluminationVS and IlluminationPS).  `c` is that colour as on a screen; None when neither amount is set.  The gloss,
+/// which the shader blends the same way, is not handed on.
+fn eco_blend(s: &Sub, ground: PlanetColours) -> Option<Value> {
+    let amount = |name: &str| {
+        param(&s.params, name)
+            .and_then(float_text)
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0)
+    };
+    let (a, l) = (
+        amount("BlendEcoSystemColor"),
+        amount("BlendEcoSystemBlendLayer"),
+    );
+    (a > 0.0 || l > 0.0).then(
+        || json!({"c": r4s(&ground.soil.map(|v| v.max(0.0).powf(1.0 / 2.2))), "a": a, "l": l}),
+    )
+}
+
 /// Collects the materials/textures a scene uses; `part.mat` indexes `materials` (-1 = none).
 pub struct MatRegistry<'a> {
     pub p4k: &'a P4k,
@@ -1360,6 +1381,10 @@ impl<'a> MatRegistry<'a> {
             } else if let Some(tc) = colour("TransmittanceColor") {
                 mat["color"] = r4s(&[0, 1, 2].map(|k| s.diffuse[k] * tc[k]));
                 mat["sss"] = r4s(&[1.0, 1.0, 1.0]);
+            }
+        } else if s.shader == "Illum" && gen_has(&s.gen_mask, "TERRAIN_BLENDING") {
+            if let Some(eco) = eco_blend(s, ground) {
+                mat["eco"] = eco;
             }
         } else if s.shader == "Organic" && gen_has(&s.gen_mask, "PLANET_DRIVEN_SHADING") {
             if let Some(fam) = mat.get_mut("fam") {
@@ -3308,6 +3333,21 @@ mod tests {
                 fam["p"]["Layer2_TerrainBlendAmount"].as_f64()
             ),
             (Some(0.0), Some(0.0))
+        );
+    }
+
+    #[test]
+    fn a_terrain_blending_material_takes_the_grounds_colour_by_its_amounts() {
+        let ground = PlanetColours {
+            soil: [0.2; 3],
+            bedrock: [0.05; 3],
+        };
+        let mut s = Sub::default();
+        assert!(eco_blend(&s, ground).is_none());
+        s.params = vec![("BlendEcoSystemColor".into(), "0.5".into())];
+        assert_eq!(
+            eco_blend(&s, ground),
+            Some(json!({"c": r4s(&[0.2f64.powf(1.0 / 2.2); 3]), "a": 0.5, "l": 0.0}))
         );
     }
 
