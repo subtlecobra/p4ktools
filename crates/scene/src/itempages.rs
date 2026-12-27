@@ -236,7 +236,7 @@ impl<'a> WeaponPages<'a> {
         let (sc, _) = self.scene(cls, load_text)?;
         let skins = self.skins(cls);
         let (sk, material) = pick_skin(&skins, skin_id);
-        let tag = sk.map(|k| s(g(k, "tag")).to_string()).unwrap_or_default();
+        let tag = sk.map(|k| s(g(k, "tag")).to_string()).filter(|t| !t.is_empty()).unwrap_or_else(|| self.ctx.weapons.model_tags(cls));
         let palette = sk.and_then(|k| k["palette"].as_str().map(str::to_string));
         let mut looks_json: HashMap<String, Value> = HashMap::new();
         looks_json.insert(

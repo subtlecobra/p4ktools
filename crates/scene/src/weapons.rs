@@ -673,8 +673,11 @@ impl<'a> Weapons<'a> {
             return vec![];
         };
         let main = self.node_info(&node);
+        // of a class sold in a colour, the default look is that colour
+        let own = self.item_look(cls, "", None);
+        let or_main = |key: &str, main: &Option<String>| own[key].as_str().map(str::to_owned).or_else(|| main.clone());
         let mut out = vec![
-            json!({"id": "", "name": "Default", "tag": "", "material": main.0, "palette": main.1, "cls": cls, "default": true}),
+            json!({"id": "", "name": "Default", "tag": "", "material": or_main("material", &main.0), "palette": or_main("palette", &main.1), "cls": cls, "default": true}),
         ];
         let mut seen: Vec<(Option<String>, Option<String>)> =
             vec![(main.0.clone(), main.1.clone())];
@@ -735,8 +738,23 @@ impl<'a> Weapons<'a> {
         out
     }
 
+    /// The model tags the item itself is sold with (`SCItemWeaponComponentParams.geometryTags`), which pick its colour; "" for
+    /// none.
+    pub fn model_tags(&self, cls: &str) -> String {
+        let Some(data) = self.stats.record(cls, 9) else {
+            return String::new();
+        };
+        arr(g(&data, "Components"))
+            .iter()
+            .filter(|c| struct_of(c) == "SCItemWeaponComponentParams")
+            .map(|c| s(g(c, "geometryTags")).to_owned())
+            .next()
+            .unwrap_or_default()
+    }
+
     /// `{material, palette, tagged, override}` of the item `cls` (an attachment) when the weapon it hangs on wears the skin `tag`
-    /// ('' = default).  `host` = `{material, palette}` of the item it is attached to, used only when the item has `rootOverridePaint`.
+    /// ('' = default; its own `model_tags` apply as well).  `host` = `{material, palette}` of the item it is attached to, used only
+    /// when the item has `rootOverridePaint`.
     ///
     /// CONFIRMED against the engine (see the module doc): the child uses ITS OWN matching node's `Palette` / `Material`; a `TintPaletteRef`
     /// without `RootRecord` is a null palette (no fallback to the parent); `rootOverridePaint` makes the child take the host's.
@@ -748,14 +766,16 @@ impl<'a> Weapons<'a> {
         let main = self.node_info(&node);
         let mut out =
             json!({"material": null, "palette": main.1, "tagged": false, "override": over});
-        let want = tag.trim().to_lowercase();
-        for sub in arr(g(&node, "SubGeometry")) {
-            if !want.is_empty()
-                && truthy(sub)
+        // the host's tags first: a skin chosen for the whole weapon
+        let want = format!("{} {}", tag, self.model_tags(cls)).to_lowercase();
+        let want: Vec<&str> = want.split_whitespace().collect();
+        let subs = arr(g(&node, "SubGeometry"));
+        for (sub, wanted) in want.iter().flat_map(|w| subs.iter().map(move |sub| (sub, w))) {
+            if truthy(sub)
                 && s(g(sub, "Tags"))
                     .to_lowercase()
                     .split_whitespace()
-                    .any(|t| t == want)
+                    .any(|t| t == *wanted)
             {
                 let info = self.node_info(sub);
                 if !info.2.is_empty() && info.2.to_lowercase() != main.2.to_lowercase() {

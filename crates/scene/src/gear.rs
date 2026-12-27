@@ -598,9 +598,15 @@ pub fn look(
             };
         }
     }
-    let _ = items;
+    // a weapon sold in a colour: the node its own tags pick
+    let mut pal = weapons.palette_key(&pal);
+    if let Some(nodes) = crate::paints::ship_nodes(items, cls) {
+        let (material, palette) = nodes.tagged(&[]);
+        mat = material.unwrap_or(mat);
+        pal = palette.or(pal);
+    }
     Some(
-        json!({"model": path, "material": if mat.is_empty() { Value::Null } else { json!(mat) }, "palette": weapons.palette_key(&pal)}),
+        json!({"model": path, "material": if mat.is_empty() { Value::Null } else { json!(mat) }, "palette": pal}),
     )
 }
 

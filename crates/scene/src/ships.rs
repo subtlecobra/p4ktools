@@ -377,10 +377,18 @@ impl<'a> Ships<'a> {
             }
         }
         st.mark("loadout tree (item containers)");
-        let extras: Vec<Extra> = Self::flatten(&tree)
+        let entries = self.loadout_entries(cls);
+        let livery = paints::resolve(self.items, cls, paint, entries.as_deref());
+        st.mark("livery");
+        // the ship hands its paint's model tags to its parts, and a part with a trim paint of its own hands that one on too
+        let host_tags = livery.as_ref().map(|l| l.model_tags.clone()).unwrap_or_default();
+        let extras: Vec<Extra> = self
+            .painted(&tree, &host_tags)
             .into_iter()
-            .map(|it| Extra {
-                pal: paints::class_palette(self.items, &it.cls),
+            .map(|(it, tags)| {
+                let (mtl, pal) = paints::class_look(self.items, &it.cls, &tags);
+                Extra {
+                pal,
                 path: it.geo,
                 matrix: it.matrix,
                 cls: Some(it.cls),
@@ -388,17 +396,16 @@ impl<'a> Ships<'a> {
                 uid: Some(it.uid as i64),
                 parent: it.parent.map(|p| p as i64),
                 helper: it.helper,
-                mtl: None,
+                mtl,
+                }
             })
             .collect();
         st.mark("loadout items (palettes)");
-        let entries = self.loadout_entries(cls);
-        let livery = paints::resolve(self.items, cls, paint, entries.as_deref()).map(|l| Livery {
+        let livery = livery.map(|l| Livery {
             id: Some(l.id),
             palette: l.palette,
             material: l.material,
         });
-        st.mark("livery");
         let hull_name = rec
             .geometry
             .as_deref()
@@ -936,6 +943,28 @@ impl<'a> Ships<'a> {
         accept: Option<Accept>,
     ) -> Vec<PlacedItem> {
         Self::flatten(&self.loadout_tree(cls, unplaced, swaps, accept))
+    }
+
+    /// Every placed node of `tree` with the model tags it is under: `host`, and those of the paint items (`Paint_*`, a seat or
+    /// dashboard trim) that it or a node above it carries.  In `flatten`'s order.
+    fn painted(&self, tree: &[TreeNode], host: &[String]) -> Vec<(PlacedItem, Vec<String>)> {
+        fn walk(s: &Ships, nodes: &[TreeNode], tags: &[String], table: &mut Option<paints::PaintItems>, out: &mut Vec<Vec<String>>) {
+            for n in nodes {
+                let mut tags = tags.to_vec();
+                for c in n.children.iter().filter(|c| c.cls.starts_with("Paint_")) {
+                    let table = table.get_or_insert_with(|| paints::paint_items(s.items));
+                    // nearest first: a trim says more than the ship's paint
+                    tags.splice(0..0, table.tags.get(&c.cls).into_iter().flatten().cloned());
+                }
+                if n.m.is_some() {
+                    out.push(tags.clone());
+                }
+                walk(s, &n.children, &tags, table, out);
+            }
+        }
+        let mut tags = vec![];
+        walk(self, tree, host, &mut None, &mut tags);
+        Self::flatten(tree).into_iter().zip(tags).collect()
     }
 
     /// The placed nodes of a loadout tree in record order (depth first); `uid` is the position in the list, `parent` the nearest placed

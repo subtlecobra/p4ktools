@@ -359,9 +359,10 @@ pub fn generic_scene(ctx: &Ctx, cls: &str) -> Result<(Scene, Value), String> {
     let sc = wm::build_scene(ctx, cls, &HashMap::new())?;
     let mut looks_json: HashMap<String, Value> = HashMap::new();
     looks_json.insert(String::new(), ctx.weapons.item_look(cls, "", None));
+    let tag = ctx.weapons.model_tags(cls);
     for r in &sc.rows {
         if !r.cls.is_empty() {
-            let l = ctx.weapons.item_look(&r.cls, "", looks_json.get(&r.parent));
+            let l = ctx.weapons.item_look(&r.cls, &tag, looks_json.get(&r.parent));
             looks_json.insert(r.path.clone(), l);
         }
     }

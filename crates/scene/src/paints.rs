@@ -5,6 +5,13 @@
 //! main geometry node and `SubGeometry` nodes, each with a material and a tint palette; a `Paint_*` item's class name and tags identify the
 //! sub-node it selects; the default loadout names the paint in `hardpoint_paint`.  A sub-node's missing value falls back to the main node's
 //! (INFERRED).
+//!
+//! Some records (ORIG 300 series, Hermes, PTV, many thrusters, turrets and doors) name their paints in a second list instead:
+//! `SGeometryResourceParams.Material.materialVariants`, nodes of the same tags / material / palette.
+//!
+//! A node is picked by *model tags*: an item's own `SCItemWeaponComponentParams.geometryTags` (a weapon sold in another colour is
+//! a class with the same nodes and that tag, `Mr01`), and, where the record says `inheritModelTagFromHost`, those of what carries it
+//! (a ship hands the tags of its paint to its parts).
 
 use std::collections::HashMap;
 
@@ -19,12 +26,45 @@ pub struct PaintNode {
     pub tags: Vec<String>,
     pub material: Option<String>,
     pub palette: Option<String>,
+    /// the model file of a geometry node, "" for a material variant
+    pub model: String,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct ShipNodes {
     pub main: PaintNode,
     pub subs: Vec<PaintNode>,
+    pub variants: Vec<PaintNode>,
+    /// the item's own model tags
+    pub own_tags: Vec<String>,
+    /// whether the tags of what carries the item apply to it too
+    pub inherits: bool,
+}
+
+impl ShipNodes {
+    /// What the nodes picked by the item's own tags, and `host`'s where it takes them, change: `(material, palette)`, each `None`
+    /// where they say nothing.
+    pub fn tagged(&self, host: &[String]) -> (Option<String>, Option<String>) {
+        let host = if self.inherits { host } else { &[] };
+        // tag by tag, so that the first tag that names a node wins: the item's own, then the host's nearest
+        let pick = |nodes: &'_ [PaintNode]| {
+            self.own_tags.iter().chain(host).find_map(|w| {
+                nodes.iter().position(|n| {
+                    n.tags.iter().any(|t| t.eq_ignore_ascii_case(w))
+                        // another model (a wreck, a carried crate) is no paint
+                        && (n.model.is_empty() || n.model.eq_ignore_ascii_case(&self.main.model))
+                })
+            })
+        };
+        let found = [
+            pick(&self.subs).map(|i| &self.subs[i]),
+            pick(&self.variants).map(|i| &self.variants[i]),
+        ];
+        (
+            found.iter().flatten().find_map(|n| n.material.clone()),
+            found.iter().flatten().find_map(|n| n.palette.clone()),
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -34,6 +74,8 @@ pub struct Livery {
     pub material: Option<String>,
     pub palette: Option<String>,
     pub default: bool,
+    /// the model tags the paint gives the ship's parts (lower case)
+    pub model_tags: Vec<String>,
     /// the display name: the localised one when a `localise` callback is given and does not return a placeholder, else the fallback
     pub name: String,
     /// set by `annotate`: comparable material path ("" = the hull's own material or none)
@@ -55,6 +97,8 @@ impl Livery {
 pub struct PaintItems {
     pub keys: HashMap<String, String>,
     pub info: HashMap<String, (Option<String>, String)>,
+    /// {class: its tags without a leading '@', lower case}
+    pub tags: HashMap<String, Vec<String>>,
 }
 
 fn ref_class(items: &ItemMaterials, r: Option<&Dv>) -> Option<String> {
@@ -97,28 +141,41 @@ pub fn palette_key(items: &ItemMaterials, palette: Option<&Dv>) -> Option<String
     Some(key)
 }
 
-fn node_of(items: &ItemMaterials, n: &Dv) -> PaintNode {
-    let g = n.get("Geometry");
-    let mtl = g
-        .and_then(|g| g.get("Material"))
-        .and_then(|m| m.get("path"))
+fn words(tags: Option<&Dv>) -> Vec<String> {
+    tags.and_then(Dv::as_str)
+        .unwrap_or("")
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn path_of(resource: Option<&Dv>) -> String {
+    resource
+        .and_then(|r| r.get("path"))
         .and_then(Dv::as_str)
         .unwrap_or("")
-        .replace('\\', "/");
+        .replace('\\', "/")
+}
+
+/// A node from its tags and the object holding its material and palette.
+fn paint_node(items: &ItemMaterials, tags: Option<&Dv>, look: Option<&Dv>, model: String) -> PaintNode {
+    let mtl = path_of(look.and_then(|g| g.get("Material")));
     PaintNode {
-        tags: n
-            .get("Tags")
-            .and_then(Dv::as_str)
-            .unwrap_or("")
-            .split_whitespace()
-            .map(str::to_owned)
-            .collect(),
-        material: if mtl.is_empty() { None } else { Some(mtl) },
-        palette: palette_key(items, g.and_then(|g| g.get("Palette"))),
+        tags: words(tags),
+        material: (!mtl.is_empty()).then_some(mtl),
+        palette: palette_key(items, look.and_then(|g| g.get("Palette"))),
+        model,
     }
 }
 
-/// Main node and sub-nodes of the `SGeometryResourceParams` of an entity class (the ship, or any item), None when it has none.
+fn node_of(items: &ItemMaterials, n: &Dv) -> PaintNode {
+    let g = n.get("Geometry");
+    let model = path_of(g.and_then(|g| g.get("Geometry")));
+    paint_node(items, n.get("Tags"), g, model)
+}
+
+/// Main node, sub-nodes and material variants of the `SGeometryResourceParams` of an entity class (the ship, or any item), None
+/// when it has none.
 pub fn ship_nodes(items: &ItemMaterials, cls: &str) -> Option<ShipNodes> {
     let d = items.datacore()?;
     if cls.is_empty() {
@@ -127,20 +184,41 @@ pub fn ship_nodes(items: &ItemMaterials, cls: &str) -> Option<ShipNodes> {
     let ids = d
         .record_index()
         .get(&format!("EntityClassDefinition.{}", cls))?;
-    // only the geometry component is decoded (`Dcb::record_components`), not the whole record
+    // only these components are decoded (`Dcb::record_components`), not the whole record
     let comps = d
-        .record_components(&d.record(ids[0]).ok()?, &["SGeometryResourceParams"], 12)
+        .record_components(
+            &d.record(ids[0]).ok()?,
+            &["SGeometryResourceParams", "SCItemWeaponComponentParams"],
+            12,
+        )
         .ok()?;
-    let c = comps.first()?; // the first geometry component decides
+    let of = |name: &str| comps.iter().find(|c| matches!(c, Dv::Obj(o) if o.struct_name == name));
+    let c = of("SGeometryResourceParams")?; // the first geometry component decides
     let top = c.get("Geometry").filter(|t| !matches!(t, Dv::Null))?;
-    let subs = match top.get("SubGeometry") {
-        Some(Dv::List(l)) => l.iter().map(|s| node_of(items, s)).collect(),
+    let list = |l: Option<&Dv>| match l {
+        Some(Dv::List(l)) => l.clone(),
         _ => vec![],
     };
     Some(ShipNodes {
         main: node_of(items, top),
-        subs,
+        subs: list(top.get("SubGeometry")).iter().map(|s| node_of(items, s)).collect(),
+        variants: list(c.get("Material").and_then(|m| m.get("materialVariants")))
+            .iter()
+            .map(|v| paint_node(items, v.get("Tags"), Some(v), String::new()))
+            .collect(),
+        own_tags: words(of("SCItemWeaponComponentParams").and_then(|w| w.get("geometryTags"))),
+        inherits: matches!(c.get("inheritModelTagFromHost"), Some(Dv::Bool(true))),
     })
+}
+
+/// The material override and palette of an item carried by something with the model tags `host`: the tagged node's, else no
+/// material and the palette of its main node.
+pub fn class_look(items: &ItemMaterials, cls: &str, host: &[String]) -> (Option<String>, Option<String>) {
+    let Some(nodes) = ship_nodes(items, cls) else {
+        return (None, None);
+    };
+    let (material, palette) = nodes.tagged(host);
+    (material, palette.or(nodes.main.palette))
 }
 
 /// Every `Paint_*` item: `{lower-case key: paint class}` (the class name and each of its tags without a leading '@'; first wins) and
@@ -178,6 +256,12 @@ pub fn paint_items(items: &ItemMaterials) -> PaintItems {
                 .entry(k.trim_start_matches('@').to_lowercase())
                 .or_insert_with(|| cls.to_string());
         }
+        out.tags.insert(
+            cls.to_string(),
+            tags.split_whitespace()
+                .map(|t| t.trim_start_matches('@').to_lowercase())
+                .collect(),
+        );
         let name = a
             .and_then(|a| a.get("Localization"))
             .and_then(|l| l.get("Name"))
@@ -243,10 +327,18 @@ pub fn liveries_with(
     let keys = &table.keys;
     let main = &nodes.main;
     let mut out: Vec<Livery> = vec![];
-    for s in &nodes.subs {
+    let host_tags = |paint: &str, node: &[String]| {
+        let mut tags: Vec<String> = node.iter().map(|t| t.to_lowercase()).collect();
+        tags.extend(table.tags.get(paint).into_iter().flatten().cloned());
+        tags
+    };
+    for s in nodes.subs.iter().chain(&nodes.variants) {
         let Some(paint) = s.tags.iter().find_map(|t| keys.get(&t.to_lowercase())) else {
             continue;
         };
+        if out.iter().any(|o| &o.id == paint) {
+            continue;
+        }
         out.push(Livery {
             id: paint.clone(),
             name: {
@@ -271,6 +363,7 @@ pub fn liveries_with(
             material: s.material.clone().or_else(|| main.material.clone()),
             palette: s.palette.clone().or_else(|| main.palette.clone()),
             default: false,
+            model_tags: host_tags(paint, &s.tags),
             mkey: None,
         });
     }
@@ -299,6 +392,7 @@ pub fn liveries_with(
                     material: main.material.clone(),
                     palette: main.palette.clone(),
                     default: true,
+                    model_tags: host_tags(&want, &[]),
                     mkey: None,
                 },
             );
@@ -319,15 +413,21 @@ pub fn resolve(
     loadout_entries: Option<&[Dv]>,
 ) -> Option<Livery> {
     let lv = liveries(items, cls, loadout_entries);
-    match paint.filter(|p| !p.is_empty()) {
-        None => lv.into_iter().find(|o| o.default),
-        Some(p) => lv.into_iter().find(|o| o.id == p),
+    let Some(p) = paint.filter(|p| !p.is_empty()) else {
+        return lv.into_iter().find(|o| o.default);
+    };
+    if let Some(found) = lv.iter().find(|o| o.id == p) {
+        return Some(found.clone());
     }
+    // several paint items may share a node's tag, and the list names only the first: the one asked for goes by its own tags
+    let tags = paint_items(items).tags.remove(p)?;
+    lv.into_iter()
+        .find(|o| o.tag.split_whitespace().any(|t| tags.contains(&t.to_lowercase())))
 }
 
-/// Palette key of an item's own main geometry node (a weapon with its own livery), or None.
+/// Palette key of an item as sold: the node its own model tags pick, else the main geometry node; None when neither names one.
 pub fn class_palette(items: &ItemMaterials, cls: &str) -> Option<String> {
-    ship_nodes(items, cls).and_then(|n| n.main.palette)
+    class_look(items, cls, &[]).1
 }
 
 /// Material path in a comparable form (lower case, no leading slash / 'data/', no extension); "" for none.
@@ -372,6 +472,29 @@ pub fn hull_material_key(items: &ItemMaterials, p4k: &p4k::P4k, hull: &str) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_node_is_picked_by_the_items_own_tags_and_by_the_hosts_where_it_takes_them() {
+        let node = |tag: &str, model: &str, palette: &str| PaintNode {
+            tags: vec![tag.to_owned()],
+            material: None,
+            palette: Some(palette.to_owned()),
+            model: model.to_owned(),
+        };
+        let mut nodes = ShipNodes {
+            main: node("", "a.cgf", "plain"),
+            subs: vec![node("Wreck", "b.cgf", "burnt"), node("Red01", "a.cgf", "red")],
+            variants: vec![node("paint_blue", "", "blue")],
+            own_tags: vec![],
+            inherits: false,
+        };
+        let host = ["paint_blue".to_owned(), "wreck".to_owned()];
+        assert_eq!(nodes.tagged(&host), (None, None), "takes no host tags");
+        nodes.inherits = true;
+        assert_eq!(nodes.tagged(&host).1.as_deref(), Some("blue"), "another model is no paint");
+        nodes.own_tags = vec!["red01".to_owned()];
+        assert_eq!(nodes.tagged(&[]).1.as_deref(), Some("red"));
+    }
 
     /// Real archive (skipped without `$P4K_PATH`): the paint table read from the attachable component alone is the one read from the
     /// whole records (the form `paint_items` had).
