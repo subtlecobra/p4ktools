@@ -76,8 +76,8 @@ const EXTRA_DEPTH: usize = 8;
 /// 200,000 cut dropped the nodes at the end of the file (both wings)
 pub const ZONE_RENDER_TRIS: usize = 4_000_000;
 pub const LOD_MAX: usize = 4;
-/// per-instance palette slot byte: 0 = none, 1..31 = info.palslots
-pub const PAL_SLOTS: usize = 32;
+/// per-instance palette slot: 0 = none, `1..PAL_SLOTS - 1` = info.palslots; a station's hangar names a few hundred
+pub const PAL_SLOTS: usize = 512;
 /// serve the stored tangent frame in geo blobs (the viewer adopts it later)
 pub const ZONE_FRAMES: bool = true;
 
@@ -864,7 +864,7 @@ fn builds_for(bytes: u64) -> &'static Budget {
     }
 }
 
-const SNAP_MAGIC: &[u8; 4] = b"ZSN3";
+const SNAP_MAGIC: &[u8; 4] = b"ZSN4";
 
 pub struct Zone<'a> {
     p4k: &'a P4k,
@@ -902,6 +902,32 @@ pub struct Zone<'a> {
 const DRAWN_NOTE: &str = "Drawn: Illum diffuse / normal / specular / gloss maps, the BLENDLAYER second layer, detail maps and parallax occlusion mapping; LayerBlend_V2 and HardSurface base layers, blend map, tints, AO, layer normals, gloss and specular, the hue shift table, tint palettes (per object, base and wear layers), wear layers behind the Wear slider (LayerBlend's wear mask is approximate, HardSurface follows the engine's formula), HardSurface macro AO / normal / gloss / emissive maps, POM and the Primary layer's specular and detail maps; GlassPBR as absorption + fresnel, with the scene behind refracted and blurred, its worn (frosted, smudged) gloss, painted decal layer and condensation droplets (no thin film, emissive, cracks, frost); mesh decals (MeshDecal and Illum %DECAL: opacity shaping, vertex colour / data, glow, normal / specular maps, POM, stencil marks from the palette's logo map). Not drawn: dirt and stains (they need per-object state the data does not have), damage maps, the HardSurface Secondary layer, iridescence, MeshDecal wear / tint palette modes";
 
 /// Counts in order of first appearance (insertion order; a stable sort by descending count keeps it for ties).
+/// The palettes that get a slot, the most used first, as (lower-case name -> slot, the names in slot order). The data
+/// spells one record both `generic/` and `Generic/`: those are one palette, listed by its most used spelling.
+fn palette_slots(counted: &[(&str, usize)]) -> (HashMap<String, usize>, Vec<String>) {
+    let mut merged: Vec<(String, &str, usize)> = vec![];
+    let mut at: HashMap<String, usize> = HashMap::new();
+    for &(name, n) in counted {
+        let low = name.to_ascii_lowercase();
+        match at.get(&low) {
+            Some(&i) => merged[i].2 += n,
+            None => {
+                at.insert(low.clone(), merged.len());
+                merged.push((low, name, n));
+            }
+        }
+    }
+    merged.sort_by_key(|x| std::cmp::Reverse(x.2));
+    merged.truncate(PAL_SLOTS - 1);
+    let names = merged.iter().map(|x| x.1.to_string()).collect();
+    let slots = merged
+        .into_iter()
+        .enumerate()
+        .map(|(i, x)| (x.0, i + 1))
+        .collect();
+    (slots, names)
+}
+
 #[derive(Default)]
 struct Counts {
     order: Vec<String>,
@@ -2237,16 +2263,7 @@ impl<'a> Zone<'a> {
                 .push((i, link));
         }
         st.mark("split (overrides, door/seat groups)");
-        let slots: HashMap<&str, usize> = pal_count
-            .sorted_desc()
-            .into_iter()
-            .take(PAL_SLOTS - 1)
-            .enumerate()
-            .map(|(i, (p, _))| (p, i + 1))
-            .collect();
-        let mut pal_slots: Vec<&str> = slots.keys().copied().collect();
-        pal_slots.sort_by_key(|p| slots[p]);
-        let pal_slots: Vec<String> = pal_slots.into_iter().map(str::to_string).collect();
+        let (slots, pal_slots) = palette_slots(&pal_count.sorted_desc());
 
         // one geometry entry per (file, material override, part): sorted by (name, override or "", key text of sub): "('in', ..."
         // sorts before "None"
@@ -2404,9 +2421,9 @@ impl<'a> Zone<'a> {
                         pals.push(
                             r.pal
                                 .as_deref()
-                                .and_then(|p| slots.get(p))
+                                .and_then(|p| slots.get(&p.to_ascii_lowercase()))
                                 .copied()
-                                .unwrap_or(0) as u8,
+                                .unwrap_or(0) as u16,
                         );
                         placed.push((gid, r.m));
                         n_inst += 1;
@@ -2514,7 +2531,7 @@ impl<'a> Zone<'a> {
         let mut inst = (n_inst as u32).to_le_bytes().to_vec();
         inst.extend(ids);
         inst.extend(mats);
-        inst.extend(pals); // + one palette slot byte per instance
+        inst.extend(pals.iter().map(|p| p.to_le_bytes()[0])); // + the palette slot's low byte per instance
                            // + one depth rank byte per instance: pieces whose boxes touch differ (see `tierank`); a LOD file has the box of its base file
         let boxes: Vec<Option<Box3>> = placed
             .iter()
@@ -2526,6 +2543,8 @@ impl<'a> Zone<'a> {
             })
             .collect();
         inst.extend(tierank::ranks(&boxes));
+        // + the palette slot's high byte per instance, after the ranks so that the blocks before it stay where they were
+        inst.extend(pals.iter().map(|p| p.to_le_bytes()[1]));
         st.mark("depth ranks");
         st.mark("spheres into the table, bounding box");
         let mut palettes: Vec<(&str, usize)> = stats
@@ -3990,6 +4009,20 @@ impl ZoneJob {
 mod tests {
     use super::*;
     use crate::budget::Urgency;
+
+    #[test]
+    fn palette_names_that_differ_in_case_share_a_slot_and_all_fit() {
+        // most used first, as `Counts::sorted_desc` gives them: two spellings of one record together outrank the third
+        let (slots, names) = palette_slots(&[("a/Red", 3), ("b/blue", 4), ("A/red", 2)]);
+        assert_eq!(names, ["a/Red", "b/blue"]);
+        assert_eq!((slots["a/red"], slots["b/blue"]), (1, 2));
+        let many: Vec<String> = (0..PAL_SLOTS + 5).map(|i| format!("p{i}")).collect();
+        let counted: Vec<(&str, usize)> = many.iter().map(|p| (p.as_str(), 1)).collect();
+        let (slots, names) = palette_slots(&counted);
+        assert_eq!((slots.len(), names.len()), (PAL_SLOTS - 1, PAL_SLOTS - 1));
+        // a station's hangar needs more slots than a byte names
+        assert!(slots.values().max() > Some(&usize::from(u8::MAX)));
+    }
 
     #[test]
     fn a_small_build_does_not_wait_behind_a_large_one() {
