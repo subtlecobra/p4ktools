@@ -281,9 +281,13 @@ fn drawn(p: &Params, textures: &mut Textures) -> Map<String, Value> {
         put("flow", json!({ "tex": t, "strength": value(get("FlowMapIntensity"), 0.0) }));
     }
     put("backlight", val("DiffuseBacklighting", 0.0));
+    // the GPU system's emitters say it as `SoftParticleV2`, without a factor of this kind
     if let Some(s) = get("SoftParticle").filter(|_| yes("SoftParticle")) {
         put("soft", json!(item(s, "Softness").and_then(number).unwrap_or(1.0)));
+    } else if yes("SoftParticleV2") {
+        put("soft", json!(1.0));
     }
+    put("curvature", val(if get("Curvature").is_some() { "Curvature" } else { "CurvatureV2" }, 0.0));
     if refraction {
         // where it displaces (the picture's alpha), which way (a normal map; neither for a refraction material) and how much
         let strength = get("Refraction").and_then(|r| item(r, "Strength")).map(unwrap_parens);
@@ -528,14 +532,14 @@ mod tests {
 
     #[test]
     fn what_the_pixel_shader_takes_is_given() {
-        let p: Params = [("Texture", "A/B.tif"), ("NormalTexture", "A/B_ddn.tif"), ("FlowTexture", "A/B_flow.tif"), ("FlowMapIntensity", "0.0625"), ("DiffuseBacklighting", "0.2"), ("SoftParticle", "true,Softness=1.5")]
+        let p: Params = [("Texture", "A/B.tif"), ("NormalTexture", "A/B_ddn.tif"), ("FlowTexture", "A/B_flow.tif"), ("FlowMapIntensity", "0.0625"), ("DiffuseBacklighting", "0.2"), ("SoftParticle", "true,Softness=1.5"), ("CurvatureV2", "0.8")]
             .into_iter()
             .map(|(k, v)| (k.to_owned(), v.to_owned()))
             .collect();
         let mut textures = Textures::default();
         let e = drawn(&p, &mut textures);
         assert_eq!((e["normal"].clone(), e["flow"]["tex"].clone(), e["flow"]["strength"]["v"].clone()), (json!(1), json!(2), json!(0.0625)));
-        assert_eq!((e["backlight"]["v"].clone(), e["soft"].clone()), (json!(0.2), json!(1.5)));
+        assert_eq!((e["backlight"]["v"].clone(), e["soft"].clone(), e["curvature"]["v"].clone()), (json!(0.2), json!(1.5), json!(0.8)));
     }
 
     #[test]
