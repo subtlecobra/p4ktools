@@ -764,8 +764,9 @@ impl<'a> Weapons<'a> {
             return json!({"material": null, "palette": null, "tagged": false, "override": false});
         };
         let main = self.node_info(&node);
+        // A colour that is a class of its own has its material file on its main node.
         let mut out =
-            json!({"material": null, "palette": main.1, "tagged": false, "override": over});
+            json!({"material": main.0, "palette": main.1, "tagged": false, "override": over});
         // the host's tags first: a skin chosen for the whole weapon
         let want = format!("{} {}", tag, self.model_tags(cls)).to_lowercase();
         let want: Vec<&str> = want.split_whitespace().collect();
