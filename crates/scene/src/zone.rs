@@ -799,6 +799,18 @@ fn gidx_get<'a>(p4k: &'a P4k, path: &str) -> Option<&'a p4k::Entry> {
 // ---------------------------------------------------------------------------------------------------------------------------
 // the zone
 
+/// The entries of `geoms` cut from the model of `gid` with its material override: `gid` first, then the others.
+fn same_model(geoms: &[Geom], gid: usize) -> Vec<usize> {
+    let Some(of) = geoms.get(gid) else {
+        return vec![gid];
+    };
+    let others = geoms
+        .iter()
+        .enumerate()
+        .filter(|(i, g)| *i != gid && g.name == of.name && g.mtl == of.mtl);
+    std::iter::once(gid).chain(others.map(|(i, _)| i)).collect()
+}
+
 /// A build holds up to about twenty times the bytes of its geometry files while it runs (an asteroid of 75 MB: 1.9 GB), so the
 /// builds running at once, in every zone together, may read no more than this. Without it a browser asking for many pieces at
 /// once took the server past sixteen gigabytes.
@@ -2812,18 +2824,35 @@ impl<'a> Zone<'a> {
     }
 
     /// Mesh blob and collision blob of geometry `gid`, built on the first request (the registry hands out material and texture ids in
-    /// the order the builds reach it, so the blobs are only meaningful together with this zone).  Builds of different geometries run
-    /// in parallel on the callers' threads: only the registry phase of each (`build_geometry`) is serialised.
+    /// the order the builds reach it, so the blobs are only meaningful together with this zone).  The geometries cut from one model
+    /// (the `sub`s of a hull's parts, a door's leaves) are built together, as each build reads the whole model.  Builds of different
+    /// models run in parallel on the callers' threads: only the registry phase of each (`build_geometries`) is serialised.
     pub fn blobs(&self, gid: usize) -> Result<Arc<GeoBlobs>, String> {
         let hit = || lock(&self.geo_cache).get(&gid).cloned();
         if let Some(b) = hit() {
             return Ok(b);
         }
         let mtl = self.geom(gid).ok_or("no such geometry")?.mtl;
-        self.build_once((gid, false, None), hit, || {
-            let b = Arc::new(self.build_geometry(gid, mtl.as_deref())?);
-            lock(&self.geo_cache).insert(gid, b.clone());
-            Ok(b)
+        let group = self.of_one_model(gid);
+        let first = group.iter().copied().min().unwrap_or(gid);
+        self.build_once((first, false, None), hit, || {
+            let missing: Vec<usize> = {
+                let cache = lock(&self.geo_cache);
+                group
+                    .iter()
+                    .copied()
+                    .filter(|g| !cache.contains_key(g))
+                    .collect()
+            };
+            let mut asked = None;
+            for (g, blobs) in self.build_geometries(&missing, mtl.as_deref())? {
+                let blobs = Arc::new(blobs);
+                if g == gid {
+                    asked = Some(blobs.clone());
+                }
+                lock(&self.geo_cache).insert(g, blobs);
+            }
+            asked.ok_or_else(|| "no such geometry".to_owned())
         })
     }
 
@@ -2844,10 +2873,30 @@ impl<'a> Zone<'a> {
         Ok(self.blobs(gid)?.col.clone())
     }
 
+    /// The geometries that are cut from the same model with the same material override as `gid`, itself first.
+    fn of_one_model(&self, gid: usize) -> Vec<usize> {
+        same_model(&self.geoms.read().unwrap_or_else(|e| e.into_inner()), gid)
+    }
+
     /// Mesh blob and collision blob of a geometry entry; `mtl` replaces the entry's compiled material override.
     fn build_geometry(&self, gid: usize, mtl: Option<&str>) -> Result<GeoBlobs, String> {
-        let ge = self.geom(gid).ok_or("no such geometry")?;
-        let (name, sub, ui) = (ge.name, ge.sub, ge.ui);
+        let built = self.build_geometries(&[gid], mtl)?.pop();
+        built
+            .map(|(_, blobs)| blobs)
+            .ok_or_else(|| "no such geometry".to_owned())
+    }
+
+    /// The blobs of geometry entries of one model (`of_one_model`), with the model read and finished once.
+    fn build_geometries(
+        &self,
+        gids: &[usize],
+        mtl: Option<&str>,
+    ) -> Result<Vec<(usize, GeoBlobs)>, String> {
+        let name = gids
+            .first()
+            .and_then(|g| self.geom(*g))
+            .ok_or("no such geometry")?
+            .name;
         let opts = Options {
             max_render_tris: Some(ZONE_RENDER_TRIS),
             mtl_override: mtl.map(str::to_string),
@@ -2872,7 +2921,7 @@ impl<'a> Zone<'a> {
                 std::sync::atomic::Ordering::Relaxed,
             );
             let (info, parts) = prep.finish(&opts, &mut reg)?;
-            lock(&self.reg_order).push(gid);
+            lock(&self.reg_order).extend_from_slice(gids);
             let mut used: HashMap<i64, Value> = HashMap::new();
             for m in parts.iter().filter_map(|p| p.mat).filter(|m| *m >= 0) {
                 used.entry(m)
@@ -2880,26 +2929,54 @@ impl<'a> Zone<'a> {
             }
             Ok((info, parts, used))
         });
-        let (info, mut parts, used) = match built {
+        let (info, parts, used) = match built {
             Ok(x) => x,
             Err(e) if e.starts_with("not an #ivo file") => {
                 // Legacy 'CrCh' brushes (see ivo::NotIvo) cannot be read: answer with an empty mesh and no collision, a deliberate and
                 // permanent result, instead of a 500 that clients retry.
                 let mut head = serde_json::to_vec(&json!({"nv": 0, "ni": 0, "idx16": true, "stride": 24, "ranges": [], "mats": {}, "notes": [e]})).unwrap();
                 pad4(&mut head);
-                return Ok(GeoBlobs {
-                    mesh: with_len(head, &[]),
-                    col: None,
-                });
+                let mesh = with_len(head, &[]);
+                return Ok(gids
+                    .iter()
+                    .map(|g| {
+                        let mesh = mesh.clone();
+                        (*g, GeoBlobs { mesh, col: None })
+                    })
+                    .collect());
             }
             Err(e) => return Err(e),
         };
-        if let Some(sub) = &sub {
-            // one moving part of a door (inside) or what stays (outside): see interact.rs
-            let keep: HashSet<i64> = sub.nodes.iter().map(|n| *n as i64).collect();
-            parts.retain(|pt| keep.contains(&pt.node) == sub.inside);
+        let mut out = Vec::with_capacity(gids.len());
+        for &gid in gids {
+            let ge = self.geom(gid).ok_or("no such geometry")?;
+            let mine: Vec<builder::Part> = match &ge.sub {
+                // one moving part of a door (inside) or what stays (outside): see interact.rs
+                Some(sub) => {
+                    let keep: HashSet<i64> = sub.nodes.iter().map(|n| *n as i64).collect();
+                    let kept = parts
+                        .iter()
+                        .filter(|pt| keep.contains(&pt.node) == sub.inside);
+                    kept.cloned().collect()
+                }
+                None => parts.clone(),
+            };
+            let blobs = self.encode_geometry(&ge, mine, &info, &used);
+            out.push((gid, blobs));
         }
-        separate_coplanar(&mut parts, &used);
+        Ok(out)
+    }
+
+    /// The served blobs of one geometry entry from the parts of its model that are its own.
+    fn encode_geometry(
+        &self,
+        ge: &Geom,
+        mut parts: Vec<builder::Part>,
+        info: &builder::Info,
+        used: &HashMap<i64, Value>,
+    ) -> GeoBlobs {
+        let (name, ui) = (ge.name.as_str(), ge.ui.as_ref());
+        separate_coplanar(&mut parts, used);
         let mut by_mat: BTreeMap<i64, Vec<&builder::Part>> = BTreeMap::new();
         for pt in &parts {
             let m = pt.mat.unwrap_or(-1);
@@ -2916,7 +2993,7 @@ impl<'a> Zone<'a> {
         let mut displays = vec![];
         let (mut tn, mut have_tn): (Vec<u8>, bool) = (vec![], false);
         // the dashboard of a seat model / a panel with a display: its render-target screens get an MFD role (`mfd`)
-        let base = lod_base(&name).unwrap_or_else(|| name.clone());
+        let base = lod_base(name).unwrap_or_else(|| name.to_owned());
         let gkey = mfd::geo_key(&base);
         let none = Map::new();
         let dash_all = self.items.map_or(&none, ItemMaterials::dashboards);
@@ -3125,7 +3202,7 @@ impl<'a> Zone<'a> {
                         o.insert("rasp".into(), v.clone());
                     }
                 }
-                if let (Some(class), Some("screen")) = (&ui, m.get("rtt").and_then(Value::as_str)) {
+                if let (Some(class), Some("screen")) = (ui, m.get("rtt").and_then(Value::as_str)) {
                     // the screen shows this class's own canvas (see bbcanvas); a seat's dashboard keeps its MFDs
                     if dash_role.as_deref().is_none_or(|r| r == "panel") {
                         o.insert("canvas".into(), json!(class));
@@ -3171,10 +3248,10 @@ impl<'a> Zone<'a> {
         let mut head = serde_json::to_vec(&Value::Object(hd)).unwrap();
         pad4(&mut head);
         let col = collision_blob(&parts);
-        Ok(GeoBlobs {
+        GeoBlobs {
             mesh: with_len(head, &body),
             col,
-        })
+        }
     }
 
     // ------------------------------------------------------------------ compile snapshot (disk cache)
@@ -3855,6 +3932,32 @@ mod tests {
             builds_for(SMALL_INPUT_MAX_BYTES),
             builds_for(SMALL_INPUT_MAX_BYTES + 1)
         ));
+    }
+
+    #[test]
+    fn the_cuts_of_one_model_with_one_material_are_built_together() {
+        let geom = |name: &str, mtl: Option<&str>| Geom {
+            name: name.to_owned(),
+            c: [0.0; 3],
+            r: 1.0,
+            lods: vec![],
+            n: 1,
+            p: -1,
+            mtl: mtl.map(str::to_owned),
+            wear: None,
+            sub: None,
+            ui: None,
+        };
+        let geoms = [
+            geom("hull.cga", None),
+            geom("seat.cga", None),
+            geom("hull.cga", None),
+            geom("hull.cga", Some("red")),
+        ];
+        assert_eq!(same_model(&geoms, 2), [2, 0]);
+        assert_eq!(same_model(&geoms, 1), [1]);
+        assert_eq!(same_model(&geoms, 3), [3]);
+        assert_eq!(same_model(&geoms, 9), [9]);
     }
 
     #[test]
