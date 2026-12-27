@@ -2498,9 +2498,10 @@ impl<'a> MatRegistry<'a> {
     /// evaluated: dirt (per-object state), iridescence.
     /// Wear amount per shader (CONFIRMED in the SPIR-V of Engine/ShaderCache_Vulkan.pak): LayerBlend_V2 amount =
     /// clamp(instance wear byte 0 / 255) ONLY: no WearBlendBase, no vertex term, the mask is WearMap.r, wear 0 gives mask exactly 1
-    /// for any blend value; the %WEAR_DIRT_AO_VERTEX flag is a no-op there (no vertex wear / dirt / AO channels exist for
-    /// LayerBlend: vertex alpha = 255 - sub-material index (min 32), with DECALS the rgb is a packed UV), so the LayerBlend wear
-    /// dict carries no `base` and the viewer's LayerBlend branch ignores vertex colour.  HardSurface amount = clamp(max(WearBlendBase,
+    /// for any blend value; %WEAR_DIRT_AO_VERTEX (GL 0x10000, TEXCOORD7 =
+    /// COLOR0.rgb) does not change the wear: red squared times 0.95 comes off the dirt, green off the snow, blue multiplies the
+    /// occlusion (`vao`); vertex alpha = 255 - sub-material index (min 32), with DECALS the rgb is a packed UV. The LayerBlend wear
+    /// dict carries no `base`.  HardSurface amount = clamp(max(WearBlendBase,
     /// instance wear) - 0.95 * COLOR0.a [VERTCOLORS]); instance wear = byte 0 of instance dword 2 / 255 (+ byte 2 *
     /// DamagePerObjectWear with USE_DAMAGE_MAP: not modelled).  With no WearMap and wear > 0 the mask depends on the engine's
     /// default texture: INFERRED white (mask 1, the material never wears), the viewer still uses wm = 0.5 there (unchanged, no
@@ -2701,6 +2702,12 @@ impl<'a> MatRegistry<'a> {
         out.insert("hs".into(), json!(!lb));
         out.insert("mtile".into(), json!(mtile));
         out.insert("vcol".into(), json!(gen_has(&s.gen_mask, "VERTCOLORS")));
+        // LayerBlend %WEAR_DIRT_AO_VERTEX: the pixel shader reads COLOR0.rgb (dirt held off, snow held off, occlusion); with
+        // %DECALS the same bytes are the decal UV
+        out.insert(
+            "vao".into(),
+            json!(lb && gen_has(&s.gen_mask, "WEAR_DIRT_AO_VERTEX") && !gen_has(&s.gen_mask, "DECALS")),
+        );
         out.insert("pom".into(), pom);
         if let Some(e) = em {
             out.insert("em".into(), e);
