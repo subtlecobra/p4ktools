@@ -165,6 +165,34 @@ fn insert_gloss(maps: &mut Map<String, Value>, s: &Sub) {
     }
 }
 
+/// What a DisplayScreen is beside its picture, added to `mfx` (CONFIRMED, DisplayScreenPS GL1009 / GL4008 (RT0), decompiled 2026-12-27): the picture lies
+/// `th` under the surface (parallax, along the ray refracted by the specular colour `f0`; absorbed by the diffuse colour `tint`), over the diffuse colour `bc`
+/// (BackColour) lit like any surface; the glare is that surface's reflection (`f0`, gloss `gl`, the glass normal map `n` tiled `gt`; GlareStrength and
+/// GlareWidth are not read by the shader). With %EMISSIVE_REFLECTION the picture is seen at `ed` of the depth and its reflection, weak by Fresnel, at the
+/// full depth, only there with the pixel grid; `ed` is 0 without. Colours are linear, as the .mtl writes them.
+fn display_surface(s: &Sub, mfx: &mut Value) {
+    let p = &s.params;
+    let back: Vec<f64> = param(p, "BackColour")
+        .map(|v| v.split(',').filter_map(float_text).collect())
+        .unwrap_or_default();
+    mfx["bc"] = if back.len() >= 3 {
+        r4s(&back[..3])
+    } else {
+        r4s(&[0.0; 3])
+    };
+    mfx["f0"] = r4s(&s.specular);
+    mfx["tint"] = r4s(&s.diffuse);
+    mfx["gl"] = json!(rnd(s.shininess / SHININESS_MAX, 4));
+    mfx["th"] = json!(rnd(num_param(p, "Thickness", 0.0), 5));
+    mfx["ed"] = json!(if gen_has(&s.gen_mask, "EMISSIVE_REFLECTION") {
+        rnd(num_param(p, "EmissiveDepth", 0.0), 4)
+    } else {
+        0.0
+    });
+    let glass = num_param(p, "GlassTiling", 1.0);
+    mfx["gt"] = r4s(&[glass, glass * num_param(p, "GlassVStretch", 1.0)]);
+}
+
 /// What a GlassPBR sub-material with %REFRACTION needs to show the scene behind it offset and blurred: {dist: RefractionDist,
 /// gloss: RefractionGloss, min: RefractionMinPixels, th: Thickness, curv: Curvature, glare: GlareStrength, width: GlareWidth,
 /// shine: Shininess as 0..1 (the pane's gloss, times the normal map's smoothness)}, or None.
@@ -1472,9 +1500,12 @@ impl<'a> MatRegistry<'a> {
             mat.insert("color".into(), g4(&face));
             mat.insert("emissive".into(), g4(&glow));
         }
+        // every DisplayScreen pixel shader runs the picture chain (view angle, contrast, saturation, pixel grid), whatever its monitor effects
+        let display = sh == "DisplayScreen" && (rk == Some("screen") || pic >= 0);
         if pic >= 0
-            || (((rk == Some("screen") && sh == "DisplayScreen")
-                || (rk == Some("hud") && sh == "UIPlane"))
+            || display
+            || (rk == Some("hud")
+                && sh == "UIPlane"
                 && gen_has(&s.gen_mask, "MONITOREFFECTS_HIGHTECH"))
         {
             // the UIPlane (head-up plane) runs the same chain (UIPlanePS GL48, docs/material_coverage.md); its parameter names are taken to be the DisplayScreen ones (EMPIRICAL check: the test below)
@@ -1508,6 +1539,14 @@ impl<'a> MatRegistry<'a> {
                 "ia": num_param(p, "InterferenceAmount", 0.0), "ib": num_param(p, "InterferenceBrightness", 1.0), "isp": num_param(p, "InterferenceSpeed", 0.0),
                 "it": num_param(p, "InterferenceTiling", 1.0), "if": if_tex,
                 "v": if gen_has(&s.gen_mask, "MONITOREFFECTS_VIDEO") { 1 } else { 0 }, "sl": sl_tex}));
+            if display {
+                display_surface(s, &mut mat["mfx"]);
+                let normal = s.texture("TexSlot2").filter(|n| is_ddna(n));
+                mat["mfx"]["n"] = json!(match normal {
+                    Some(n) if self.lazy_textures => self.texture(n, "ng"),
+                    _ => -1,
+                });
+            }
         }
         if let Some(maps) = self.maps(s) {
             mat.insert("maps".into(), maps);
@@ -2997,6 +3036,33 @@ mod tests {
     fn only_a_file_of_several_materials_lacks_a_slot() {
         assert!(slot_is_missing(7, 7) && slot_is_missing(7, 13));
         assert!(!slot_is_missing(7, 6) && !slot_is_missing(1, 3) && !slot_is_missing(0, 0));
+    }
+
+    #[test]
+    fn a_screen_gives_its_surface_and_the_reflection_depth_only_with_the_bit() {
+        let mut s = Sub {
+            gen_mask: "%EMISSIVE_MAP".into(),
+            shininess: 127.5,
+            params: vec![
+                ("BackColour".into(), "0.1,0.2,0.3".into()),
+                ("EmissiveDepth".into(), "0.2".into()),
+                ("Thickness".into(), "0.02".into()),
+                ("GlassTiling".into(), "0.5".into()),
+                ("GlassVStretch".into(), "3".into()),
+            ],
+            ..Sub::default()
+        };
+        let mut mfx = json!({});
+        display_surface(&s, &mut mfx);
+        assert_eq!(mfx["bc"], json!([0.1, 0.2, 0.3]));
+        assert_eq!(
+            (&mfx["gl"], &mfx["th"], &mfx["ed"]),
+            (&json!(0.5), &json!(0.02), &json!(0.0))
+        );
+        assert_eq!(mfx["gt"], json!([0.5, 1.5]));
+        s.gen_mask = "%EMISSIVE_MAP%EMISSIVE_REFLECTION".into();
+        display_surface(&s, &mut mfx);
+        assert_eq!(mfx["ed"], json!(0.2));
     }
 
     #[test]
