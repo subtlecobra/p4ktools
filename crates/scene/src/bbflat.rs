@@ -958,8 +958,6 @@ const FILL_FIELD: &str = "FillColor";
 const TEXT_FIELD: &str = "WidgetTextField";
 /// The colour of an icon no style colours.
 const PLAIN_ICON: [u8; 4] = [255, 255, 255, 1];
-/// The pictures a canvas can name.
-const PICTURES: [&str; 5] = [".svg", ".tif", ".png", ".dds", ".gfx"];
 /// What the name of a family's plain face ends in.
 const PLAIN_FACE: [&str; 3] = ["-regular", "-Regular", " regular"];
 /// The suffix of the fields that give a widget a state tag.
@@ -992,12 +990,6 @@ fn waits_for_state(ctx: &Ctx, entries: &[Value], sel: &Sel) -> bool {
         let tags = tags(entry);
         turns_on(entry) && tags.len() > 1 && tags.iter().any(|t| sel.tags.contains(t))
     })
-}
-
-/// Whether a path names no kind of picture there is.
-fn no_picture(path: &str) -> bool {
-    let path = path.to_ascii_lowercase();
-    !PICTURES.iter().any(|end| path.ends_with(end))
 }
 
 /// Whether a bound height can be that of `w`: a share of the box around that the canvas gives below the whole stays at most the whole.
@@ -1773,10 +1765,6 @@ fn widget(
             .find(|p| !p.is_empty())
             .map(str::to_string)
             .or_else(|| (ctx.looks && kind == "WidgetIcon").then(|| preset_icon(w))?);
-            // A shape whose picture is no file the game can have (a `.sv`) has no outline, so nothing of it shows
-            if ctx.looks && kind == "WidgetCustomShape" && path.as_deref().is_some_and(no_picture) {
-                o.insert("bg".into(), Json::Null);
-            }
             if ctx.looks
                 && kind == "WidgetIcon"
                 && path.as_deref().is_some_and(|p| p.starts_with(PRESET_ICONS))
@@ -2076,7 +2064,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bound_share_above_the_whole_and_a_path_to_no_picture_are_told_apart() {
+    fn a_bound_share_above_the_whole_is_told_apart() {
         let height = |value: f64, behaviour: &str| {
             let h = obj(
                 "Size",
@@ -2094,8 +2082,6 @@ mod tests {
         assert!(share_fits(&height(0.0625, "Percent"), &Value::Float(0.25)));
         assert!(share_fits(&height(30.0, "Fixed"), &Value::Float(60.0)));
         assert!(share_fits(&height(2.0, "Percent"), &Value::Float(3.0)));
-        assert!(no_picture("UI/Textures/Vector/test_divider.sv"));
-        assert!(!no_picture("UI/Textures/Vector/test_divider.SVG"));
     }
 
     #[test]
