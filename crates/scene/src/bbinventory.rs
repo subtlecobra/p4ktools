@@ -844,6 +844,8 @@ pub fn screen_json(
         palette: pal,
         vars,
         deep_styles: true,
+        looks: false,
+        aspect: 1.0,
         library_rows: true,
         inventory: true,
     };

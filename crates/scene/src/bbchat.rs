@@ -219,6 +219,8 @@ pub fn chat_json(d: &Dcb, window: &Window, loc: TextOf, fonts: &[Font]) -> Optio
         palette: pal,
         vars: variables(window, colour),
         deep_styles: true,
+        looks: false,
+        aspect: 1.0,
         library_rows: true,
         inventory: false,
     };

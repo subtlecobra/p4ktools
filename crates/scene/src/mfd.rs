@@ -532,6 +532,25 @@ fn is_ref_json(v: &Value) -> bool {
     matches!(v, Value::Array(a) if a.len() == 3 && a[1].as_u64() != Some(0xFFFF_FFFF))
 }
 
+/// The name of the manufacturer record of an entity class's attachment definition, when that record names a screen style.
+fn styled_maker(
+    items: &crate::itemmaterials::ItemMaterials,
+    d: &p4k_formats::dcb::Dcb,
+    cls: &str,
+) -> Option<String> {
+    let components = crate::bbmfd::components_of(d, cls)?;
+    let p4k_formats::dcb::Value::Ref(_, guid) =
+        crate::bbmfd::attach_def(&components)?.get("Manufacturer")?
+    else {
+        return None;
+    };
+    let name = d.record_name(items.guid_record(guid)?).ok()?;
+    let maker = name.rsplit('.').next()?.to_string();
+    crate::bbmfd::style_of(d, &maker)
+        .filter(|s| s.contains("_HUD"))
+        .map(|_| maker)
+}
+
 /// `{geometry key: {role, mfr, theme, defaults, screens}}` for the models of every entity class with `SCItemSeatDashboardParams`, from
 /// an `ItemMaterials` (Game2.dcb).  The role is `seat_subkind` of the class name ('turret' when the name says so; desk / captain / bridge
 /// consoles without a role word get captain / bridge), `mfr` / `theme` come from the class prefix and `defaults` is `screen_defaults`.  A
@@ -642,7 +661,8 @@ pub fn dashboard_geometries(items: &crate::itemmaterials::ItemMaterials) -> Map<
             }
             continue;
         }
-        let mfr = manufacturer(cls, &g);
+        // the screens are drawn in the style of the dashboard's own manufacturer record, where it has one
+        let mfr = styled_maker(items, d, cls).unwrap_or_else(|| manufacturer(cls, &g));
         out.insert(key, json!({"role": role, "mfr": mfr, "theme": theme_for(&mfr), "defaults": dmap(&defaults), "screens": screens}));
     }
     out

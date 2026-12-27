@@ -12,7 +12,9 @@
 
 use crate::bbcanvas::TextOf;
 use crate::bbflat::{doc_json, flatten, palette, Ctx, Var};
+use crate::bbhud::fonts_of;
 use p4k_formats::dcb::{Dcb, Value};
+use p4k_formats::swffont::Font;
 use serde_json::{json, Value as Json};
 use std::collections::HashMap;
 
@@ -219,6 +221,11 @@ impl Readout {
     }
 }
 
+/// Whether a character can be in the maker of a key (a manufacturer record's name: `AEGS`, `RSI_2025`).
+fn maker_char(c: char) -> bool {
+    c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'
+}
+
 /// The parts of a display key: maker, view and aspect in hundredths.
 pub fn parse_key(key: &str) -> Option<(&str, &str, u32)> {
     let key = key
@@ -228,7 +235,7 @@ pub fn parse_key(key: &str) -> Option<(&str, &str, u32)> {
     let (maker, view, aspect) = (it.next()?, it.next()?, it.next()?.parse().ok()?);
     let word = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric());
     (it.next().is_none()
-        && maker.chars().all(|c| c.is_ascii_uppercase())
+        && maker.chars().all(maker_char)
         && word(view)
         && ASPECTS.contains(&aspect))
     .then_some((maker, view, aspect))
@@ -237,7 +244,7 @@ pub fn parse_key(key: &str) -> Option<(&str, &str, u32)> {
 /// The key of a display's picture (see the module doc).
 pub fn key(maker: &str, view: &str, aspect: f64) -> String {
     let hundredths = ((aspect * 100.0).round() as u32).clamp(*ASPECTS.start(), *ASPECTS.end());
-    let maker: String = maker.chars().filter(char::is_ascii_uppercase).collect();
+    let maker: String = maker.chars().filter(|c| maker_char(*c)).collect();
     format!("{KEY_PREFIX}{maker}.{view}.{hundredths}")
 }
 
@@ -566,7 +573,7 @@ fn readout_vars(d: &Dcb, r: &Readout, loc: TextOf) -> HashMap<String, Var> {
 }
 
 /// The picture of the display `key` as the JSON of `bbcanvas::canvas_json`, `None` for a key or a view the records do not have.
-pub fn mfd_json(d: &Dcb, key: &str, loc: TextOf) -> Option<Json> {
+pub fn mfd_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json> {
     let (maker, view, aspect) = parse_key(key)?;
     let readout = match key.split_once(VALUES_MARK) {
         Some((_, sections)) => Readout::parse(sections)?,
@@ -574,7 +581,7 @@ pub fn mfd_json(d: &Dcb, key: &str, loc: TextOf) -> Option<Json> {
     };
     let (name, canvas) = view_of(d, view)?;
     let content = d.find_records(CONTENT_CANVAS, true).first().copied()?;
-    let own = format!("S_{maker}_HUD");
+    let own = style_of(d, maker).unwrap_or_else(|| format!("S_{maker}_HUD"));
     let mut pal = palette(d, &format!("{STYLE_PREFIX}{own}"));
     let brand = if pal.is_empty() {
         pal = palette(d, &format!("{STYLE_PREFIX}{PLAIN_STYLE}"));
@@ -608,6 +615,8 @@ pub fn mfd_json(d: &Dcb, key: &str, loc: TextOf) -> Option<Json> {
         palette: pal,
         vars,
         deep_styles: false,
+        looks: true,
+        aspect: f64::from(aspect) / 100.0,
         library_rows: false,
         inventory: false,
     };
@@ -632,7 +641,8 @@ pub fn mfd_json(d: &Dcb, key: &str, loc: TextOf) -> Option<Json> {
             w["contain"] = json!(true);
         }
     }
-    Some(doc_json(
+    let glyphs = fonts_of(&mut widgets, fonts);
+    let mut doc = doc_json(
         &ctx,
         key,
         CONTENT_CANVAS,
@@ -640,12 +650,42 @@ pub fn mfd_json(d: &Dcb, key: &str, loc: TextOf) -> Option<Json> {
         [(HEIGHT * f64::from(aspect) / 100.0).round(), HEIGHT],
         widgets,
         "",
-    ))
+    );
+    doc["fonts"] = json!(glyphs);
+    Some(doc)
+}
+
+const MANUFACTURER_PREFIX: &str = "SCItemManufacturer.";
+const MANUFACTURER_STYLE: &str = "BuildingBlocksStyle";
+
+/// The name of the style record the screens of a manufacturer's records are drawn in (`SCItemManufacturer.RSI_2025` ->
+/// `S_RSI_HUD_2025`), `None` for a manufacturer without one.
+pub(crate) fn style_of(d: &Dcb, maker: &str) -> Option<String> {
+    let rec = d
+        .find_records(&format!("{MANUFACTURER_PREFIX}{maker}"), true)
+        .first()
+        .copied()?;
+    let data = d.record(rec).ok().and_then(|r| d.record_data(&r, 1).ok())?;
+    let Value::Ref(_, guid) = data.get(MANUFACTURER_STYLE)? else {
+        return None;
+    };
+    let style = (0..d.n_rec).find(|&i| {
+        d.record_guid_bytes(i)
+            .is_ok_and(|b| p4k_formats::dcb::guid_str(b) == *guid)
+    })?;
+    let name = d.record_name(style).ok()?;
+    Some(name.rsplit('.').next().unwrap_or("").to_string()).filter(|n| !n.is_empty())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_keeps_the_name_of_the_makers_record() {
+        let k = key("RSI_2025", "Shields", 1.33);
+        assert_eq!(parse_key(&k), Some(("RSI_2025", "Shields", 133)));
+    }
 
     #[test]
     fn the_power_page_has_a_column_for_each_system_fed() {

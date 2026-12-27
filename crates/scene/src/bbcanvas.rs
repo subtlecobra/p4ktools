@@ -664,12 +664,25 @@ pub(crate) fn flex_json(f: &Value, scale: f64, wrap: bool) -> Json {
 }
 
 /// The kinds of typed modifier values: how the name of the value's struct ends, and the field it writes.
-const TYPED_FIELDS: [(&str, &str); 5] = [
+const TYPED_FIELDS: [(&str, &str); 17] = [
     ("CanvasReferenceRecord", "canvas"),
+    ("FontStyleRecord", "FontStyle"),
+    // a limit's behaviour ends like the size's own
+    ("MinWidthBehavior", "MinWidthBehavior"),
+    ("MaxWidthBehavior", "MaxWidthBehavior"),
     ("WidthBehavior", "WidthBehavior"),
     ("HeightBehavior", "HeightBehavior"),
+    ("ModularKitCaseModifier", "ModularKitCaseModifier"),
     ("CaseModifier", "CaseModifier"),
     ("SvgScalingBehavior", "SvgScalingBehavior"),
+    ("ImageScalingBehavior", "ImageScalingBehavior"),
+    ("FlexDirection", "FlexDirection"),
+    ("FlexCrossAxisJustification", "FlexCrossAxisJustification"),
+    ("FlexAxisJustification", "FlexAxisJustification"),
+    ("FlexItemAlignment", "FlexItemAlignment"),
+    ("FlexWrap", "FlexWrap"),
+    ("HorizontalAlignment", "HorizontalAlignment"),
+    ("VerticalAlignment", "VerticalAlignment"),
 ];
 
 /// The field a typed modifier value writes and what it writes there: the value's struct says which field it is.

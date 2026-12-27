@@ -73,6 +73,13 @@ const LIST_KIND: &str = "WidgetList";
 const SCROLL_BAR_KIND: &str = "ComponentScrollBar";
 /// The most component parameters a canvas widget hands down.
 const PARAM_SLOTS: usize = 16;
+/// The fields a style writes over a widget's flex layout, and their names in `flex_json`.
+const FLEX_FIELDS: [(&str, &str); 4] = [
+    ("FlexDirection", "dir"),
+    ("FlexAxisJustification", "main"),
+    ("FlexCrossAxisJustification", "cross"),
+    ("FlexItemAlignment", "item"),
+];
 const ANIMATION_MODIFIER: &str = "FieldModifierAnimation";
 const REVERSE_DIRECTION: &str = "Reverse";
 const ALTERNATE_DIRECTION: &str = "Alternate";
@@ -121,11 +128,17 @@ pub struct Ctx<'a> {
     pub palette: HashMap<&'static str, Rgba>,
     /// Binding variables by lower-case name.
     pub vars: HashMap<String, Var>,
+    /// Width over height of the screen, for the canvases that tag their widgets by it (`aspectRatioLibrary`).
+    pub aspect: f64,
     /// Whether the styles of a canvas reach the canvases nested in it, an animation whose timeline is a record of its own is run to
     /// its end, the empty inputs of a binding are passed over, a switch on a text is read, a binding may name a list's
     /// variable and a layout wraps.  The head-up display needs all of it.  A cockpit display does not ask for it: its pages fade in from nothing by such
     /// animations, which this reading would leave unseen.  It also turns a reversed animation to its start.
     pub deep_styles: bool,
+    /// Whether the styles of a canvas reach the canvases nested in it (see `deep_styles`, which implies it), and the looks a
+    /// cockpit display's brand styles give are read: fonts, the direction and alignment of layouts, chamfered corners, segments,
+    /// sliced frames, clipping and letter spacing.
+    pub looks: bool,
     /// Whether a list's row keeps the children it has in the canvas's library (the rows of the chat window and the tiles of the
     /// inventory screen do), a binding may change a text's case, and one may place a widget by the fields `PosX` and `PosY`, whose
     /// numbers win over a whole number given under the same name (the equipment slots of the inventory screen).
@@ -612,6 +625,20 @@ impl Ctx<'_> {
         }
     }
 
+    /// The tag a `BuildingBlocks_AspectRatioLibrary` record gives a box of the screen's shape: that of its nearest ratio.
+    fn aspect_tag(&self, library: &Value) -> Option<String> {
+        let record = self.record(library)?;
+        let value = self.record_value(record, DECODE_DEPTH);
+        list(&value, "aspectRatioOptions")
+            .iter()
+            .map(|o| self.follow(o))
+            .min_by(|a, b| {
+                let off = |o: &Value| (num(o.get("aspectRatio")) - self.aspect).abs();
+                off(a).total_cmp(&off(b))
+            })
+            .and_then(|o| o.get("tag").and_then(tag_id))
+    }
+
     // ---- styles
 
     fn holds(&self, cond: &Value, me: &Sel, around: &[Sel]) -> bool {
@@ -925,6 +952,172 @@ fn border_json(ctx: &Ctx, w: &Value, fields: &Fields) -> Json {
     json!({"w": widths, "r": radius, "c": colour.or_else(|| ctx.palette.get("Base").copied())})
 }
 
+/// The field of the colour a shape or picture is drawn in.
+const FILL_FIELD: &str = "FillColor";
+/// The end of the struct name of a text field.
+const TEXT_FIELD: &str = "WidgetTextField";
+/// The colour of an icon no style colours.
+const PLAIN_ICON: [u8; 4] = [255, 255, 255, 1];
+/// The pictures a canvas can name.
+const PICTURES: [&str; 5] = [".svg", ".tif", ".png", ".dds", ".gfx"];
+/// What the name of a family's plain face ends in.
+const PLAIN_FACE: [&str; 3] = ["-regular", "-Regular", " regular"];
+/// The suffix of the fields that give a widget a state tag.
+const STATE_TAG_SUFFIX: &str = "StateTag";
+
+/// Whether a widget stays off until a state it is in: a field gives it a state tag, and its canvas has an entry that turns on the
+/// widgets carrying one of its tags together with another (INFERRED: `ORIG`'s low power message is authored active, yet only its
+/// canvas's entry for that state can be what shows it).
+fn waits_for_state(ctx: &Ctx, entries: &[Value], sel: &Sel) -> bool {
+    let turns_on = |entry: &Value| {
+        list(entry, "modifiers").iter().any(|m| {
+            let m = ctx.follow(m);
+            text(m.get("field")) == "IsActive" && flag(m.get("value"), false)
+        })
+    };
+    // the tags an entry asks the widget itself for, in all of its condition lists
+    let tags = |entry: &Value| -> Vec<String> {
+        list(entry, "conditionsList")
+            .iter()
+            .flat_map(|l| {
+                let l = ctx.follow(l);
+                list(&l, "conditions")
+                    .iter()
+                    .filter_map(|c| ctx.follow(c).get("tag").and_then(tag_id))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    entries.iter().any(|entry| {
+        let tags = tags(entry);
+        turns_on(entry) && tags.len() > 1 && tags.iter().any(|t| sel.tags.contains(t))
+    })
+}
+
+/// Whether a path names no kind of picture there is.
+fn no_picture(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    !PICTURES.iter().any(|end| path.ends_with(end))
+}
+
+/// Whether a bound height can be that of `w`: a share of the box around that the canvas gives below the whole stays at most the whole.
+fn share_fits(w: &Value, bound: &Value) -> bool {
+    let height = w.get("sizing").and_then(|s| s.get("height"));
+    let own = num(height.and_then(|h| h.get("value")));
+    let share = text(height.and_then(|h| h.get("behavior"))) == "Percent";
+    !(share && own > 0.0 && own < 1.0 && bound.as_f64().is_some_and(|x| x > 1.0))
+}
+
+/// Where the style kit keeps the vector pictures of its icon presets.
+const PRESET_ICONS: &str = "UI/Textures/Vector/General/ModularKit/Widgets/IconWidget/";
+
+/// The picture of an icon that names a preset of the style kit (`ArrowCaratLeft` -> `arrow_carat_left.svg`: INFERRED from the
+/// names of the pictures), `None` for one without or not shown.
+fn preset_icon(w: &Value) -> Option<String> {
+    let p = w
+        .get("iconProperties")
+        .filter(|p| flag(p.get("show"), true))?;
+    let preset = text(p.get("iconPreset"));
+    if preset.is_empty() || preset == "None" {
+        return None;
+    }
+    let mut name = String::new();
+    for c in preset.chars() {
+        if c.is_ascii_uppercase() && !name.is_empty() {
+            name.push('_');
+        }
+        name.push(c.to_ascii_lowercase());
+    }
+    Some(format!("{PRESET_ICONS}{name}.svg"))
+}
+
+/// The sides of a sliced picture, in the order a style's fields and the data give them.
+const SLICE_SIDES: [(&str, &str); 4] = [
+    ("NineSliceTop", "top"),
+    ("NineSliceRight", "right"),
+    ("NineSliceBottom", "bottom"),
+    ("NineSliceLeft", "left"),
+];
+
+/// What shapes a widget's box beyond its size, colour and border: cut corners, a background drawn in segments, a picture cut in
+/// nine, what it clips and how it is stretched.
+fn looks_of(ctx: &Ctx, w: &Value, fields: &Fields, o: &mut Map<String, Json>) {
+    let on = |field: &str, own: bool| {
+        fields.get(field).map_or(own, |v| {
+            matches!(v, Value::Bool(true)) || v.as_f64().is_some_and(|x| x != 0.0)
+        })
+    };
+    let border = w.get("border");
+    let chamfer = BORDER_CORNERS.map(|(key, field)| {
+        on(
+            &format!("Enable{field}BorderChamfer"),
+            flag(
+                border
+                    .and_then(|b| b.get(key))
+                    .and_then(|c| c.get("chamfer")),
+                false,
+            ),
+        )
+    });
+    if chamfer.contains(&true) {
+        o.insert("chamfer".into(), json!(chamfer));
+    }
+    let segmented = w.get("segmentedFill");
+    if on(
+        "EnableSegmentedFill",
+        flag(segmented.and_then(|s| s.get("enable")), false),
+    ) {
+        let length = |field: &str, own: &str| {
+            fields.num(field).unwrap_or_else(|| {
+                num(segmented
+                    .and_then(|s| s.get(own))
+                    .and_then(|s| s.get("value")))
+            })
+        };
+        let colour = colour_field(
+            ctx,
+            fields,
+            "SegmentColor",
+            segmented.and_then(|s| s.get("segmentColor")),
+        );
+        o.insert(
+            "segments".into(),
+            json!({"size": length("SegmentSize", "segmentSize"), "space": length("SegmentSpacingSize", "spaceSize"),
+                   "angle": fields.num("SegmentAngle").unwrap_or_else(|| num(segmented.and_then(|s| s.get("angle")))), "color": colour}),
+        );
+    }
+    let svg = w.get("svgFill");
+    if on(
+        "EnableNineSliceRect",
+        flag(svg.and_then(|s| s.get("enableNineSliceRect")), false),
+    ) {
+        let rect = svg.and_then(|s| s.get("nineSliceRect"));
+        let sides = SLICE_SIDES.map(|(field, own)| {
+            fields
+                .num(field)
+                .unwrap_or_else(|| num(rect.and_then(|r| r.get(own))))
+        });
+        let scale = fields
+            .num("NineSliceScale")
+            .unwrap_or_else(|| num(svg.and_then(|s| s.get("nineSliceScale"))));
+        o.insert("slice".into(), json!({"rect": sides, "scale": scale}));
+    }
+    if text(w.get("overflow").and_then(|v| v.get("overflow"))).starts_with("Clip") {
+        o.insert("clip".into(), json!(true));
+    }
+    let own = w.get("scale");
+    let scale = [("ScaleX", "x"), ("ScaleY", "y")].map(|(field, axis)| {
+        fields.num(field).unwrap_or_else(|| {
+            own.and_then(|s| s.get(axis))
+                .and_then(Value::as_f64)
+                .unwrap_or(1.0)
+        })
+    });
+    if scale != [1.0, 1.0] {
+        o.insert("scale".into(), json!(scale));
+    }
+}
+
 /// The text of a text field: the key a binding wrote (or the canvas gives), in both languages.
 fn label_json(ctx: &Ctx, w: &Value, fields: &Fields) -> Json {
     let p = w.get("labelProperties");
@@ -1052,7 +1245,16 @@ fn expand(ctx: &Ctx, rec: usize, place: &Place, depth: usize, out: &mut Vec<Json
         entries,
         pos,
     };
-    for &n in tree.kids.get(&None).map_or(&[][..], Vec::as_slice) {
+    let roots = tree.kids.get(&None).map_or(&[][..], Vec::as_slice);
+    let text_root = |n: usize| {
+        tree.scene
+            .get(n)
+            .is_some_and(|w| struct_of(w).ends_with(TEXT_FIELD))
+    };
+    // A text field standing outside the canvas's own tree of widgets is a leftover of its making (INFERRED: `ORIG`'s
+    // diagnostics header keeps three, one over another at its corner).
+    let drawn = |n: &&usize| !(ctx.looks && text_root(**n) && roots.iter().any(|&r| !text_root(r)));
+    for &n in roots.iter().filter(drawn) {
         widget(
             ctx,
             &tree,
@@ -1096,6 +1298,10 @@ fn widget(
         kind: selector_kind(kind),
         tags: list(w, "styleTags").iter().filter_map(tag_id).collect(),
     };
+    if ctx.looks {
+        sel.tags
+            .extend(w.get("aspectRatioLibrary").and_then(|l| ctx.aspect_tag(l)));
+    }
     let mut fields = Fields::default();
     // the values the bindings write, and whether the data behind each was given
     let mut bound: Vec<(&str, Var, bool)> = vec![];
@@ -1145,15 +1351,39 @@ fn widget(
                 .iter()
                 .any(|m| ctx.flash(&ctx.follow(m)).is_some())
     };
+    // An icon draws its picture in a shape of its own inside it (INFERRED, as for text fields: the styles that colour a header's
+    // arrows ask for a shape whose parent has the icon's tags): what is given to that shape is the icon's.
+    let shape = (ctx.looks && kind == "WidgetIcon").then(|| {
+        let mut inside = around.to_vec();
+        inside.push(sel.clone());
+        (
+            Sel {
+                kind: selector_kind("WidgetCustomShape"),
+                tags: HashSet::new(),
+            },
+            inside,
+        )
+    });
+    let colours_inside = |entry: &&Value| {
+        shape
+            .as_ref()
+            .is_some_and(|(me, inside)| ctx.matches(entry, me, inside))
+            && !applies(entry)
+    };
     let mut flash = None;
     for entry in tree
         .entries
         .iter()
-        .filter(|e| applies(e) || flashes_inside(e))
+        .filter(|e| applies(e) || flashes_inside(e) || colours_inside(e))
         .chain(own)
     {
+        let shape_only = colours_inside(&entry);
         for m in list(entry, "modifiers") {
             let m = ctx.follow(m);
+            // the shape inside an icon only says what colour the icon is drawn in
+            if shape_only && text(m.get("field")) != FILL_FIELD {
+                continue;
+            }
             if struct_of(&m).ends_with(ANIMATION_MODIFIER) {
                 // the screen is seen as it is once its animations ended: one that holds its end leaves the last keyframe's values
                 for (name, v) in ctx.end_values(&m) {
@@ -1194,6 +1424,11 @@ fn widget(
             Var::Str(s) => Value::Str(s.clone()),
             Var::Lit(s) => Value::Str(format!("{LIT_MARK}{s}")),
         };
+        // A height that is a share of the box around and comes out above the whole of it is not one the canvas meant (INFERRED:
+        // `ORIG`'s pips read their column's count as their height): the canvas's own share stays.
+        if ctx.looks && *field == "SizeY" && !share_fits(w, &v) {
+            continue;
+        }
         // an empty reference keeps the canvas's own
         if *field == RECORD_REF_FIELD && !value.truthy() {
             continue;
@@ -1205,7 +1440,15 @@ fn widget(
             matches!(v, Value::Bool(true)) || v.as_f64().is_some_and(|x| x != 0.0)
         })
     };
-    if !on("IsActive", flag(w.get("isActive"), true)) {
+    let stated = tree
+        .ops
+        .get(&n)
+        .into_iter()
+        .flatten()
+        .any(|op| text(op.get("field")).ends_with(STATE_TAG_SUFFIX));
+    let waits = ctx.looks && stated && waits_for_state(ctx, &tree.entries, &sel);
+    let own_active = flag(w.get("isActive"), true) && !waits;
+    if !on("IsActive", own_active) {
         return;
     }
 
@@ -1309,6 +1552,17 @@ fn widget(
             fields.num("PosY").unwrap_or(pos[1]),
         ];
     }
+    if ctx.looks {
+        let offset = w.get("positionOffset");
+        for (axis, (field, own)) in [("PosXOffset", "x"), ("PosYOffset", "y")]
+            .iter()
+            .enumerate()
+        {
+            pos[axis] += fields
+                .num(field)
+                .unwrap_or_else(|| num(offset.and_then(|o| o.get(own))));
+        }
+    }
     o.insert("pos".into(), json!(pos));
     // the list is already in painting order
     o.insert("layer".into(), json!(0));
@@ -1344,15 +1598,29 @@ fn widget(
     o.insert("inLayout".into(), json!(flag(w.get("affectsLayout"), true)));
     o.insert("grow".into(), json!(grow("growProportion")));
     o.insert("shrink".into(), json!(grow("shrinkProportion")));
-    o.insert(
-        "flex".into(),
-        flex.as_ref()
-            .map_or(Json::Null, |f| flex_json(f, 1.0, ctx.deep_styles)),
-    );
+    let mut flex = flex
+        .as_ref()
+        .map_or(Json::Null, |f| flex_json(f, 1.0, ctx.deep_styles));
+    if ctx.looks && !flex.is_null() {
+        for (field, key) in FLEX_FIELDS {
+            if let Some(v) = fields.get(field).and_then(Value::as_str) {
+                flex[key] = json!(v);
+            }
+        }
+        for (field, key) in [("FlexColumnSpacing", "col"), ("FlexRowSpacing", "row")] {
+            if let Some(v) = fields.num(field) {
+                flex[key] = json!(v);
+            }
+        }
+    }
+    o.insert("flex".into(), flex);
     o.insert("bg".into(), json!(bg));
     let border = border_json(ctx, w, &fields);
     if !border.is_null() {
         o.insert("border".into(), border);
+    }
+    if ctx.looks {
+        looks_of(ctx, w, &fields, &mut o);
     }
     let fill = || colour_field(ctx, &fields, "FillColor", w.get("colorStyleOverride"));
     // a plain text keeps its colour, size and string as its own properties, a text field in its component's
@@ -1396,12 +1664,67 @@ fn widget(
             if !label.is_null() {
                 o.insert("label".into(), label);
                 o.insert("color".into(), json!(text_colour()));
-                o.insert("textAlign".into(), json!(text(w.get("textAlignment"))));
-                let font = w
-                    .get("fontStyle")
-                    .and_then(|f| ctx.record(f))
-                    .map_or_else(String::new, |r| ctx.short_name(r));
+                let written = |field: &str, own: &str| {
+                    fields
+                        .get(field)
+                        .filter(|_| ctx.looks)
+                        .and_then(Value::as_str)
+                        .unwrap_or_else(|| text(w.get(own)))
+                        .to_string()
+                };
+                o.insert(
+                    "textAlign".into(),
+                    json!(written("HorizontalAlignment", "textAlignment")),
+                );
+                let style = fields
+                    .get("FontStyle")
+                    .filter(|_| ctx.looks)
+                    .or_else(|| w.get("fontStyle"))
+                    .and_then(|f| ctx.record(f));
+                // the file the record paints with names the face (its own name can ask for a weight the fonts do not have)
+                let painted = style.filter(|_| ctx.looks).and_then(|r| {
+                    let record = ctx.record_value(r, 0);
+                    let file = text(record.get("paintFile")).rsplit('/').next()?;
+                    let face = file.split('.').next().filter(|f| !f.is_empty())?;
+                    Some(face.to_string())
+                });
+                let mut font = painted
+                    .unwrap_or_else(|| style.map_or_else(String::new, |r| ctx.short_name(r)));
+                // a family's plain face goes by the family's name alone
+                if ctx.looks {
+                    if let Some(family) = PLAIN_FACE.iter().find_map(|s| font.strip_suffix(s)) {
+                        font = family.to_string();
+                    }
+                }
                 o.insert("font".into(), json!(font));
+                // the record of a font says how much of the asked size it is written at (INFERRED: what `scaleModifier` does)
+                let scale = style
+                    .filter(|_| ctx.looks)
+                    .and_then(|r| {
+                        ctx.record_value(r, 0)
+                            .get("scaleModifier")
+                            .and_then(Value::as_f64)
+                    })
+                    .filter(|&s| s > 0.0)
+                    .unwrap_or(1.0);
+                if ctx.looks {
+                    let valign = written("VerticalAlignment", "verticalTextAlignment");
+                    if !valign.is_empty() {
+                        o.insert("textValign".into(), json!(valign));
+                    }
+                    for (field, own, key) in [
+                        ("LetterSpacing", "letterSpacing", "spacing"),
+                        ("LineSpacing", "lineSpacing", "leading"),
+                    ] {
+                        let v = fields
+                            .num(field)
+                            .or_else(|| w.get(own).and_then(Value::as_f64))
+                            .unwrap_or(0.0);
+                        if v != 0.0 {
+                            o.insert(key.into(), json!(v));
+                        }
+                    }
+                }
                 let heading = text(w.get("labelProperties").and_then(|p| p.get("style")));
                 let px = fields
                     .num("FontSize")
@@ -1409,13 +1732,13 @@ fn widget(
                     .filter(|&px| {
                         px > 0.0 && !on("AutoFontSize", flag(w.get("autoFontSize"), false))
                     });
-                o.insert(
-                    "size".into(),
-                    json!(px.unwrap_or_else(|| HEADING_PX
+                let px = px.unwrap_or_else(|| {
+                    HEADING_PX
                         .iter()
                         .find(|(h, _)| *h == heading)
-                        .map_or(DEFAULT_TEXT_PX, |(_, px)| *px))),
-                );
+                        .map_or(DEFAULT_TEXT_PX, |(_, px)| *px)
+                });
+                o.insert("size".into(), json!(px * scale));
             }
         }
         "WidgetCustomShape" | "WidgetIcon" | "WidgetImage" => {
@@ -1447,8 +1770,24 @@ fn widget(
                     .unwrap_or_else(|| text(w.get("imagePath"))),
             ]
             .into_iter()
-            .find(|p| !p.is_empty());
-            if let Some(path) = path {
+            .find(|p| !p.is_empty())
+            .map(str::to_string)
+            .or_else(|| (ctx.looks && kind == "WidgetIcon").then(|| preset_icon(w))?);
+            // A shape whose picture is no file the game can have (a `.sv`) has no outline, so nothing of it shows
+            if ctx.looks && kind == "WidgetCustomShape" && path.as_deref().is_some_and(no_picture) {
+                o.insert("bg".into(), Json::Null);
+            }
+            if ctx.looks
+                && kind == "WidgetIcon"
+                && path.as_deref().is_some_and(|p| p.starts_with(PRESET_ICONS))
+            {
+                // a preset's picture has no colour of its own: white unless a style colours it (INFERRED)
+                o.insert(
+                    "color".into(),
+                    fill().map_or_else(|| json!(PLAIN_ICON), |c| json!(c)),
+                );
+            }
+            if let Some(path) = path.as_deref() {
                 o.insert("image".into(), json!(path));
                 let overlay = on(
                     "EnableColorOverlay",
@@ -1484,9 +1823,28 @@ fn widget(
                             flip("SvgFlipVertical", "flipVertical")
                         ]),
                     );
-                } else if let Some(c) = fill() {
+                } else {
                     // a picture is multiplied by the colour a style gives it
-                    o.insert("tint".into(), json!(c));
+                    if let Some(c) = fill() {
+                        o.insert("tint".into(), json!(c));
+                    }
+                    if ctx.looks {
+                        let scaling = fields
+                            .get("ImageScalingBehavior")
+                            .and_then(Value::as_str)
+                            .unwrap_or_else(|| text(w.get("imageScalingMethod")));
+                        if scaling == "Contain" {
+                            o.insert("contain".into(), json!(true));
+                        }
+                        let flip = [
+                            ("ImageFlipHorizontal", "flipH"),
+                            ("ImageFlipVertical", "flipV"),
+                        ]
+                        .map(|(field, own)| on(field, flag(w.get(own), false)));
+                        if flip.contains(&true) {
+                            o.insert("flip".into(), json!(flip));
+                        }
+                    }
                 }
             }
         }
@@ -1601,7 +1959,11 @@ fn widget(
                 around: &inside,
                 params: &handed,
                 ns: &ns,
-                inherited: if ctx.deep_styles { &tree.entries } else { &[] },
+                inherited: if ctx.deep_styles || ctx.looks {
+                    &tree.entries
+                } else {
+                    &[]
+                },
             };
             expand(ctx, child, &root, depth + 1, out);
         }
@@ -1691,6 +2053,52 @@ mod tests {
     }
 
     #[test]
+    fn a_preset_icon_names_its_picture_and_a_hidden_or_bare_one_none() {
+        let icon = |show: bool, preset: &str| {
+            let p = obj(
+                "BuildingBlocks_IconProperties",
+                vec![
+                    ("show", Value::Bool(show)),
+                    ("iconPreset", Value::Str(preset.into())),
+                ],
+            );
+            preset_icon(&obj(
+                "BuildingBlocks_WidgetIcon",
+                vec![("iconProperties", p)],
+            ))
+        };
+        assert_eq!(
+            icon(true, "ArrowCaratLeft"),
+            Some(format!("{PRESET_ICONS}arrow_carat_left.svg"))
+        );
+        assert_eq!(icon(false, "ArrowCaratLeft"), None);
+        assert_eq!(icon(true, "None"), None);
+    }
+
+    #[test]
+    fn a_bound_share_above_the_whole_and_a_path_to_no_picture_are_told_apart() {
+        let height = |value: f64, behaviour: &str| {
+            let h = obj(
+                "Size",
+                vec![
+                    ("value", Value::Float(value)),
+                    ("behavior", Value::Str(behaviour.into())),
+                ],
+            );
+            obj(
+                "Widget",
+                vec![("sizing", obj("Sizing", vec![("height", h)]))],
+            )
+        };
+        assert!(!share_fits(&height(0.0625, "Percent"), &Value::Float(7.0)));
+        assert!(share_fits(&height(0.0625, "Percent"), &Value::Float(0.25)));
+        assert!(share_fits(&height(30.0, "Fixed"), &Value::Float(60.0)));
+        assert!(share_fits(&height(2.0, "Percent"), &Value::Float(3.0)));
+        assert!(no_picture("UI/Textures/Vector/test_divider.sv"));
+        assert!(!no_picture("UI/Textures/Vector/test_divider.SVG"));
+    }
+
+    #[test]
     fn a_switch_on_a_text_gives_its_case_or_the_default_for_the_head_up_display_only() {
         let d = crate::bbcanvas::tests::empty_dcb();
         let pair = obj(
@@ -1722,7 +2130,9 @@ mod tests {
             brand: String::new(),
             palette: HashMap::new(),
             vars,
+            aspect: 1.0,
             deep_styles: true,
+            looks: false,
             library_rows: false,
             inventory: false,
         };
@@ -1751,7 +2161,9 @@ mod tests {
             brand: String::new(),
             palette: HashMap::new(),
             vars: HashMap::new(),
+            aspect: 1.0,
             deep_styles: true,
+            looks: false,
             library_rows: false,
             inventory: false,
         };

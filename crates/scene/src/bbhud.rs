@@ -436,7 +436,11 @@ fn font_named<'a>(fonts: &'a [Font], name: &str) -> Option<&'a Font> {
             .collect::<String>()
             .to_ascii_lowercase()
     };
-    fonts.iter().find(|f| plain(&f.name) == plain(name))
+    // the full name tells the weights of a family apart
+    fonts
+        .iter()
+        .find(|f| plain(&f.full_name) == plain(name))
+        .or_else(|| fonts.iter().find(|f| plain(&f.name) == plain(name)))
 }
 
 /// The glyphs the texts of the widgets need, by font name, and each text widget told its font.
@@ -499,6 +503,8 @@ pub fn hud_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json>
         palette: pal,
         vars: variables(&readout, &conditions(d)),
         deep_styles: true,
+        looks: false,
+        aspect: 1.0,
         library_rows: false,
         inventory: false,
     };
