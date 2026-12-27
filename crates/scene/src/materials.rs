@@ -435,6 +435,17 @@ pub fn glow_intensity(s: &SubMaterial) -> f64 {
     }
 }
 
+/// Whether a material of a shader without an `emission` of its own gives out its Emissive colour.  An outdoor material
+/// (Organic, Vegetation) does so only with a glow: its shader multiplies the colour by MatEmissiveColor.a
+/// (`glow_intensity`), 0 without one, and rubbish heaps and rocks that name a white Emissive are not lamps.
+fn unlit_emits(s: &SubMaterial) -> bool {
+    match s.shader.as_str() {
+        "LayerBlend_V2" | "HardSurface" | "Illum" => false,
+        "Organic" | "Vegetation" => glow_intensity(s) > 0.0,
+        _ => true,
+    }
+}
+
 /// How a sub-material emits light (`emission`): kind 'd' = the lit / blended diffuse is the emission colour, 'm' = HardSurface
 /// %MACRO_EMISSIVE_MAP (the colour is EmissiveMap x the .mtl Emissive rgb), `a` = MatEmissiveColor.a = glow_intensity, `cut` =
 /// AlphaGlowCutoff (the 'd' mask of HardSurface / Illum), `far` = [FarGlowStartDistance, FarGlowEndDistance, FarGlowMultiplier].
@@ -1492,7 +1503,7 @@ impl<'a> MatRegistry<'a> {
                     None
                 }),
             );
-        } else if !["LayerBlend_V2", "HardSurface", "Illum"].contains(&sh) {
+        } else if unlit_emits(s) {
             mat.insert("emissive".into(), g4(&s.emissive)); // Hologram, Monitor, ...: the Emissive colour as before
         }
         // the cap under the hair cards: a density map the engine blends over the skin, for a viewer that cannot to leave out
@@ -3334,6 +3345,21 @@ mod tests {
             ),
             (Some(0.0), Some(0.0))
         );
+    }
+
+    #[test]
+    fn an_outdoor_material_without_a_glow_gives_no_light_out() {
+        let mut s = Sub {
+            shader: "Organic".into(),
+            emissive: [1.0; 3],
+            ..Sub::default()
+        };
+        assert!(!unlit_emits(&s));
+        s.glow = 0.1;
+        assert!(unlit_emits(&s));
+        s.shader = "Monitor".into();
+        s.glow = 0.0;
+        assert!(unlit_emits(&s));
     }
 
     #[test]
