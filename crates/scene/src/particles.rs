@@ -275,9 +275,17 @@ fn drawn(p: &Params, textures: &mut Textures) -> Map<String, Value> {
             put("spline", json!({ "amp": amp, "wave": wave }));
         }
     }
-    let segments = value(get("NumTrailSegments"), 0.0);
-    if segments["v"].as_f64().unwrap_or(0.0) > 1.0 || yes("Connection") || yes("Ribbon") {
-        put("trail", json!({ "segments": segments, "time": value(get("TrailTime"), 0.0), "connected": yes("Connection") || yes("Ribbon") }));
+    // a particle's trail: of the GPU system the places it has been (`TrailFade` thins it out along itself, on that power), of the other a tail
+    // of `TailLength` seconds of them, in `TailSteps` pieces (INFERRED: eight where it names none)
+    let tail = get("TailLength").filter(|t| value(Some(*t), 0.0)["v"].as_f64().unwrap_or(0.0) > 0.0);
+    let segments = match tail {
+        Some(t) => json!({ "v": item(t, "TailSteps").and_then(number).unwrap_or(8.0) }),
+        None => value(get("NumTrailSegments"), 0.0),
+    };
+    if tail.is_some() || segments["v"].as_f64().unwrap_or(0.0) > 1.0 || yes("Connection") || yes("Ribbon") {
+        let time = value(tail.or_else(|| get("TrailTime")), 0.0);
+        let fade = get("TrailFade").and_then(bare).and_then(number);
+        put("trail", json!({ "segments": segments, "time": time, "fade": fade, "connected": yes("Connection") || yes("Ribbon") }));
     }
     // what its pixel shader takes besides the picture: the normals it is lit by, the motion between its frames, how much light comes
     // through it from behind and how softly it meets what it cuts
@@ -638,6 +646,18 @@ mod tests {
         let e = drawn(&p, &mut textures);
         assert_eq!((e["normal"].clone(), e["flow"]["tex"].clone(), e["flow"]["strength"]["v"].clone()), (json!(1), json!(2), json!(0.0625)));
         assert_eq!((e["backlight"]["v"].clone(), e["soft"].clone(), e["curvature"]["v"].clone()), (json!(0.2), json!(1.5), json!(0.8)));
+    }
+
+    #[test]
+    fn a_tail_and_a_trail_are_both_trails() {
+        let of = |pairs: &[(&str, &str)]| {
+            let p: Params = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            drawn(&p, &mut Textures::default())["trail"].clone()
+        };
+        let tail = of(&[("TailLength", "0.5,TailSteps=4")]);
+        assert_eq!((tail["segments"]["v"].clone(), tail["time"]["v"].clone(), tail["connected"].clone()), (json!(4.0), json!(0.5), json!(false)));
+        let trail = of(&[("NumTrailSegments", "3"), ("TrailTime", "0.1"), ("TrailFade", "0.6")]);
+        assert_eq!((trail["time"]["v"].clone(), trail["fade"].clone()), (json!(0.1), json!(0.6)));
     }
 
     #[test]
