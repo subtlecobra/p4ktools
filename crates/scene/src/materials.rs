@@ -2488,11 +2488,12 @@ impl<'a> MatRegistry<'a> {
             return out;
         }
         let fp = &f.params;
+        // (not "sm": that is the layer's shading model)
         if let Some(sp) = f.texture("TexSlot6") {
-            if gen_has(&s.gen_mask, "USE_SPECULAR_MAPS") && suffix(sp) != "diff" {
+            if gen_has(&s.gen_mask, "USE_SPECULAR_MAPS") {
                 let si = self.texture(sp, "");
                 if si >= 0 {
-                    out.insert("sm".into(), json!(si));
+                    out.insert("sp".into(), json!(si));
                 }
             }
         }
@@ -2647,6 +2648,7 @@ impl<'a> MatRegistry<'a> {
                     .unwrap_or(Value::Null),
             );
         }
+        // the Primary layer brings its detail and specular maps (the Secondary's: `hs_secondary`)
         if !lb && !layers[0].is_null() {
             let prim = by_name["Primary"];
             let pf = self.layer_file(&prim.path, &prim.submtl);
@@ -2901,7 +2903,12 @@ impl<'a> MatRegistry<'a> {
                     .map(|t| t.format.name);
             }
         }
-        let sec_layer = self.layer_entry(s, Some(sl))?;
+        let mut sec_layer = self.layer_entry(s, Some(sl))?;
+        if let (Value::Object(m), Some(sp)) =
+            (&mut sec_layer, self.hs_layer_maps(s, Some(&sf)).remove("sp"))
+        {
+            m.insert("sp".into(), sp);
+        }
         while layers.len() < 2 {
             layers.push(Value::Null);
         }
