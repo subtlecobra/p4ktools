@@ -266,6 +266,20 @@ fn drawn(p: &Params, textures: &mut Textures) -> Map<String, Value> {
     if segments["v"].as_f64().unwrap_or(0.0) > 1.0 || yes("Connection") || yes("Ribbon") {
         put("trail", json!({ "segments": segments, "time": value(get("TrailTime"), 0.0), "connected": yes("Connection") || yes("Ribbon") }));
     }
+    // what its pixel shader takes besides the picture: the normals it is lit by, the motion between its frames, how much light comes
+    // through it from behind and how softly it meets what it cuts
+    if !refraction {
+        if let Some(n) = get("NormalTexture").and_then(|t| textures.index(t)) {
+            put("normal", json!(n));
+        }
+    }
+    if let Some(t) = get("FlowTexture").and_then(|t| textures.index(t)) {
+        put("flow", json!({ "tex": t, "strength": value(get("FlowMapIntensity"), 0.0) }));
+    }
+    put("backlight", val("DiffuseBacklighting", 0.0));
+    if let Some(s) = get("SoftParticle").filter(|_| yes("SoftParticle")) {
+        put("soft", json!(item(s, "Softness").and_then(number).unwrap_or(1.0)));
+    }
     if refraction {
         // where it displaces (the picture's alpha), which way (a normal map; neither for a refraction material) and how much
         let strength = get("Refraction").and_then(|r| item(r, "Strength")).map(unwrap_parens);
@@ -455,6 +469,18 @@ mod tests {
         assert!(!e.contains_key("tex"));
         assert_eq!((e["haze"]["tex"].clone(), e["haze"]["normal"].clone(), e["haze"]["strength"]["v"].clone()), (json!(0), json!(1), json!(0.5)));
         assert_eq!((e["screen"]["shake"]["rot"].clone(), e["screen"]["shake"]["time"].clone(), e["screen"]["flash"]["strength"].clone()), (json!([1.0, 2.0, 3.0]), json!(2.0), json!(3.0)));
+    }
+
+    #[test]
+    fn what_the_pixel_shader_takes_is_given() {
+        let p: Params = [("Texture", "A/B.tif"), ("NormalTexture", "A/B_ddn.tif"), ("FlowTexture", "A/B_flow.tif"), ("FlowMapIntensity", "0.0625"), ("DiffuseBacklighting", "0.2"), ("SoftParticle", "true,Softness=1.5")]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect();
+        let mut textures = Textures::default();
+        let e = drawn(&p, &mut textures);
+        assert_eq!((e["normal"].clone(), e["flow"]["tex"].clone(), e["flow"]["strength"]["v"].clone()), (json!(1), json!(2), json!(0.0625)));
+        assert_eq!((e["backlight"]["v"].clone(), e["soft"].clone()), (json!(0.2), json!(1.5)));
     }
 
     #[test]
