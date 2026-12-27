@@ -12,7 +12,7 @@
 
 use crate::bbcanvas::Rgba;
 use crate::bbcanvas::TextOf;
-use crate::bbflat::{doc_json, flatten, palette, Ctx, Var, ELEMENT_PARAM};
+use crate::bbflat::{doc_json, flatten, palette, Ctx, Var};
 use crate::bbhud::fonts_of;
 use p4k_formats::dcb::{Dcb, Value};
 use p4k_formats::swffont::Font;
@@ -63,22 +63,9 @@ pub const HOLOGRAM_SUFFIX: &str = ".svg";
 const HOLOGRAM_SCALE: f64 = 0.8;
 const SHIELD_HOLOGRAM_SCALE: f64 = 0.5;
 const SHIELDS_VIEW: &str = "Shields";
-/// The variable of the shield faces, the widget of one in their list and the part that only the faces drawn as shapes around
-/// the ship have.
+/// The variable of the shield faces. INFERRED: one entry per face of the generator, front, back, left and right, as the
+/// canvases' styles place them.
 const SHIELD_CONTROLS: &str = "shieldcontroller/shieldcontrols";
-const SHIELD_ITEM: &str = "base_ShieldOptionListItem";
-const SHIELD_SHAPED: &str = "base_InteractionContainer_Vertical";
-/// Where each face of a generator stands around the ship, by its number: the side of the view (its anchor and pivot), whether
-/// it lies across (the item's first parameter) and how its shape is mirrored. INFERRED: the faces come in the order front,
-/// back, left, right; the game's code places them.
-const SHIELD_PLACES: [([f64; 2], bool, [bool; 2]); 4] = [
-    ([0.5, 0.0], true, [false, false]),
-    ([0.5, 1.0], true, [false, true]),
-    ([0.0, 0.5], false, [false, false]),
-    ([1.0, 0.5], false, [true, false]),
-];
-/// The item's parameter of a face that lies across.
-const ACROSS: f64 = 1.0;
 /// The fuel gauges of the self status page: the widget and the attachment types of the tanks it sums.
 const FUEL_GAUGES: [(&str, &[&str]); 2] = [
     ("progress_HydrogenFuel", &["FuelTank", "ExternalFuelTank"]),
@@ -144,7 +131,6 @@ const NOT_RECORDED: &str = "--";
 const TEXT_FIELD_KIND: &str = "WidgetTextField";
 /// The shapes behind a header that the styles leave black, where the game shows the screen's own colour.
 const BLACK_SHAPES: [&str; 2] = ["shape_Background", "shape_SecondaryBackground"];
-const SHAPE_KIND: &str = "WidgetCustomShape";
 const BLACK: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
 const CONTAINER_STRUCT: &str = "ResourceContainer";
 /// The units of a capacity, each with how many of it make a hundredth of an SCU.
@@ -600,12 +586,6 @@ fn readout_vars(d: &Dcb, r: &Readout, loc: TextOf) -> HashMap<String, Var> {
         const CONTROLS: &str = SHIELD_CONTROLS;
         set(CONTROLS.into(), Var::Num(r.shields.len() as f64));
         for (i, face) in r.shields.iter().enumerate() {
-            if SHIELD_PLACES.get(i).is_some_and(|p| p.1) {
-                set(
-                    format!("{CONTROLS}/[{i:04}]/{ELEMENT_PARAM}"),
-                    Var::Num(ACROSS),
-                );
-            }
             if let Some(face) = face {
                 set(
                     format!("{CONTROLS}/[{i:04}]/shieldlevel"),
@@ -731,7 +711,6 @@ pub fn mfd_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json>
             w["meter"] = json!({"progress": share, "color": ctx.palette.get(GAUGE_COLOR)});
         }
     }
-    arrange_shields(&mut widgets);
     mark_unrecorded(&mut widgets, ctx.palette.get(GAUGE_COLOR).copied());
     for w in widgets
         .iter_mut()
@@ -768,36 +747,6 @@ pub fn mfd_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json>
     );
     doc["fonts"] = json!(glyphs);
     Some(doc)
-}
-
-/// Puts the items of the shield list around the ship, each on its face's side, for the pages that draw them as shapes (the
-/// others list them as the canvas does).
-fn arrange_shields(widgets: &mut [Json]) {
-    if !widgets.iter().any(|w| w["name"] == SHIELD_SHAPED) {
-        return;
-    }
-    let items: Vec<usize> = (0..widgets.len())
-        .filter(|&i| widgets[i]["name"] == SHIELD_ITEM)
-        .collect();
-    for (&at, (side, _, mirror)) in items.iter().zip(SHIELD_PLACES) {
-        widgets[at]["inLayout"] = json!(false);
-        widgets[at]["anchor"] = json!(side);
-        widgets[at]["pivot"] = json!(side);
-        widgets[at]["pos"] = json!([0.0, 0.0]);
-        if mirror == [false, false] {
-            continue;
-        }
-        // the parents come before what they hold
-        for i in at + 1..widgets.len() {
-            let mut up = widgets[i]["parent"].as_i64().unwrap_or(-1);
-            while up > at as i64 {
-                up = widgets[up as usize]["parent"].as_i64().unwrap_or(-1);
-            }
-            if up == at as i64 && widgets[i]["kind"] == SHAPE_KIND {
-                widgets[i]["flip"] = json!(mirror);
-            }
-        }
-    }
 }
 
 /// Writes that a value was not recorded where a page would show one, or a switch in one of its two positions.
@@ -867,21 +816,6 @@ mod tests {
     fn a_key_keeps_the_name_of_the_makers_record() {
         let k = key("RSI_2025", "Shields", 1.33);
         assert_eq!(parse_key(&k), Some(("RSI_2025", "Shields", 133)));
-    }
-
-    #[test]
-    fn the_shield_faces_stand_around_the_ship() {
-        let mut widgets = vec![
-            json!({"name": SHIELD_SHAPED, "parent": -1}),
-            json!({"name": SHIELD_ITEM, "parent": -1}),
-            json!({"name": SHIELD_ITEM, "parent": -1}),
-            json!({"name": "shape_Arc", "kind": SHAPE_KIND, "parent": 2}),
-        ];
-        arrange_shields(&mut widgets);
-        assert_eq!(widgets[1]["anchor"], json!(SHIELD_PLACES[0].0));
-        assert_eq!(widgets[2]["anchor"], json!(SHIELD_PLACES[1].0));
-        assert_eq!(widgets[2]["inLayout"], json!(false));
-        assert_eq!(widgets[3]["flip"], json!(SHIELD_PLACES[1].2));
     }
 
     #[test]

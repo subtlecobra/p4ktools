@@ -89,6 +89,8 @@ const FLEX_FIELDS: [(&str, &str); 4] = [
     ("FlexCrossAxisJustification", "cross"),
     ("FlexItemAlignment", "item"),
 ];
+const LIST_INDEX: &str = "ListIndex";
+const COUNT_FIRST: &str = "First";
 const ANIMATION_MODIFIER: &str = "FieldModifierAnimation";
 const REVERSE_DIRECTION: &str = "Reverse";
 const ALTERNATE_DIRECTION: &str = "Alternate";
@@ -255,10 +257,27 @@ struct Flash {
 struct Sel {
     kind: &'static str,
     tags: HashSet<String>,
+    /// The place of a list's element among them, from 0. INFERRED: what a condition counts by is the elements of a list, not
+    /// the children of any box (the shields page's hologram is a first child with the tag of its front face).
+    nth: Option<usize>,
 }
 
 fn text(v: Option<&Value>) -> &str {
     v.and_then(Value::as_str).unwrap_or("")
+}
+
+/// A value of the data as a variable's: a flag, a text, else a number.
+fn var_of(v: &Value) -> Var {
+    match v {
+        Value::Bool(b) => Var::Bool(*b),
+        Value::Str(s) => Var::Str(s.clone()),
+        v => Var::Num(v.as_f64().unwrap_or(0.0)),
+    }
+}
+
+/// The place of the list element whose variables are named under `ns` (`list/[0002]/`).
+fn element_index(ns: &str) -> Option<u32> {
+    ns.strip_suffix("]/")?.rsplit_once('[')?.1.parse().ok()
 }
 
 fn num(v: Option<&Value>) -> f64 {
@@ -470,6 +489,10 @@ impl Ctx<'_> {
                 };
                 Var::Lit(both(&en, &es))
             }
+            // a list's element can ask for its own place, which ends the namespace of its variables
+            "IntegerBuiltInVariable" if text(node.get("type")) == LIST_INDEX => {
+                Var::Num(f64::from(element_index(sc.ns)?))
+            }
             "NumberFromInteger" => Var::Num(self.input(node, "input", sc, depth)?.num()),
             // `amount` decimals are kept
             "NumberRound" => {
@@ -514,7 +537,8 @@ impl Ctx<'_> {
             "TagFromIntegerSwitch"
             | "LocalizationFromIntegerSwitch"
             | "StringFromIntegerSwitch"
-            | "BooleanFromIntegerSwitch" => {
+            | "BooleanFromIntegerSwitch"
+            | "NumberFromIntegerSwitch" => {
                 let at = self
                     .input(node, "input", sc, depth)
                     .map_or(0.0, |v| v.num());
@@ -534,6 +558,7 @@ impl Ctx<'_> {
                 let v = hit.or_else(|| node.get("defaultValue").cloned())?;
                 match (&v, kind) {
                     (v, "BooleanFromIntegerSwitch") => Var::Bool(matches!(v, Value::Bool(true))),
+                    (v, "NumberFromIntegerSwitch") => Var::Num(v.as_f64()?),
                     (
                         Value::Str(key),
                         "LocalizationFromIntegerSwitch" | "StringFromIntegerSwitch",
@@ -691,7 +716,15 @@ impl Ctx<'_> {
                     all(list(cond, "conditions"), a, around.get(..i).unwrap_or(&[]))
                 })
             }),
-            // conditions on children and on the place among siblings are not read
+            // `count` items from the one `offset` places after the first; other ways of counting are not read
+            "Count" => {
+                let from = num(cond.get("offset")) as usize;
+                text(cond.get("type")) == COUNT_FIRST
+                    && me
+                        .nth
+                        .is_some_and(|n| n >= from && n - from < num(cond.get("count")) as usize)
+            }
+            // conditions on children are not read
             _ => false,
         }
     }
@@ -1273,6 +1306,7 @@ fn expand(ctx: &Ctx, rec: usize, place: &Place, depth: usize, out: &mut Vec<Json
             ctx,
             &tree,
             n,
+            None,
             place.parent,
             place.around,
             Scope {
@@ -1299,6 +1333,7 @@ fn widget(
     ctx: &Ctx,
     tree: &Tree,
     n: usize,
+    nth: Option<usize>,
     parent: i64,
     around: &[Sel],
     sc: Scope,
@@ -1312,6 +1347,7 @@ fn widget(
     let mut sel = Sel {
         kind: selector_kind(kind),
         tags: list(w, "styleTags").iter().filter_map(tag_id).collect(),
+        nth,
     };
     if ctx.looks {
         sel.tags
@@ -1353,6 +1389,7 @@ fn widget(
             Sel {
                 kind: sel.kind,
                 tags: HashSet::new(),
+                nth: None,
             },
             inside,
         )
@@ -1375,6 +1412,7 @@ fn widget(
             Sel {
                 kind: selector_kind("WidgetCustomShape"),
                 tags: HashSet::new(),
+                nth: None,
             },
             inside,
         )
@@ -1900,7 +1938,7 @@ fn widget(
     let mut inside: Vec<Sel> = around.to_vec();
     inside.push(sel);
     for &k in tree.kids.get(&Some(n)).map_or(&[][..], Vec::as_slice) {
-        widget(ctx, tree, k, at, &inside, sc, depth, out);
+        widget(ctx, tree, k, None, at, &inside, sc, depth, out);
     }
     // a list draws the widget it copies once per element, each with the variables of its element
     if kind == LIST_KIND && depth < MAX_DEPTH {
@@ -1926,6 +1964,7 @@ fn widget(
                     ctx,
                     tree,
                     target,
+                    Some(i),
                     at,
                     &inside,
                     Scope {
@@ -1951,7 +1990,7 @@ fn widget(
                 ns: &ns,
                 over: &over,
             };
-            widget(ctx, tree, target, at, &inside, copy, depth + 1, out);
+            widget(ctx, tree, target, nth, at, &inside, copy, depth + 1, out);
             // the copy stands where the clone does among the items around
             if let (Some(order), Some(made)) = (order_of(ctx, w), out.get_mut(first)) {
                 made["order"] = json!(order);
@@ -1993,13 +2032,15 @@ fn widget(
                 own.sort_by_key(|g| struct_of(g).ends_with(NUMBER_INPUT));
             }
             for given in &own {
-                let value = match given.get("value") {
-                    Some(Value::Bool(b)) => Var::Bool(*b),
-                    Some(Value::Str(s)) => Var::Str(s.clone()),
-                    Some(v) => Var::Num(v.as_f64().unwrap_or(0.0)),
-                    None => continue,
-                };
-                hand(text(given.get("parameter")), value, true);
+                if let Some(value) = given.get("value") {
+                    hand(text(given.get("parameter")), var_of(value), true);
+                }
+            }
+            // and what the styles give: a shield face that lies across is told so by its place in the list
+            for (field, value) in &fields.values {
+                if field.starts_with(PARAM_PREFIX) {
+                    hand(field, var_of(value), true);
+                }
             }
             for (field, value, given) in &bound {
                 hand(field, value.clone(), *given);
@@ -2108,6 +2149,13 @@ mod tests {
                 .map(|(k, v)| (k.to_string(), v))
                 .collect(),
         })
+    }
+
+    #[test]
+    fn a_list_element_knows_its_place() {
+        assert_eq!(element_index("a/b/[0002]/"), Some(2));
+        assert_eq!(element_index("a/[0001]/clone/"), None);
+        assert_eq!(element_index(""), None);
     }
 
     #[test]
@@ -2275,10 +2323,86 @@ mod tests {
             over: &[],
         };
         let mut out = vec![];
-        widget(&ctx, &tree, 0, -1, &[], sc, 0, &mut out);
+        widget(&ctx, &tree, 0, None, -1, &[], sc, 0, &mut out);
         assert_eq!(out.len(), 2);
         assert_eq!(out[1]["order"], json!(3.0));
         assert_eq!(out[1]["label"]["key"], json!("@test_word"));
+    }
+
+    #[test]
+    fn a_condition_counts_the_elements_of_a_list() {
+        let d = crate::bbcanvas::tests::empty_dcb();
+        let ctx = Ctx {
+            d: &d,
+            loc: &|_| None,
+            brand: String::new(),
+            palette: HashMap::new(),
+            vars: HashMap::new(),
+            aspect: 1.0,
+            deep_styles: false,
+            looks: true,
+            library_rows: false,
+            inventory: false,
+        };
+        let second = obj(
+            "BuildingBlocks_StyleSelectorConditionCount",
+            vec![
+                ("type", Value::Str(COUNT_FIRST.into())),
+                ("count", Value::Int(1)),
+                ("offset", Value::Int(1)),
+            ],
+        );
+        let at = |nth| Sel {
+            nth,
+            ..Sel::default()
+        };
+        assert!(ctx.holds(&second, &at(Some(1)), &[]));
+        for other in [Some(0), Some(2), None] {
+            assert!(!ctx.holds(&second, &at(other), &[]), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_number_is_switched_by_a_whole_number() {
+        let d = crate::bbcanvas::tests::empty_dcb();
+        let ctx = Ctx {
+            d: &d,
+            loc: &|_| None,
+            brand: String::new(),
+            palette: HashMap::new(),
+            vars: HashMap::from([("across".to_string(), Var::Num(1.0))]),
+            aspect: 1.0,
+            deep_styles: false,
+            looks: true,
+            library_rows: false,
+            inventory: false,
+        };
+        let node = obj(
+            "BuildingBlocks_BindingsNumberFromIntegerSwitch",
+            vec![
+                (
+                    "input",
+                    obj(
+                        "BuildingBlocks_BindingsIntegerVariable",
+                        vec![("binding", Value::Str("across".into()))],
+                    ),
+                ),
+                (
+                    "values",
+                    Value::List(vec![obj(
+                        "BuildingBlocks_IntegerNumberPair",
+                        vec![("first", Value::Int(1)), ("second", Value::Float(335.0))],
+                    )]),
+                ),
+                ("defaultValue", Value::Float(135.0)),
+            ],
+        );
+        let sc = Scope {
+            params: &[],
+            ns: "",
+            over: &[],
+        };
+        assert_eq!(ctx.eval(&node, sc, 0), Some(Var::Num(335.0)));
     }
 
     #[test]
