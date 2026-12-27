@@ -553,7 +553,8 @@ fn styled_maker(
 
 /// `{geometry key: {role, mfr, theme, defaults, screens}}` for the models of every entity class with `SCItemSeatDashboardParams`, from
 /// an `ItemMaterials` (Game2.dcb).  The role is `seat_subkind` of the class name ('turret' when the name says so; desk / captain / bridge
-/// consoles without a role word get captain / bridge), `mfr` / `theme` come from the class prefix and `defaults` is `screen_defaults`.  A
+/// consoles without a role word get captain / bridge), `theme` comes from the class prefix, `mfr` from the
+/// dashboard's manufacturer record where it names a screen style (else the class prefix) and `defaults` is `screen_defaults`.  A
 /// model shared by several classes keeps the first (alphabetical) class for role / maker and the union of their screens.
 pub fn dashboard_geometries(items: &crate::itemmaterials::ItemMaterials) -> Map<String, Value> {
     use p4k_formats::dcb::Value as DV;
@@ -663,7 +664,7 @@ pub fn dashboard_geometries(items: &crate::itemmaterials::ItemMaterials) -> Map<
         }
         // the screens are drawn in the style of the dashboard's own manufacturer record, where it has one
         let mfr = styled_maker(items, d, cls).unwrap_or_else(|| manufacturer(cls, &g));
-        out.insert(key, json!({"role": role, "mfr": mfr, "theme": theme_for(&mfr), "defaults": dmap(&defaults), "screens": screens}));
+        out.insert(key, json!({"role": role, "mfr": mfr, "theme": theme_for(&manufacturer(cls, &g)), "defaults": dmap(&defaults), "screens": screens}));
     }
     out
 }
