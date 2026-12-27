@@ -60,6 +60,9 @@ pub const HOLOGRAM_SUFFIX: &str = ".svg";
 /// The page that draws its controls over the hologram, and how strong the hologram stays under them. VIEWER CHOICE.
 const HOLOGRAM_BEHIND: &str = "Shields";
 const HOLOGRAM_BEHIND_ALPHA: f64 = 0.4;
+/// The share of its box the hologram's outline takes: the box is taller than the view and the outline fills it to the
+/// edges, where the game's camera leaves room. VIEWER CHOICE.
+const HOLOGRAM_SCALE: f64 = 0.85;
 /// The fuel gauges of the self status page: the widget and the attachment types of the tanks it sums.
 const FUEL_GAUGES: [(&str, &[&str]); 2] = [
     ("progress_HydrogenFuel", &["FuelTank", "ExternalFuelTank"]),
@@ -69,6 +72,10 @@ const FUEL_GAUGES: [(&str, &[&str]); 2] = [
 /// chose, and it is chosen only where there is fuel to show.
 const VAR_SELF_STATUS_VIEW: &str = "selfstatusview";
 const SELF_STATUS_FUEL_VIEW: f64 = 3.0;
+/// The box of the fuel gauges and their names. The records centre it on the top edge of a diagram that is itself taller
+/// than the view, so the names are off the screen: it is drawn hanging this far below that edge, in canvas units. VIEWER CHOICE.
+const FUEL_BOX: &str = "base_IFCSBars";
+const FUEL_BOX_DOWN: f64 = 30.0;
 /// The colour of a gauge. INFERRED, as for a ring the records give no colour.
 const GAUGE_COLOR: &str = "Base";
 const CONTAINER_STRUCT: &str = "ResourceContainer";
@@ -621,6 +628,10 @@ pub fn mfd_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json>
         inventory: false,
     };
     let mut widgets = flatten(&ctx, content);
+    for w in widgets.iter_mut().filter(|w| w["name"] == FUEL_BOX) {
+        w["pivot"] = json!([w["pivot"][0], 0.0]);
+        w["pos"] = json!([w["pos"][0], FUEL_BOX_DOWN]);
+    }
     for ((name, _), share) in FUEL_GAUGES.iter().zip(gauges) {
         let Some(share) = share else { continue };
         for w in widgets.iter_mut().filter(|w| w["name"] == *name) {
@@ -639,6 +650,7 @@ pub fn mfd_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json>
                 w["alpha"] = json!(HOLOGRAM_BEHIND_ALPHA);
             }
             w["contain"] = json!(true);
+            w["scale"] = json!([HOLOGRAM_SCALE, HOLOGRAM_SCALE]);
         }
     }
     let glyphs = fonts_of(&mut widgets, fonts);
