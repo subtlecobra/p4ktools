@@ -19,6 +19,8 @@ use p4k_formats::dcb::{Value as Dv, NULL_PTR};
 
 use crate::itemmaterials::ItemMaterials;
 
+/// The item types whose colour classes may name their node only by their own name.
+const NAMED_TYPES: [&str; 2] = ["WeaponPersonal", "WeaponAttachment"];
 const PAINT_PREFIX: &str = "EntityClassDefinition.Paint_";
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -39,6 +41,8 @@ pub struct ShipNodes {
     pub own_tags: Vec<String>,
     /// whether the tags of what carries the item apply to it too
     pub inherits: bool,
+    /// `(material, palette)` of the node the class name ends in, only where the main node says none (see [`named_by_class`])
+    pub named: (Option<String>, Option<String>),
 }
 
 impl ShipNodes {
@@ -61,10 +65,23 @@ impl ShipNodes {
             pick(&self.variants).map(|i| &self.variants[i]),
         ];
         (
-            found.iter().flatten().find_map(|n| n.material.clone()),
-            found.iter().flatten().find_map(|n| n.palette.clone()),
+            found.iter().flatten().find_map(|n| n.material.clone()).or_else(|| self.named.0.clone()),
+            found.iter().flatten().find_map(|n| n.palette.clone()).or_else(|| self.named.1.clone()),
         )
     }
+}
+
+/// Some colour classes of a weapon or an attachment (`<base>_sunset01`) have no `geometryTags` and a main node that names no material or no
+/// palette of its own, while their record lists the node of their colour. INFERRED: the node tagged with what the class name ends in gives
+/// what the main node does not say.
+pub fn named_by_class(cls: &str, main: &PaintNode, nodes: &[PaintNode]) -> (Option<String>, Option<String>) {
+    let cls = cls.to_ascii_lowercase();
+    let node = nodes.iter().find(|n| {
+        (n.model.is_empty() || n.model.eq_ignore_ascii_case(&main.model))
+            && n.tags.iter().any(|t| cls.strip_suffix(&t.to_ascii_lowercase()).is_some_and(|rest| rest.ends_with('_')))
+    });
+    let gap = |own: &Option<String>, of: fn(&PaintNode) -> &Option<String>| node.filter(|_| own.is_none()).and_then(|n| of(n).clone());
+    (gap(&main.material, |n| &n.material), gap(&main.palette, |n| &n.palette))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -188,7 +205,7 @@ pub fn ship_nodes(items: &ItemMaterials, cls: &str) -> Option<ShipNodes> {
     let comps = d
         .record_components(
             &d.record(ids[0]).ok()?,
-            &["SGeometryResourceParams", "SCItemWeaponComponentParams"],
+            &["SGeometryResourceParams", "SCItemWeaponComponentParams", "SAttachableComponentParams"],
             12,
         )
         .ok()?;
@@ -199,15 +216,21 @@ pub fn ship_nodes(items: &ItemMaterials, cls: &str) -> Option<ShipNodes> {
         Some(Dv::List(l)) => l.clone(),
         _ => vec![],
     };
+    let main = node_of(items, top);
+    let subs: Vec<PaintNode> = list(top.get("SubGeometry")).iter().map(|s| node_of(items, s)).collect();
+    let own_tags = words(of("SCItemWeaponComponentParams").and_then(|w| w.get("geometryTags")));
+    let kind = of("SAttachableComponentParams").and_then(|a| a.get("AttachDef")).and_then(|a| a.get("Type")).and_then(Dv::as_str);
+    let named = if own_tags.is_empty() && kind.is_some_and(|k| NAMED_TYPES.contains(&k)) { named_by_class(cls, &main, &subs) } else { (None, None) };
     Some(ShipNodes {
-        main: node_of(items, top),
-        subs: list(top.get("SubGeometry")).iter().map(|s| node_of(items, s)).collect(),
+        main,
+        subs,
         variants: list(c.get("Material").and_then(|m| m.get("materialVariants")))
             .iter()
             .map(|v| paint_node(items, v.get("Tags"), Some(v), String::new()))
             .collect(),
-        own_tags: words(of("SCItemWeaponComponentParams").and_then(|w| w.get("geometryTags"))),
+        own_tags,
         inherits: matches!(c.get("inheritModelTagFromHost"), Some(Dv::Bool(true))),
+        named,
     })
 }
 
@@ -487,6 +510,7 @@ mod tests {
             variants: vec![node("paint_blue", "", "blue")],
             own_tags: vec![],
             inherits: false,
+            named: (None, None),
         };
         let host = ["paint_blue".to_owned(), "wreck".to_owned()];
         assert_eq!(nodes.tagged(&host), (None, None), "takes no host tags");
@@ -494,6 +518,21 @@ mod tests {
         assert_eq!(nodes.tagged(&host).1.as_deref(), Some("blue"), "another model is no paint");
         nodes.own_tags = vec!["red01".to_owned()];
         assert_eq!(nodes.tagged(&[]).1.as_deref(), Some("red"));
+    }
+
+    #[test]
+    fn a_class_without_tags_takes_from_the_node_its_name_ends_in_only_what_its_own_node_lacks() {
+        let node = |tag: &str, material: Option<&str>, palette: Option<&str>| PaintNode {
+            tags: vec![tag.to_owned()],
+            material: material.map(str::to_owned),
+            palette: palette.map(str::to_owned),
+            model: String::new(),
+        };
+        let subs = [node("Sunset01", Some("sunset"), Some("other"))];
+        let main = node("", None, Some("own"));
+        assert_eq!(named_by_class("scope_x16_sunset01", &main, &subs), (Some("sunset".into()), None));
+        assert_eq!(named_by_class("scope_x16_sunset012", &main, &subs), (None, None));
+        assert_eq!(named_by_class("scope_x16sunset01", &main, &subs), (None, None));
     }
 
     /// Real archive (skipped without `$P4K_PATH`): the paint table read from the attachable component alone is the one read from the

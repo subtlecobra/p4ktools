@@ -119,6 +119,9 @@ pub fn worn_nodes(geometry: &Value) -> Vec<(String, WornNode)> {
     out
 }
 
+/// The tags of the `SubGeometry` nodes that are the same thing for another body or on a hanger, not a colour of it.
+const SAME_THING_TAGS: [&str; 3] = ["female", "male", "hanging"];
+
 fn other_sex(sex: &str) -> &'static str {
     if sex == "male" {
         "female"
@@ -138,11 +141,15 @@ pub fn worn_model(nodes: &[(String, WornNode)], sex: &str) -> (String, String, V
             let mat = if !n.material.is_empty() {
                 n.material.clone()
             } else {
+                // A `.skin` carries no material, so any sibling of the same model may say it. A `.cdf` / `.cga` / `.cgf` names its
+                // own: its tagged siblings are colours it is sold in (a weapon's), and only the other body's node is the same thing.
+                let skin = n.path.to_ascii_lowercase().ends_with(".skin");
                 let a = nodes
                     .iter()
                     .find(|(k, x)| {
                         !x.material.is_empty()
                             && k != "heldentity"
+                            && (skin || SAME_THING_TAGS.contains(&k.as_str()))
                             && x.path.to_lowercase() == n.path.to_lowercase()
                     })
                     .map(|(_, x)| x.material.clone());
@@ -152,7 +159,7 @@ pub fn worn_model(nodes: &[(String, WornNode)], sex: &str) -> (String, String, V
                         .iter()
                         .find(|(k, x)| {
                             !x.material.is_empty()
-                                && ["female", "male", "hanging"].contains(&k.as_str())
+                                && SAME_THING_TAGS.contains(&k.as_str())
                         })
                         .map(|(_, x)| x.material.clone())
                         .unwrap_or_default(),
@@ -767,6 +774,16 @@ fn unused(_: Map<String, Value>) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_model_with_its_own_material_takes_none_from_its_colour_nodes() {
+        let node = |material: &str| WornNode { path: "a.cdf".into(), material: material.into(), palette_ref: Value::Null };
+        let nodes = vec![("main".to_string(), node("")), ("red01".to_string(), node("red.mtl"))];
+        assert_eq!(worn_model(&nodes, "male").1, "", "a colour node is not the default");
+        let skin = |material: &str| WornNode { path: "a.skin".into(), ..node(material) };
+        let nodes = vec![("male".to_string(), skin("")), ("red01".to_string(), skin("red.mtl"))];
+        assert_eq!(worn_model(&nodes, "male").1, "red.mtl");
+    }
 
     #[test]
     fn a_variant_is_the_tagged_node_under_the_sex() {

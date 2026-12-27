@@ -787,6 +787,16 @@ impl<'a> Weapons<'a> {
                 break;
             }
         }
+        if !truthy(&out["tagged"]) {
+            if let Some((material, palette)) = crate::paints::ship_nodes(self.items, cls).map(|n| n.named) {
+                if let Some(m) = material {
+                    out["material"] = json!(m);
+                }
+                if let Some(p) = palette {
+                    out["palette"] = json!(p);
+                }
+            }
+        }
         if over {
             if let Some(h) = host {
                 if truthy(g(h, "material")) {
