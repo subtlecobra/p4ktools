@@ -220,8 +220,11 @@ fn drawn(p: &Params, textures: &mut Textures) -> Map<String, Value> {
 
     let colour = get("Color");
     put("color", json!(vector(colour, [1.0; 3])));
-    if let Some(c) = colour.and_then(|c| item(c, "ParticleAge")) {
-        put("colorAge", json!(curve(c, 3)));
+    // tints over the particle's age and over the emitter's strength, which multiply
+    for (key, name) in [("ParticleAge", "colorAge"), ("EmitterStrength", "colorStrength")] {
+        if let Some(c) = colour.and_then(|c| item(c, key)) {
+            put(name, json!(curve(c, 3)));
+        }
     }
     put("emissive", val("EmissiveLighting", 0.0));
     put("diffuse", val("DiffuseLighting", 1.0));
@@ -643,6 +646,13 @@ mod tests {
         assert_eq!(vector(Some("y=-0.1"), [0.0; 3]), [0.0, -0.1, 0.0]);
         assert_eq!(vector(Some("(x=0.4,y=0.4,z=0.4),ExternalTinting=(0.3,Random=0.2)"), [1.0; 3]), [0.4; 3]);
         assert_eq!(vector(Some("ParticleAge=(t=0.1,v=(x=0.2,y=1,z=1))"), [1.0; 3]), [1.0; 3]);
+    }
+
+    #[test]
+    fn a_colour_is_tinted_over_age_and_over_the_emitters_strength() {
+        let p: Params = [("Color".to_owned(), "EmitterStrength=(t=0.5,v=(x=1,y=0,z=0)),ParticleAge=(t=0,v=(x=0.5,y=0.5,z=0.5))".to_owned())].into_iter().collect();
+        let e = drawn(&p, &mut Textures::default());
+        assert_eq!((&e["color"], &e["colorStrength"], &e["colorAge"]), (&json!([1.0, 1.0, 1.0]), &json!([[0.5, 1.0, 0.0, 0.0]]), &json!([[0.0, 0.5, 0.5, 0.5]])));
     }
 
     #[test]
