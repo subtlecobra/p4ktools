@@ -20,6 +20,7 @@ pub mod mtl;
 pub mod pages;
 pub mod plainxml;
 pub mod planetheight;
+pub mod planetriver;
 pub mod png;
 pub mod shcb;
 pub mod skeleton;

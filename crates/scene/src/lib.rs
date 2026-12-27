@@ -60,6 +60,7 @@ pub mod penetration;
 pub mod placename;
 pub mod planet;
 pub mod planetbase;
+pub mod planetriver;
 pub mod planetsky;
 pub mod planetsurface;
 pub mod planetweather;

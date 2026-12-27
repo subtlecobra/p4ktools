@@ -59,7 +59,7 @@ pub fn sky_params(def: &Value) -> Value {
 }
 
 /// A number of a material's public parameters; `null` when it gives none.
-fn number(sm: &mtl::SubMaterial, key: &str) -> Value {
+pub(crate) fn number(sm: &mtl::SubMaterial, key: &str) -> Value {
     sm.params
         .iter()
         .find(|(n, _)| n == key)
@@ -68,7 +68,7 @@ fn number(sm: &mtl::SubMaterial, key: &str) -> Value {
 }
 
 /// A colour of a material's public parameters, `[r, g, b]`; `null` when it gives none.
-fn colour(sm: &mtl::SubMaterial, key: &str) -> Value {
+pub(crate) fn colour(sm: &mtl::SubMaterial, key: &str) -> Value {
     let v: Vec<f64> = sm
         .params
         .iter()
