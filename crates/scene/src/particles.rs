@@ -404,7 +404,7 @@ fn heat_rgba(tex: &DdsTexture, cap: usize) -> Option<(usize, usize, Vec<u8>)> {
     let data = tex.level(level)?;
     let (w, h) = tex.dims[level];
     let mut out = vec![0u8; w * h * 4];
-    for (i, block) in data.chunks_exact(16).enumerate() {
+    for (i, block) in data.as_chunks::<16>().0.iter().enumerate() {
         let mut half = [[0u16; 3]; 16];
         bc6h::decode_block_half(block, tex.format.name == "bc6hs", &mut half);
         let (bx, by) = (i % w.div_ceil(4) * 4, i / w.div_ceil(4) * 4);
@@ -421,7 +421,7 @@ fn heat_rgba(tex: &DdsTexture, cap: usize) -> Option<(usize, usize, Vec<u8>)> {
 
 /// Pixels of a picture that is linear, re-held so that an sRGB sampler gives the values the game's sampler gives.
 fn as_srgb(mut rgba: Vec<u8>) -> Vec<u8> {
-    for p in rgba.chunks_exact_mut(4) {
+    for p in rgba.as_chunks_mut::<4>().0 {
         for c in &mut p[..3] {
             *c = srgb_byte(f64::from(*c) / 255.0);
         }
