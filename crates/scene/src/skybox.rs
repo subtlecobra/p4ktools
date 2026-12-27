@@ -51,6 +51,8 @@ pub const CUBE_FACE_PX: usize = 256;
 pub const TEXTURE_PX: usize = 1024;
 const CUBE_FACES: usize = 6;
 const VERTEX_FLOATS: usize = 5;
+/// The colour of a vertex of a mesh with no vertex colours.
+const WHITE: [u8; 4] = [u8::MAX; 4];
 
 /// A brush of the skybox container.
 #[derive(Debug, Clone, PartialEq)]
@@ -82,15 +84,23 @@ pub struct SkyPart {
     pub glow: f64,
     pub opacity: f64,
     pub name: String,
+    /// The material's shader flags as it names them (`%ADDITIVE_BLENDING%LARGE_SCALE_SHADOWS`).
+    pub mask: String,
+    /// The material's public parameters (`DistFadeCloseStart`, `EdgeFadeWidth`, ...).
+    pub params: Vec<(String, String)>,
+    /// The diffuse texture is stored as sRGB (the game's sampler decodes it to linear; the blocks are served as stored).
+    pub srgb: bool,
 }
 
 impl SkyPart {
     pub fn to_json(&self) -> Value {
-        json!({"first": self.first, "count": self.count, "shader": self.shader, "diffuse": self.diffuse, "texture": self.texture, "glow": self.glow, "opacity": self.opacity, "name": self.name})
+        json!({"first": self.first, "count": self.count, "shader": self.shader, "diffuse": self.diffuse, "texture": self.texture, "glow": self.glow, "opacity": self.opacity, "name": self.name, "mask": self.mask,
+            "params": self.params.iter().map(|(k, v)| (k.clone(), json!(v))).collect::<Map<String, Value>>(), "srgb": self.srgb})
     }
 }
 
-/// A brush mesh: `u32` vertex count, `u32` index count, per vertex three `f32` of position and two of texture coordinate, then the `u32` indices.
+/// A brush mesh: `u32` vertex count, `u32` index count, per vertex three `f32` of position and two of texture coordinate, then the `u32` indices, then
+/// per vertex four bytes of colour (RGBA, the shaders' `COLOR0`; white where the mesh has none).
 #[derive(Debug)]
 pub struct SkyMesh {
     pub bytes: Vec<u8>,
@@ -207,7 +217,7 @@ fn build(p4k: &P4k, path: &str, material: &str) -> Option<SkyMesh> {
     let (_info, parts) = builder::build_scene(p4k, entry, &opts, &mut registry).ok()?;
     let keys = registry.mat_keys();
     let mut files: HashMap<String, Vec<mtl::SubMaterial>> = HashMap::new();
-    let (mut vb, mut ib) = (Vec::<u8>::new(), Vec::<u8>::new());
+    let (mut vb, mut ib, mut cb) = (Vec::<u8>::new(), Vec::<u8>::new(), Vec::<u8>::new());
     let (mut nv, mut ni) = (0u32, 0u32);
     let mut out = vec![];
     for p in parts
@@ -227,6 +237,7 @@ fn build(p4k: &P4k, path: &str, material: &str) -> Option<SkyMesh> {
             ] {
                 vb.extend(f.to_le_bytes());
             }
+            cb.extend(p.vc.get(i).copied().unwrap_or(WHITE));
             nv += 1;
         }
         for t in &p.tris {
@@ -250,6 +261,9 @@ fn build(p4k: &P4k, path: &str, material: &str) -> Option<SkyMesh> {
             glow: 0.0,
             opacity: 1.0,
             name: String::new(),
+            mask: String::new(),
+            params: Vec::new(),
+            srgb: false,
         };
         if let Some((file, index)) = p.mat.and_then(|m| keys.get(&m)) {
             let list = files.entry(file.clone()).or_insert_with(|| {
@@ -270,8 +284,11 @@ fn build(p4k: &P4k, path: &str, material: &str) -> Option<SkyMesh> {
                 part.opacity = sm.opacity;
                 part.glow = sm.glow;
                 part.name = sm.name.clone();
+                part.mask = sm.gen_mask.clone();
+                part.params = sm.params.clone();
                 if let Some((_, f)) = sm.textures.iter().find(|(k, _)| k == SLOT_DIFFUSE) {
                     part.texture = texture_path(f);
+                    part.srgb = stored_srgb(p4k, &part.texture);
                 }
             }
         }
@@ -280,11 +297,12 @@ fn build(p4k: &P4k, path: &str, material: &str) -> Option<SkyMesh> {
     if ni == 0 {
         return None;
     }
-    let mut bytes = Vec::with_capacity(8 + vb.len() + ib.len());
+    let mut bytes = Vec::with_capacity(8 + vb.len() + ib.len() + cb.len());
     bytes.extend(nv.to_le_bytes());
     bytes.extend(ni.to_le_bytes());
     bytes.extend(vb);
     bytes.extend(ib);
+    bytes.extend(cb);
     Some(SkyMesh { bytes, parts: out })
 }
 
@@ -454,6 +472,13 @@ impl RawTexture {
     }
 }
 
+/// Whether the archive's texture is stored as sRGB (false when it cannot be read).
+fn stored_srgb(p4k: &P4k, path: &str) -> bool {
+    p4k.find_path(path, TEXTURE_EXTENSION)
+        .and_then(|e| DdsTexture::new(p4k, e, false).ok())
+        .is_some_and(|t| t.format.srgb)
+}
+
 /// What a texture is, in words (its format, faces, largest size and levels), for a reader who wonders why it is not served as blocks.
 pub fn texture_describe(p4k: &P4k, path: &str) -> String {
     let Some(entry) = p4k.find_path(path, TEXTURE_EXTENSION) else {
@@ -611,8 +636,12 @@ mod tests {
             glow: 0.5,
             opacity: 1.0,
             name: "p".into(),
+            mask: "%ADDITIVE_BLENDING".into(),
+            params: vec![("EdgeFadeWidth".into(), "0.5".into())],
+            srgb: true,
         };
         assert_eq!(part.to_json()["count"], 6);
+        assert_eq!(part.to_json()["params"]["EdgeFadeWidth"], "0.5");
     }
 
     /// Real archive: a star field's density cube comes whole, six faces to a level, in the blocks the game stores. Skips without the archive.
