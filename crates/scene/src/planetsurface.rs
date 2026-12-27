@@ -101,6 +101,11 @@ const BEDROCK_LUT: &str = "bedrockColorGlossLUT";
 const TABLE_MIP: &str = "mip1";
 /// `General.bV5Planet` of a body drawn by the newer terrain shaders (an enum name, not a bool).
 const V5_PLANET: &str = "eV5";
+
+/// Whether a body is drawn by the newer terrain shaders, which do not use the colour tables of the older ones.
+pub fn is_v5(def: &Value) -> bool {
+    def["data"]["General"]["bV5Planet"] == V5_PLANET
+}
 /// Elevation this far below the ocean's level (metres) counts as water: the ground detail that the global map lacks is smaller than this.
 const WATER_DEPTH_M: f64 = 1.0;
 const R16_MAX: f64 = 65535.0;
@@ -167,8 +172,11 @@ pub struct PlanetTables {
 }
 
 impl PlanetTables {
-    /// None for a body without the two tables.
+    /// None for a body without the two tables, and for a V5 body, whose definition carries them empty (black).
     pub fn load(def: &Value) -> Option<PlanetTables> {
+        if is_v5(def) {
+            return None;
+        }
         let (side, soil) = colour_mip(def, SOIL_LUT, TABLE_MIP)?;
         let (rock_side, bedrock) = colour_mip(def, BEDROCK_LUT, TABLE_MIP)?;
         (rock_side == side).then_some(PlanetTables {
@@ -264,9 +272,7 @@ pub fn distant_colour(
 ) -> Option<(usize, usize, Vec<u8>)> {
     let sphere = &def["data"]["General"]["tSphere"];
     // the V5 shaders (Nyx I) do not use these tables
-    if sphere["bGasGiant"].as_bool().unwrap_or(false)
-        || def["data"]["General"]["bV5Planet"] == V5_PLANET
-    {
+    if sphere["bGasGiant"].as_bool().unwrap_or(false) || is_v5(def) {
         return None;
     }
     let (side, lut) = colour_mip(def, SOIL_LUT, TABLE_MIP)?;
@@ -597,6 +603,9 @@ mod tests {
             }
         );
         assert!(PlanetTables::load(&json!({"data": {"nearColorGlossLUT": level(255)}})).is_none());
+        let mut newer = def.clone();
+        newer["data"]["General"]["bV5Planet"] = json!("eV5");
+        assert!(PlanetTables::load(&newer).is_none());
     }
 
     #[test]
