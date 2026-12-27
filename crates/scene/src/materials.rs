@@ -1882,7 +1882,7 @@ impl<'a> MatRegistry<'a> {
         } else {
             None
         };
-        json!({"flags": flags, "p": p, "tex": tex, "tile": tile, "layers": layers, "mmean": macro_mean, "spec": g4(&s.specular), "shin": s.shininess, "glow": s.glow_amount.unwrap_or(s.glow)})
+        json!({"flags": flags, "p": p, "tex": tex, "tile": tile, "layers": layers, "mmean": macro_mean, "spec": g4(&s.specular), "shin": s.shininess, "glow": s.glow_amount.unwrap_or(s.glow), "glowk": glow_intensity(s)})
     }
 
     /// The mean colour (linear light, rounded) of the texture numbered `id` on a coarse mip; None for none or one that cannot be read. Read once a texture.
