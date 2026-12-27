@@ -1441,7 +1441,7 @@ fn compile_decals(stats: &Stats, reg: &mut MatRegistry) -> (Vec<u8>, Vec<Value>,
         // the projected-decal pixel shader's other inputs (materials.rs projected_decal_params): factors, blend modes, cull masks, tile / offset, maps
         for k in [
             "cb", "nb", "gb", "am", "nm", "sm", "ic", "ot", "dt", "nt", "norm", "spec", "sc", "gl",
-            "h", "disp", "bias",
+            "h", "disp", "bias", "water",
         ] {
             if let Some(v) = d.get(k) {
                 row[k] = v.clone();

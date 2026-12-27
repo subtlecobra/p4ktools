@@ -1449,6 +1449,8 @@ impl<'a> MatRegistry<'a> {
                        "angle": num_param(&s.params, "AngleFadeThreshold", num_param(&s.params, "NormalAngleFadeThreshold", 0.0)), "opac": opac});
             if sh == "Decal" {
                 self.projected_decal_params(s, &mut dj);
+            } else {
+                self.water_decal_params(s, &mut dj);
             }
             mat.insert("decal".into(), dj);
         }
@@ -2136,6 +2138,32 @@ impl<'a> MatRegistry<'a> {
                 dj["h"] = json!(self.texture(h, ""));
                 dj["disp"] = json!(num_param(&s.params, "PomDisplacement", 0.025));
                 dj["bias"] = json!(num_param(&s.params, "PomHeightBias", 0.5));
+            }
+        }
+    }
+
+    /// The inputs of the projected water decal (ProjectedWaterDecalPS): the sediment (TexSlot1) left in the water and how often it and
+    /// the water's normal map (TexSlot2) repeat over the box, the water's gloss, and how flat standing water lies.  The flow of the
+    /// FLOW_MAP permutations and the simulated ripples are not exported.
+    fn water_decal_params(&mut self, s: &Sub, dj: &mut Value) {
+        let p = &s.params;
+        dj["water"] = json!([
+            num_param(p, "SedimentAmount", 0.0),
+            num_param(p, "SedimentAngleFadeThreshold", 0.0),
+            num_param(p, "NormalIntensity", 1.0),
+            num_param(p, "StandingWaterAmount", 0.0),
+        ]);
+        let tile = |k: &str, alt: &str| num_param(p, k, num_param(p, alt, 1.0));
+        let (sediment, normal) = (tile("SedimentTiling", "SedimentTiling"), tile("NormalTiling", "NormalTiling0"));
+        dj["dt"] = json!([sediment, sediment, 0.0, 0.0]);
+        dj["nt"] = json!([normal, normal, 0.0, 0.0]);
+        if s.shininess > 0.0 {
+            dj["gl"] = json!(rnd(s.shininess / SHININESS_MAX, 4));
+        }
+        if self.lazy_textures {
+            if let Some(n) = s.texture("TexSlot2") {
+                let v = self.texture(n, if is_ddna(n) { "ng" } else { "" });
+                dj["norm"] = json!(v);
             }
         }
     }
