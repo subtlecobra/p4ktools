@@ -285,13 +285,14 @@ fn drawn(p: &Params, textures: &mut Textures) -> Map<String, Value> {
         put("soft", json!(item(s, "Softness").and_then(number).unwrap_or(1.0)));
     }
     // the GPU system shades by rules of its own: it fades over a share of its own size, and lights what it throws back and what comes through
+    // (INFERRED: an emitter that does not say throws back half, as most that say do)
     if get("ParticleSystem").is_some_and(|v| v.starts_with("RParticle")) {
         let part = |k: &str, name: &str, d: f64| get(k).and_then(|s| item(s, name)).and_then(number).unwrap_or(d);
         let soft = yes("SoftParticleV2") || yes("SoftParticle");
         put("gpu", json!({
             "thickness": if soft { part("SoftParticleV2", "FadeThickness", 1.0) } else { 0.0 },
             "offset": part("SoftParticleV2", "DepthOffset", 0.0),
-            "reflect": val("Reflectiveness", 0.0),
+            "reflect": val("Reflectiveness", 0.5),
             "scatter": part("Scattering", "OmniScattering", 0.0),
             "translucency": part("Scattering", "Translucency", 0.0),
         }));
