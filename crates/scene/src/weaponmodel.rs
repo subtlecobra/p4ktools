@@ -1101,9 +1101,26 @@ pub fn slot_materials_worn(
             {
                 // MeshDecal / Illum %DECAL: the viewer shapes the alpha and the glow itself, so the material's own alpha test replaces the cut-out
                 let mut md = md.clone();
-                // a mesh decal keeps its normal map and specular colour in other slots than a plain surface (see `maps`)
-                if let Some(maps) = base.get("maps").filter(|_| sm.shader == "MeshDecal") {
-                    decal_surface(maps, &mut m, &mut md);
+                // a decal's normal, specular and height maps sit in other slots than a plain surface's (see `maps`)
+                if let Some(maps) = base.get("maps") {
+                    decal_surface(maps, &mut m, &mut md, |spec, height| {
+                        let path = |i: i64| {
+                            let t = reg.textures.get(usize::try_from(i).ok()?)?;
+                            Some(t["path"].as_str()?.to_string())
+                        };
+                        let Some(height) = path(height) else {
+                            return -1;
+                        };
+                        let spec = path(spec).unwrap_or_default();
+                        reg.texture(&spec, &format!("hw:{height}"))
+                    });
+                }
+                // how the decal reads the vertex colour, and the wear the item is authored with
+                if let Some(vm) = base.get("vmode") {
+                    md["vm"] = vm.clone();
+                }
+                if wear > 0.0 {
+                    m.insert("wear".into(), json!(wear));
                 }
                 m.insert("md".into(), md.clone());
                 m.insert("alpha_test".into(), base["alpha_test"].clone());
@@ -1167,19 +1184,36 @@ pub fn slot_materials_worn(
     Value::Object(out)
 }
 
-/// What a viewer's plain program lights a mesh decal with, from its `maps` block: the normal and gloss map as the material's `nrm`,
-/// and on `md` the specular colour `sc`, the specular map `sp` that multiplies it and the factor `gl` on the map's gloss.
-fn decal_surface(maps: &Value, material: &mut Map<String, Value>, md: &mut Value) {
-    let texture = |key: &str| maps.get(key).and_then(Value::as_i64).filter(|i| *i >= 0);
-    if let Some(normal) = texture("norm") {
+/// What a viewer's plain program draws a decal with, from its `maps` block: the normal and gloss map as the material's `nrm`,
+/// and on `md` the specular colour `sc`, the specular map `sp` that multiplies it, the factor `gl` on the map's gloss and, with
+/// parallax occlusion mapping, `pom` = {disp, bias, spec}.  A parallax decal's height goes in the alpha of `sp` (`pack` puts the
+/// two files in one picture; `spec` says whether its colours are the specular map's).
+fn decal_surface(
+    maps: &Value,
+    material: &mut Map<String, Value>,
+    md: &mut Value,
+    mut pack: impl FnMut(i64, i64) -> i64,
+) {
+    let index = |v: &Value| v.as_i64().filter(|i| *i >= 0);
+    if let Some(normal) = index(&maps["norm"]) {
         material.insert("nrm".into(), json!(normal));
     }
-    if let Some(spec) = texture("spec") {
+    let spec = index(&maps["spec"]);
+    if let Some(spec) = spec {
         md["sp"] = json!(spec);
     }
     md["sc"] = maps["specColor"].clone();
     if let Some(gloss) = maps.get("gloss") {
         md["gl"] = gloss.clone();
+    }
+    let pom = &maps["pom"];
+    if let Some(height) = index(&pom["h"]) {
+        let packed = pack(spec.unwrap_or(-1), height);
+        if packed >= 0 {
+            md["sp"] = json!(packed);
+            md["pom"] =
+                json!({"disp": pom["disp"], "bias": pom["bias"], "spec": spec.is_some()});
+        }
     }
 }
 
@@ -1202,9 +1236,18 @@ mod tests {
     #[test]
     fn a_mesh_decal_is_lit_with_its_own_maps() {
         let (mut material, mut md) = (serde_json::Map::new(), serde_json::json!({}));
-        super::decal_surface(&serde_json::json!({"norm": 3, "spec": -1, "specColor": [0.5, 0.5, 0.5], "gloss": 0.8}), &mut material, &mut md);
+        super::decal_surface(&serde_json::json!({"norm": 3, "spec": -1, "specColor": [0.5, 0.5, 0.5], "gloss": 0.8}), &mut material, &mut md, |_, _| unreachable!());
         assert_eq!(material["nrm"], 3);
         assert_eq!(md, serde_json::json!({"sc": [0.5, 0.5, 0.5], "gl": 0.8}));
+    }
+
+    #[test]
+    fn a_parallax_decals_height_goes_with_its_specular_map() {
+        let (mut material, mut md) = (serde_json::Map::new(), serde_json::json!({}));
+        let maps = serde_json::json!({"spec": 1, "specColor": [1, 1, 1], "pom": {"h": 2, "disp": 0.02, "bias": 0.5}});
+        super::decal_surface(&maps, &mut material, &mut md, |spec, height| spec * 10 + height);
+        assert_eq!(md["sp"], 12);
+        assert_eq!(md["pom"], serde_json::json!({"disp": 0.02, "bias": 0.5, "spec": true}));
     }
 
     use super::*;
