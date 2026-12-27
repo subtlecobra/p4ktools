@@ -43,6 +43,11 @@ const HARD: [&str; 3] = ["metal", "default", "concrete"];
 const GROUND: [&str; 6] = ["soil", "rock", "sand", "gravel", "default", "metal"];
 /// The node names of a muzzle, the best first.
 const MUZZLE_NODES: [&str; 4] = ["muzzle_out", "muzzle_flash", "muzzle", "barrel_0"];
+/// The spheres of a bolt without `SINGLE_SECTION`, and the flags of its material that choose its shader.
+const BOLT_SPHERES: usize = 5;
+const SINGLE_SECTION: &str = "SINGLE_CYLINDER_MID_SECTION";
+const SMOOTH_CURVE: &str = "SMOOTH_CURVE";
+const CONTROL_POINT_SCALE: &str = "CONTROL_POINT_SCALE";
 /// The most muzzle points of one weapon.
 const MAX_MUZZLES: usize = 8;
 /// What a beam is for, by what the name of its hit effect contains.
@@ -289,24 +294,21 @@ impl Gather<'_, '_> {
         out
     }
 
-    /// The bolt of a `Laser_projectile` material.
+    /// The bolt of a `Laser_projectile` material: the light of its core and halo, and the chain of spheres its shader shapes it by.
     fn bolt(&self, visual: &Value) -> Option<Value> {
         let material = visual.pointer("/Material/path").and_then(Value::as_str).filter(|p| !p.is_empty())?;
         let root = self.xml(&format!("Data/{}", material.replace('\\', "/")))?;
-        let mut found = vec![];
-        root.iter("PublicParams", &mut found);
-        let params = found.into_iter().find(|p| p.get("CoreColor").is_some())?;
-        let number = |k: &str, d: f64| params.get(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(d);
-        let colour = |k: &str| {
-            let mut parts = params.get(k).unwrap_or("").split(',').map(|x| x.trim().parse::<f64>().unwrap_or(0.0));
-            [0; 3].map(|_| parts.next().unwrap_or(0.0))
-        };
-        Some(json!({
-            "core": colour("CoreColor"), "fog": colour("FogColor"), "coreIntensity": number("CoreIntensity", 1.0), "coreFalloff": number("CoreFalloff", 0.0),
-            "fogIntensity": number("FogIntensity", 0.0), "fogPower": number("FogPower", 0.0), "luminance": number("Luminance", 0.5),
-            "capHead": number("CapSize1", 0.2), "capTail": number("CapSize2", 0.2), "tailFade": number("TailFadeExponent", 1.0),
-            "radius": num(visual.get("geometryRadius")), "length": num(visual.get("maxLength")),
-        }))
+        let mut materials = vec![];
+        root.iter("Material", &mut materials);
+        materials.push(&root);
+        let (params, flags) = materials.into_iter().find_map(|m| {
+            let params = m.children.iter().find(|c| c.tag == "PublicParams" && c.get("CoreColor").is_some())?;
+            Some((params, m.get("StringGenMask").unwrap_or("")))
+        })?;
+        let mut out = bolt_shape(params, flags);
+        out.insert("radius".into(), json!(num(visual.get("geometryRadius"))));
+        out.insert("length".into(), json!(num(visual.get("maxLength"))));
+        Some(Value::Object(out))
     }
 
     fn ammo(&mut self, class: &str, weapon: &Value) -> Value {
@@ -342,6 +344,33 @@ impl Gather<'_, '_> {
         }
         muzzle_points(&frames)
     }
+}
+
+/// The parameters of a bolt material as the page draws them. `points` are `[y, radius]` of the spheres along the bolt, the head first,
+/// in the shader's units (of the projectile's radius across and of its length along).
+fn bolt_shape(params: &Element, flags: &str) -> Map<String, Value> {
+    let number = |k: &str, d: f64| params.get(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(d);
+    let colour = |k: &str| {
+        let mut parts = params.get(k).unwrap_or("").split(',').map(|x| x.trim().parse::<f64>().unwrap_or(0.0));
+        [0; 3].map(|_| parts.next().unwrap_or(0.0))
+    };
+    let flag = |name: &str| flags.split('%').any(|f| f == name);
+    // from the tail at `OffsetPos`: each length leads to the next sphere toward the head, whose radius is `CapSize1`
+    let count = if flag(SINGLE_SECTION) { 2 } else { BOLT_SPHERES };
+    let mut y = number("OffsetPos", 0.0);
+    let mut points = vec![[y, number(&format!("CapSize{count}"), 0.0)]];
+    for i in (1..count).rev() {
+        y += number(&format!("Length{i}"), 0.0);
+        points.push([y, number(&format!("CapSize{i}"), 0.0)]);
+    }
+    points.reverse();
+    let out = json!({
+        "core": colour("CoreColor"), "fog": colour("FogColor"), "coreIntensity": number("CoreIntensity", 1.0), "coreFalloff": number("CoreFalloff", 0.0),
+        "fogIntensity": number("FogIntensity", 0.0), "fogPower": number("FogPower", 0.0), "luminance": number("Luminance", 0.5),
+        "tailFade": number("TailFadeExponent", 1.0), "tailFadeOffset": number("TailFadeOffset", 1.0), "minPixels": number("AAMinSize", 0.0),
+        "points": points, "smooth": flag(SMOOTH_CURVE), "worldCaps": flag(CONTROL_POINT_SCALE),
+    });
+    out.as_object().cloned().unwrap_or_default()
 }
 
 /// Every `ExplosionParams` under `v`, with whether it is that of a destruction.
@@ -438,6 +467,18 @@ mod tests {
         let mut found = vec![];
         explosion_params(&record, false, &mut found);
         assert_eq!(found.iter().map(|(_, death)| *death).collect::<Vec<_>>(), [false, true]);
+    }
+
+    #[test]
+    fn a_bolt_is_its_chain_of_spheres_head_first() {
+        let params = |attrs: &[(&str, &str)]| Element { tag: "PublicParams".into(), attrs: attrs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(), children: vec![], text: String::new() };
+        let one = params(&[("OffsetPos", "-1"), ("Length1", "0.5"), ("CapSize1", "0.2"), ("CapSize2", "0.1")]);
+        let shape = bolt_shape(&one, "%SMOOTH_CURVE%SINGLE_CYLINDER_MID_SECTION");
+        assert_eq!((&shape["points"], &shape["smooth"], &shape["worldCaps"]), (&json!([[-0.5, 0.2], [-1.0, 0.1]]), &json!(true), &json!(false)));
+        let five = params(&[("OffsetPos", "-1"), ("Length4", "0.25"), ("Length1", "0.5"), ("CapSize5", "0.5"), ("CapSize1", "0.1")]);
+        let shape = bolt_shape(&five, "%CONTROL_POINT_SCALE");
+        assert_eq!(shape["points"], json!([[-0.25, 0.1], [-0.75, 0.0], [-0.75, 0.0], [-0.75, 0.0], [-1.0, 0.5]]));
+        assert_eq!(shape["worldCaps"], json!(true));
     }
 
     #[test]
