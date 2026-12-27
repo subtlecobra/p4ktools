@@ -6,8 +6,10 @@
 //!   `ExternalRefPath` names another effect.
 //! * INFERRED a component left out of a colour or vector is the one inherited (1 for a colour, 0 for an offset); a value with
 //!   no base is 1 when it carries a random part or a curve.
-//! * NOT READ: normal, flow and specular maps, refraction (heat haze) emitters, sound, camera shake, screen effects, wind,
-//!   collision and decal materials.
+//! * CONFIRMED a refraction emitter (`Refraction="true,Strength=(..)"`, or a refraction material) shows nothing of its own but
+//!   displaces what is behind it; `TriggerScreenEffectOnSpawn` emitters shake the camera (`CamShake*`) and flash the view
+//!   (`Brightness*`, `BrightDistance`).
+//! * NOT READ: normal maps of what is not refraction, flow and specular maps, sound, blur, wind, collision and decal materials.
 
 use std::collections::BTreeMap;
 
@@ -264,6 +266,27 @@ fn drawn(p: &Params, textures: &mut Textures) -> Map<String, Value> {
     if segments["v"].as_f64().unwrap_or(0.0) > 1.0 || yes("Connection") || yes("Ribbon") {
         put("trail", json!({ "segments": segments, "time": value(get("TrailTime"), 0.0), "connected": yes("Connection") || yes("Ribbon") }));
     }
+    if refraction {
+        // where it displaces (the picture's alpha), which way (a normal map; neither for a refraction material) and how much
+        let strength = get("Refraction").and_then(|r| item(r, "Strength")).map(unwrap_parens);
+        let mask = (!texture.is_empty()).then(|| textures.index(texture)).flatten();
+        let normal = get("NormalTexture").and_then(|t| textures.index(t));
+        put("haze", json!({ "tex": mask, "normal": normal, "strength": value(strength, 1.0) }));
+    }
+    if yes("TriggerScreenEffectOnSpawn") {
+        let number = |k: &str| get(k).and_then(bare).and_then(number).unwrap_or(0.0);
+        let mut screen = Map::new();
+        if number("CamShakeTime") > 0.0 {
+            screen.insert("shake".into(), json!({ "distance": number("CamShakeDistance"), "time": number("CamShakeTime"), "freq": number("CamShakeFreq"),
+                "rot": vector(get("CamShakeRot"), [0.0; 3]), "shift": vector(get("CamShakeShift"), [0.0; 3]) }));
+        }
+        if number("BrightnessTime") > 0.0 {
+            screen.insert("flash".into(), json!({ "distance": number("BrightDistance"), "time": number("BrightnessTime"), "strength": number("BrightnessStrength") }));
+        }
+        if !screen.is_empty() {
+            put("screen", Value::Object(screen));
+        }
+    }
     if let Some(f) = get("Flare").filter(|f| !f.is_empty()) {
         put("flare", json!(f));
     }
@@ -419,6 +442,19 @@ mod tests {
         assert_eq!(vector(Some("y=-0.1"), [0.0; 3]), [0.0, -0.1, 0.0]);
         assert_eq!(vector(Some("(x=0.4,y=0.4,z=0.4),ExternalTinting=(0.3,Random=0.2)"), [1.0; 3]), [0.4; 3]);
         assert_eq!(vector(Some("ParticleAge=(t=0.1,v=(x=0.2,y=1,z=1))"), [1.0; 3]), [1.0; 3]);
+    }
+
+    #[test]
+    fn a_refraction_emitter_is_heat_haze_and_a_screen_emitter_shakes_and_flashes() {
+        let p: Params = [("Texture", "A/Ring.tif"), ("NormalTexture", "A/Swirl_ddn.tif"), ("Refraction", "true,Strength=(0.5,ParticleAge=(v=1;t=1))"), ("TriggerScreenEffectOnSpawn", "true"), ("CamShakeTime", "2"), ("CamShakeDistance", "100"), ("CamShakeRot", "(x=1,y=2,z=3)"), ("BrightnessTime", "0.5"), ("BrightnessStrength", "3")]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect();
+        let mut textures = Textures::default();
+        let e = drawn(&p, &mut textures);
+        assert!(!e.contains_key("tex"));
+        assert_eq!((e["haze"]["tex"].clone(), e["haze"]["normal"].clone(), e["haze"]["strength"]["v"].clone()), (json!(0), json!(1), json!(0.5)));
+        assert_eq!((e["screen"]["shake"]["rot"].clone(), e["screen"]["shake"]["time"].clone(), e["screen"]["flash"]["strength"].clone()), (json!([1.0, 2.0, 3.0]), json!(2.0), json!(3.0)));
     }
 
     #[test]
