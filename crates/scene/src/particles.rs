@@ -21,7 +21,9 @@ use p4k_formats::cryxml::{self, Element};
 use p4k_formats::png::png_rgba;
 use serde_json::{json, Map, Value};
 
+use crate::builder::{self, Options};
 use crate::fxlib::{find_effect, parse_node, split_effect_path, split_top, Node};
+use crate::materials::MatRegistry;
 use crate::planetsurface::srgb_byte;
 use crate::textures::{decode_rgba, DdsTexture};
 
@@ -150,6 +152,12 @@ fn drawn(p: &Params, textures: &mut Textures) -> Map<String, Value> {
     }
     if let Some(g) = get("Geometry").filter(|g| !g.is_empty() && !refraction) {
         put("geometry", json!(g.to_lowercase()));
+        // a mesh the viewer can ask for by its place among the textures (see `mesh`)
+        if g.to_lowercase().ends_with(".cgf") {
+            if let Some(n) = textures.index(g) {
+                put("mesh", json!(n));
+            }
+        }
     }
     put("blend", json!(match get("BlendType") {
         Some("Additive") => "add",
@@ -466,6 +474,33 @@ fn resampled(rgba: &[u8], w: usize, h: usize, side: usize) -> Vec<u8> {
     out
 }
 
+/// The most triangles of a particle's mesh.
+const MAX_MESH_TRIS: usize = 20_000;
+
+/// The mesh of particles that are of geometry, piece by piece (a node of the file each, in its own frame): the number of pieces and each one's
+/// number of vertices as little-endian u32, then the vertices of the triangles of all of them, x, y, z as f32.
+pub fn mesh(p4k: &P4k, path: &str) -> Option<Vec<u8>> {
+    let entry = p4k.find_path(path, ".cgf")?;
+    let opts = Options { with_render: true, with_collision: false, max_render_tris: Some(MAX_MESH_TRIS), mtl_override: None, with_frames: false };
+    let (_info, parts) = builder::build_scene(p4k, entry, &opts, &mut MatRegistry::new(p4k)).ok()?;
+    let mut pieces: BTreeMap<i64, Vec<[f64; 3]>> = BTreeMap::new();
+    for part in parts.iter().filter(|p| p.kind == "render") {
+        let vertices = part.tris.iter().flat_map(|t| t.iter().filter_map(|&i| part.verts.get(i as usize).copied()));
+        pieces.entry(part.node).or_default().extend(vertices);
+    }
+    pieces.retain(|_, v| !v.is_empty());
+    (!pieces.is_empty()).then(|| packed_mesh(&pieces.into_values().collect::<Vec<_>>()))
+}
+
+/// The answer of `mesh` for these pieces.
+fn packed_mesh(pieces: &[Vec<[f64; 3]>]) -> Vec<u8> {
+    let count = |n: usize| (n as u32).to_le_bytes();
+    let mut out = count(pieces.len()).to_vec();
+    out.extend(pieces.iter().flat_map(|p| count(p.len())));
+    out.extend(pieces.iter().flatten().flat_map(|v| v.map(|x| (x as f32).to_le_bytes())).flatten());
+    out
+}
+
 /// A texture of an effect (its archive path as `Textures` holds it) as a PNG of `PICTURE_SIDE` pixels a side.
 pub fn picture(p4k: &P4k, path: &str) -> Option<Vec<u8>> {
     let base = path.strip_suffix(".tif").or_else(|| path.strip_suffix(".dds")).unwrap_or(path);
@@ -495,6 +530,14 @@ mod tests {
         assert_eq!(&out[..4], [0, 0, 0, 0]);
         assert_eq!(&out[12..16], [200, 0, 0, 255]);
         assert_eq!(&out[4..8], [50, 0, 0, 64]);
+    }
+
+    #[test]
+    fn a_mesh_gives_its_pieces_and_then_their_triangles() {
+        let out = packed_mesh(&[vec![[1.0, 0.0, 0.0]; 3], vec![[0.0, 2.0, 0.0]; 6]]);
+        assert_eq!(out.len(), 4 * 3 + 9 * 12);
+        assert_eq!(out[..12], [2, 0, 0, 0, 3, 0, 0, 0, 6, 0, 0, 0]);
+        assert_eq!(out[12..16], 1.0f32.to_le_bytes());
     }
 
     #[test]
