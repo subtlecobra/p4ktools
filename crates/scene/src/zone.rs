@@ -37,7 +37,7 @@ use rayon::prelude::*;
 use serde_json::{json, Map, Value};
 
 use crate::bbmfd;
-use crate::budget::Budget;
+use crate::budget::{self, Budget, Demand};
 use crate::builder::{
     self, companion_exts, lod_base, material_path, normalise_material_name, prepare_scene,
     resolve_material_path, GeoSource, Options,
@@ -814,8 +814,41 @@ fn same_model(geoms: &[Geom], gid: usize) -> Vec<usize> {
 /// A build holds up to about twenty times the bytes of its geometry files while it runs (an asteroid of 75 MB: 1.9 GB), so the
 /// builds running at once, in every zone together, may read no more than this. Without it a browser asking for many pieces at
 /// once took the server past sixteen gigabytes.
+/// The least of that budget, and the most when memory is plentiful (see `set_spare_memory`).
 const BUILD_INPUT_BYTES: u64 = 64 << 20;
+const BUILD_INPUT_BYTES_MOST: u64 = 128 << 20;
+/// Builds may hold at most one in this many of the bytes of memory to spare.
+const BUILD_MEMORY_SHARE: u64 = 8;
+/// What a build holds for each byte it reads.
+const BUILD_BYTES_PER_INPUT_BYTE: u64 = 20;
 static BUILDS: Budget = Budget::new(BUILD_INPUT_BYTES);
+
+/// The error of a build that was left because nobody wanted it any more (see `with_demand`).
+pub const BUILD_LEFT: &str = "the build was left: nobody waits for it";
+
+/// The bytes the builds may read at once on a machine with `available` bytes of memory to spare.
+fn input_limit(available: u64) -> u64 {
+    (available / BUILD_MEMORY_SHARE / BUILD_BYTES_PER_INPUT_BYTE)
+        .clamp(BUILD_INPUT_BYTES, BUILD_INPUT_BYTES_MOST)
+}
+
+/// Lets as many large builds run at once as `available` bytes of memory to spare allow.
+pub fn set_spare_memory(available: u64) {
+    BUILDS.set_limit(input_limit(available));
+}
+
+/// One geometry being built: who builds holds `running`, and everyone who waits for it says in `demands` how urgently.
+#[derive(Default)]
+struct Slot {
+    running: Mutex<()>,
+    demands: Mutex<Vec<Demand>>,
+}
+
+impl Slot {
+    fn demands(&self) -> Vec<Demand> {
+        lock(&self.demands).clone()
+    }
+}
 /// Geometry files up to this size count against a budget of their own: they build in milliseconds, and in line behind the large
 /// ones they waited seconds. It adds its limit to what builds may read at once.
 const SMALL_INPUT_MAX_BYTES: u64 = 2 << 20;
@@ -858,7 +891,7 @@ pub struct Zone<'a> {
     liv_cache: Mutex<Liveries>,
     /// Builds in progress, one slot per (geometry, material override, livery): a second request for the same blob waits on the slot of
     /// the first and finds it cached instead of building it again; different blobs build in parallel (see `blobs`).
-    building: Mutex<HashMap<BuildKey, Arc<Mutex<()>>>>,
+    building: Mutex<HashMap<BuildKey, Arc<Slot>>>,
     /// Geometries in the order their registry phase ran (the order that decided the material / texture ids); see `build_order`.
     reg_order: Mutex<Vec<usize>>,
     /// nanoseconds the registry phases of the builds waited for the registry / held it (`registry_phase_ns`)
@@ -2815,14 +2848,15 @@ impl<'a> Zone<'a> {
         &self,
         key: BuildKey,
         cached: impl Fn() -> Option<T>,
-        build: impl FnOnce() -> Result<T, String>,
+        build: impl FnOnce(&Slot) -> Result<T, String>,
     ) -> Result<T, String> {
         let slot = lock(&self.building).entry(key.clone()).or_default().clone();
+        lock(&slot.demands).push(budget::demand());
         let r = {
-            let _g = lock(&slot);
+            let _g = lock(&slot.running);
             match cached() {
                 Some(v) => Ok(v),
-                None => build(),
+                None => build(&slot),
             }
         };
         // forget the slot (a waiter keeps its own Arc, finds the cached result and returns); a failed build is retried by the next caller
@@ -2842,7 +2876,7 @@ impl<'a> Zone<'a> {
         let mtl = self.geom(gid).ok_or("no such geometry")?.mtl;
         let group = self.of_one_model(gid);
         let first = group.iter().copied().min().unwrap_or(gid);
-        self.build_once((first, false, None), hit, || {
+        self.build_once((first, false, None), hit, |slot| {
             let missing: Vec<usize> = {
                 let cache = lock(&self.geo_cache);
                 group
@@ -2852,7 +2886,7 @@ impl<'a> Zone<'a> {
                     .collect()
             };
             let mut asked = None;
-            for (g, blobs) in self.build_geometries(&missing, mtl.as_deref())? {
+            for (g, blobs) in self.build_geometries(&missing, mtl.as_deref(), slot)? {
                 let blobs = Arc::new(blobs);
                 if g == gid {
                     asked = Some(blobs.clone());
@@ -2887,7 +2921,11 @@ impl<'a> Zone<'a> {
 
     /// Mesh blob and collision blob of a geometry entry; `mtl` replaces the entry's compiled material override.
     fn build_geometry(&self, gid: usize, mtl: Option<&str>) -> Result<GeoBlobs, String> {
-        let built = self.build_geometries(&[gid], mtl)?.pop();
+        let slot = Slot {
+            demands: Mutex::new(vec![budget::demand()]),
+            ..Slot::default()
+        };
+        let built = self.build_geometries(&[gid], mtl, &slot)?.pop();
         built
             .map(|(_, blobs)| blobs)
             .ok_or_else(|| "no such geometry".to_owned())
@@ -2898,6 +2936,7 @@ impl<'a> Zone<'a> {
         &self,
         gids: &[usize],
         mtl: Option<&str>,
+        slot: &Slot,
     ) -> Result<Vec<(usize, GeoBlobs)>, String> {
         let name = gids
             .first()
@@ -2916,7 +2955,9 @@ impl<'a> Zone<'a> {
         let src = self.src();
         let companion = src.companion(&name).map_or(0, |c| src.size(&c));
         let input = src.size(&name) + companion;
-        let _share = builds_for(input).take(input);
+        let _share = builds_for(input)
+            .take(input, || budget::most_urgent(&slot.demands()))
+            .ok_or(BUILD_LEFT)?;
         let built = prepare_scene(&self.src(), &name, &opts, items).and_then(|prep| {
             // ... then the registry for the materials, and a copy of the material records the blob needs, so that encoding is lock free
             let t0 = std::time::Instant::now();
@@ -3516,7 +3557,7 @@ impl<'a> Zone<'a> {
         }
         let key = (gid, ov.clone());
         let hit = || lock(&self.liv_cache).get(&key).cloned();
-        let b = self.build_once((gid, true, ov.clone()), hit, || {
+        let b = self.build_once((gid, true, ov.clone()), hit, |_| {
             let b = Arc::new(self.build_geometry(gid, ov.as_deref())?.mesh);
             lock(&self.liv_cache).insert(key.clone(), b.clone());
             Ok(b)
@@ -3930,15 +3971,23 @@ impl ZoneJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::budget::Urgency;
 
     #[test]
     fn a_small_build_does_not_wait_behind_a_large_one() {
-        let _all = builds_for(BUILD_INPUT_BYTES).take(BUILD_INPUT_BYTES);
-        let _small = builds_for(SMALL_INPUT_MAX_BYTES).take(SMALL_INPUT_MAX_BYTES);
+        let _all = builds_for(BUILD_INPUT_BYTES).take(BUILD_INPUT_BYTES, || Some(Urgency::Waited));
+        let _small = builds_for(SMALL_INPUT_MAX_BYTES).take(SMALL_INPUT_MAX_BYTES, || Some(Urgency::Waited));
         assert!(!std::ptr::eq(
             builds_for(SMALL_INPUT_MAX_BYTES),
             builds_for(SMALL_INPUT_MAX_BYTES + 1)
         ));
+    }
+
+    #[test]
+    fn builds_read_more_at_once_only_with_memory_to_spare() {
+        assert_eq!(input_limit(0), BUILD_INPUT_BYTES);
+        assert_eq!(input_limit(16 << 30), 107_374_182);
+        assert_eq!(input_limit(64 << 30), BUILD_INPUT_BYTES_MOST);
     }
 
     #[test]

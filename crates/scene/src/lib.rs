@@ -12,6 +12,7 @@ pub mod bed;
 pub mod bodydamage;
 pub mod bodyzones;
 mod budget;
+pub use budget::{with_demand, Demand, Urgency};
 pub mod builder;
 pub mod carry;
 pub mod carryplace;
