@@ -631,6 +631,9 @@ pub fn look_loose(
     )
 }
 
+/// The colour number a set of one model counts from.
+const FIRST_COLOUR: &str = "01";
+
 /// Material file (path with extension, "" = none) of a `.skin` whose record names no material, by the naming of the archive.
 ///
 /// EMPIRICAL: 105 of the 864 listed wearables have a worn `.skin` and no material in any node of the record; for
@@ -662,6 +665,8 @@ pub fn convention_material(p4k: &P4k, path: &str, cls: &str) -> String {
     if nums.len() == 2 {
         cands.push(format!("{}_{}_{}", stem, nums[0], nums[1]));
         cands.push(format!("{}_{}", stem, nums[0]));
+        // EMPIRICAL: some colours of a set have no file and are the set's first one with another palette.
+        cands.push(format!("{}_{}_{}", stem, nums[0], FIRST_COLOUR));
     }
     for c in cands {
         let rel = format!("{}/{}.mtl", d, c);
