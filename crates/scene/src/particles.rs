@@ -281,11 +281,20 @@ fn drawn(p: &Params, textures: &mut Textures) -> Map<String, Value> {
         put("flow", json!({ "tex": t, "strength": value(get("FlowMapIntensity"), 0.0) }));
     }
     put("backlight", val("DiffuseBacklighting", 0.0));
-    // the GPU system's emitters say it as `SoftParticleV2`, without a factor of this kind
     if let Some(s) = get("SoftParticle").filter(|_| yes("SoftParticle")) {
         put("soft", json!(item(s, "Softness").and_then(number).unwrap_or(1.0)));
-    } else if yes("SoftParticleV2") {
-        put("soft", json!(1.0));
+    }
+    // the GPU system shades by rules of its own: it fades over a share of its own size, and lights what it throws back and what comes through
+    if get("ParticleSystem").is_some_and(|v| v.starts_with("RParticle")) {
+        let part = |k: &str, name: &str, d: f64| get(k).and_then(|s| item(s, name)).and_then(number).unwrap_or(d);
+        let soft = yes("SoftParticleV2") || yes("SoftParticle");
+        put("gpu", json!({
+            "thickness": if soft { part("SoftParticleV2", "FadeThickness", 1.0) } else { 0.0 },
+            "offset": part("SoftParticleV2", "DepthOffset", 0.0),
+            "reflect": val("Reflectiveness", 0.0),
+            "scatter": part("Scattering", "OmniScattering", 0.0),
+            "translucency": part("Scattering", "Translucency", 0.0),
+        }));
     }
     put("curvature", val(if get("Curvature").is_some() { "Curvature" } else { "CurvatureV2" }, 0.0));
     if refraction {
@@ -540,6 +549,18 @@ mod tests {
         let e = drawn(&p, &mut textures);
         assert_eq!((e["normal"].clone(), e["flow"]["tex"].clone(), e["flow"]["strength"]["v"].clone()), (json!(1), json!(2), json!(0.0625)));
         assert_eq!((e["backlight"]["v"].clone(), e["soft"].clone(), e["curvature"]["v"].clone()), (json!(0.2), json!(1.5), json!(0.8)));
+    }
+
+    #[test]
+    fn a_gpu_emitter_says_how_that_system_shades_it() {
+        let p: Params = [("ParticleSystem", "RParticleGPU"), ("Texture", "A/B.tif"), ("SoftParticleV2", "true,FadeThickness=1.5,DepthOffset=0.25"), ("Reflectiveness", "0.5"), ("Scattering", "LightingModel=Dice,OmniScattering=0.4,Translucency=0.1")]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect();
+        let e = drawn(&p, &mut Textures::default());
+        assert_eq!((e["gpu"]["thickness"].clone(), e["gpu"]["offset"].clone(), e["gpu"]["reflect"]["v"].clone()), (json!(1.5), json!(0.25), json!(0.5)));
+        assert_eq!((e["gpu"]["scatter"].clone(), e["gpu"]["translucency"].clone()), (json!(0.4), json!(0.1)));
+        assert!(!e.contains_key("soft"));
     }
 
     #[test]
