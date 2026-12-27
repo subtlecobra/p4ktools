@@ -2114,6 +2114,9 @@ impl<'a> MatRegistry<'a> {
             json!([tile.0, tile.1, off.0, off.1])
         };
         dj["sc"] = g4(&s.specular); // MatSpecColor.rgb (gamma-encoded like every material colour of the feed)
+        if s.shininess > 0.0 {
+            dj["gl"] = json!(rnd(s.shininess / SHININESS_MAX, 4)); // MatSpecColor.w, which the normal map's smoothness multiplies
+        }
         dj["dt"] = tc("TexSlot1");
         dj["nt"] = tc("TexSlot2");
         if self.lazy_textures {

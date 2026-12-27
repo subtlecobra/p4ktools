@@ -1440,8 +1440,8 @@ fn compile_decals(stats: &Stats, reg: &mut MatRegistry) -> (Vec<u8>, Vec<Value>,
             "angle": d["angle"], "opac": d.get("opac").cloned().unwrap_or(json!(-1)), "color": mat["color"], "n": by_mat[path].len()});
         // the projected-decal pixel shader's other inputs (materials.rs projected_decal_params): factors, blend modes, cull masks, tile / offset, maps
         for k in [
-            "cb", "nb", "gb", "am", "nm", "sm", "ic", "ot", "dt", "nt", "norm", "spec", "sc", "h",
-            "disp", "bias",
+            "cb", "nb", "gb", "am", "nm", "sm", "ic", "ot", "dt", "nt", "norm", "spec", "sc", "gl",
+            "h", "disp", "bias",
         ] {
             if let Some(v) = d.get(k) {
                 row[k] = v.clone();
