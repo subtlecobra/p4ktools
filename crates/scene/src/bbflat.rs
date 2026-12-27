@@ -64,6 +64,12 @@ const HEADING_PX: [(&str, f64); 6] = [
 ];
 const DEFAULT_TEXT_PX: f64 = 20.0;
 /// The line of a ring the records give no width. INFERRED.
+/// The `flex-shrink` of a CSS item that says nothing.
+const CSS_SHRINK: f64 = 1.0;
+/// The start of the direction of a flex layout that stacks its items.
+const COLUMN: &str = "Column";
+/// The mode of a size that is a share of the box around.
+const PERCENT_MODE: &str = "Percent";
 /// The material of a surface other widgets are rendered into.
 const RTT_MATERIAL: &str = "default_rtt.mtl";
 const METER_STROKE: f64 = 4.0;
@@ -917,6 +923,11 @@ const BORDER_CORNERS: [(&str, &str); 4] = [
     ("bottomLeftRadius", "BottomLeft"),
 ];
 
+/// Whether a size (as `size_json` writes it) is all of the box around.
+fn whole_width(size: &Json) -> bool {
+    size["m"] == PERCENT_MODE && size["v"].as_f64().is_some_and(|v| v >= 1.0)
+}
+
 fn border_json(ctx: &Ctx, w: &Value, fields: &Fields) -> Json {
     let b = w.get("border");
     let mut widths = [0.0; 4];
@@ -1589,7 +1600,19 @@ fn widget(
     }
     o.insert("inLayout".into(), json!(flag(w.get("affectsLayout"), true)));
     o.insert("grow".into(), json!(grow("growProportion")));
-    o.insert("shrink".into(), json!(grow("shrinkProportion")));
+    // INFERRED: an item with no flex settings gives up height as a CSS item does; the RSI weapon page only fits its view so.
+    // In a row only an item as wide as the whole row does (a list beside its scroll bar): the narrower ones hold texts, which
+    // have no other floor here and would be cut.
+    let stacked = usize::try_from(parent)
+        .ok()
+        .and_then(|p| out.get(p))
+        .and_then(|p: &Json| p["flex"]["dir"].as_str())
+        .is_some_and(|d| d.starts_with(COLUMN));
+    let shrink = match &item {
+        None if ctx.looks && (stacked || whole_width(&o["w"])) => CSS_SHRINK,
+        _ => grow("shrinkProportion"),
+    };
+    o.insert("shrink".into(), json!(shrink));
     let mut flex = flex
         .as_ref()
         .map_or(Json::Null, |f| flex_json(f, 1.0, ctx.deep_styles));
@@ -2038,6 +2061,15 @@ mod tests {
                 .map(|(k, v)| (k.to_string(), v))
                 .collect(),
         })
+    }
+
+    #[test]
+    fn only_a_size_of_the_whole_box_is_the_whole_width() {
+        let size = |m: &str, v: f64| json!({"m": m, "v": v});
+        assert!(whole_width(&size("Percent", 1.0)));
+        assert!(whole_width(&size("Percent", 1.02)));
+        assert!(!whole_width(&size("Percent", 0.4)));
+        assert!(!whole_width(&size("Fixed", 100.0)));
     }
 
     #[test]
