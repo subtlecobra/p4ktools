@@ -3,19 +3,21 @@
 //! The rule is the engine's, as traced from the game: the base is the bilinear sample of the global R16
 //! map, `(texel / 65535 - fNegativeOffsetWorld) * fScaleH`; the detail is the blend, over the four surrounding splat texels (smootherstep weights,
 //! each with its random offset), of the class tiles `(t / 65535 - 0.5) * 2000`, in an equirectangular and a dual-paraboloid set mixed by the pole
-//! weight, times `fGScale`. Not applied: the beach term and `bHemisphereMapping`.
+//! weight, times `fGScale`. The latitude of the maps and the equirectangular set comes from the engine's approximate arcsine (`planet_uv`); the
+//! paraboloid set takes the direction itself. Not applied: the beach term and `bHemisphereMapping`.
 //!
-//! Checked against the game: the levelled height of the structures of a body (their own placement) agrees with this rule to within 2 m for
-//! two in five of them, and a half texel shift of either map, a linear or cubic weight, a changed tile scale or paraboloid growth all make it
-//! several times worse. A sample that stands for a wide footprint (a coarse terrain grid) reads the tiles from their mip chain: the tiles hold ground
+//! Checked against the game: the rocks it puts on the open ground of seven bodies stand within a few centimetres of this rule (median), and a
+//! half texel shift of either map, a changed tile scale or an exact arcsine all make it many times worse. A sample that stands for a wide footprint (a coarse terrain grid) reads the tiles from their mip chain: the tiles hold ground
 //! at a few metres a texel, which a grid of ninety metres or more would only alias.
 
-use std::f64::consts::PI;
+use std::f64::consts::{FRAC_PI_2, PI};
 use std::sync::Arc;
 
 /// The scale of a detail tile: `(t / 65535 - 0.5) * TILE_SPAN_M`.
 const TILE_SPAN_M: f64 = 2000.0;
 const R16_MAX: f64 = 65535.0;
+/// The engine's arcsine: `PI / 2 - p(x) * sqrt(1 - x)` with this cubic `p`, the highest power first.
+const ASIN_POLY: [f64; 4] = [-0.0188236, 0.0747737, -0.2125329, FRAC_PI_2];
 /// Where the pole blend starts and how fast it grows: `clamp(POLE_GAIN * z^2 - POLE_BIAS, 0, 1)`.
 const POLE_GAIN: f64 = 10.0;
 const POLE_BIAS: f64 = 1.5;
@@ -166,11 +168,19 @@ fn smootherstep(f: f64) -> f64 {
     f * f * f * (f * (f * 6.0 - 15.0) + 10.0)
 }
 
+/// The arcsine the engine takes the latitude with (its terrain shader). It is off by up to 9e-5 radians, some 36 m on a planet, and the maps
+/// and tiles are laid out with that error: an exact arcsine puts ground with relief metres off the game's.
+fn game_asin(x: f64) -> f64 {
+    let a = x.abs().min(1.0);
+    let p = ASIN_POLY.iter().fold(0.0, |p, &c| p * a + c);
+    (FRAC_PI_2 - p * (1.0 - a).sqrt()).copysign(x)
+}
+
 /// The engine's planet UV of a unit direction (the axis is +z).
 pub fn planet_uv(d: [f64; 3]) -> (f64, f64) {
     (
         0.5 + (-d[1]).atan2(-d[0]) / (2.0 * PI),
-        0.5 - d[2].clamp(-1.0, 1.0).asin() / PI,
+        0.5 - game_asin(d[2]) / PI,
     )
 }
 
@@ -331,6 +341,17 @@ mod tests {
         assert!((v - 0.5).abs() < 1e-12);
         assert!((planet_uv([0.0, 1.0, 0.0]).0 - 0.25).abs() < 1e-12);
         assert!(planet_uv([0.0, 0.0, 1.0]).1.abs() < 1e-12);
+    }
+
+    #[test]
+    fn latitude_carries_the_engines_arcsine_error() {
+        assert_eq!(game_asin(0.0), 0.0);
+        assert!((game_asin(1.0) - FRAC_PI_2).abs() < 1e-12);
+        // at 6 degrees the engine reads 8.7e-5 radians nearer the equator, in the south as in the north
+        for lat in [6f64.to_radians(), -6f64.to_radians()] {
+            let short = lat.abs() - game_asin(lat.sin()).abs();
+            assert!((short - 8.7e-5).abs() < 2e-6, "{short}");
+        }
     }
 
     #[test]
