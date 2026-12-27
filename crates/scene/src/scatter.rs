@@ -48,7 +48,7 @@ const PRESET_SUFFIX: &str = ".opr";
 const CLIMATE_SIDE: usize = 2048;
 const SHIFT_KEY: &str = "ecoSystemClimateTexture";
 /// The widest climate texture of a class read (the game's are 1024).
-const SHIFT_SIDE: usize = 512;
+const SHIFT_SIDE: usize = 1024;
 /// How far, in the climate maps' 0..255, a texel a whole unit from the middle moves a value: a quarter of the table. INFERRED:
 /// the shader takes it from the planet's parameters.
 const SHIFT_SPAN: f64 = 0.25 * 255.0;
@@ -100,8 +100,24 @@ pub struct Spawn {
 /// Whether the object of a model (its path), at a scale and a unit direction, is wanted: asked before the ground under it is read.
 pub type Wanted<'a> = dyn Fn(&str, f64, [f64; 3]) -> bool + 'a;
 
+/// A square picture of two bytes a texel and its halves: each level's side and texels.
+type MipChain = Vec<(usize, Vec<u8>)>;
+
 /// The entries of one brush's `blendedObjectPresets`: the preset indices with their weights.
 type Blend = Vec<Vec<(u8, f64)>>;
+
+/// What the ground takes at a point (`Scatter::ground_at`).
+#[derive(Debug, Clone, Copy)]
+pub struct GroundAt {
+    /// The presets' ground tint: linear RGB times its weight, and the weight.
+    pub tint: [f64; 4],
+    /// The planet's soil and rock colours there, on a body with the tables.
+    pub colours: Option<ps::PlanetColours>,
+    /// The gloss of the soil (0 to 1), on such a body.
+    pub soil_gloss: Option<f64>,
+    /// How far the ecosystem moves the climate values there, in the climate map's 0..255.
+    pub climate_shift: [f64; 2],
+}
 
 /// Everything the scatter of one body needs.
 pub struct Scatter {
@@ -113,7 +129,8 @@ pub struct Scatter {
     /// The presets by their index in `uniqueObjectPresetsGUIDs`.
     presets: Vec<Option<ObjectPreset>>,
     /// The climate texture of each class (two bytes a texel: the shifts of the two climate values about 128): its side and texels.
-    shifts: Vec<Option<(usize, Vec<u8>)>>,
+    /// Each with its mip chain (the full texture first, each next half the side), for samples that stand for a wide footprint.
+    shifts: Vec<Option<MipChain>>,
     /// The spawn mask of each class: its side and bytes.
     masks: Vec<Option<(usize, Vec<u8>)>>,
     /// The ground tint of each table cell, mixed over its brush's blend: linear RGB times its weight, and the weight.
@@ -171,8 +188,28 @@ fn mask_of(p4k: &P4k, eco: &ps::Eco) -> Option<(usize, Vec<u8>)> {
     (side > 0 && side * side == bytes.len()).then_some((side, bytes))
 }
 
+/// A square picture of two bytes a texel and its box-filtered halves, down to one texel (or an odd side).
+fn mip_chain(side: usize, texels: Vec<u8>) -> MipChain {
+    let mut chain = vec![(side, texels)];
+    while let Some((side, last)) = chain.last().filter(|(s, _)| *s > 1 && s.is_multiple_of(2)) {
+        let half = side / 2;
+        let mut next = Vec::with_capacity(half * half * 2);
+        for j in 0..half {
+            for i in 0..half {
+                for c in 0..2 {
+                    let at = |x: usize, y: usize| u32::from(last[(y * side + x) * 2 + c]);
+                    let sum = at(2 * i, 2 * j) + at(2 * i + 1, 2 * j) + at(2 * i, 2 * j + 1) + at(2 * i + 1, 2 * j + 1);
+                    next.push(((sum + 2) / 4) as u8);
+                }
+            }
+        }
+        chain.push((half, next));
+    }
+    chain
+}
+
 /// The climate texture of a class (`ecoSystemClimateTexture`, the shader's `AlbedoEcoSystem`), red and green.
-fn shift_of(p4k: &P4k, eco: &ps::Eco) -> Option<(usize, Vec<u8>)> {
+fn shift_of(p4k: &P4k, eco: &ps::Eco) -> Option<MipChain> {
     let (_, file) = eco.textures.iter().find(|(k, _)| k == SHIFT_KEY)?;
     let file = file.replace('\\', "/");
     let stem = file.rsplit_once('.').map_or(file.as_str(), |x| x.0);
@@ -184,14 +221,8 @@ fn shift_of(p4k: &P4k, eco: &ps::Eco) -> Option<(usize, Vec<u8>)> {
     .ok()?;
     let (_, w, h, px) = level_rgba(&tex, SHIFT_SIDE)?;
     (w == h && w > 0).then(|| {
-        (
-            w,
-            px.as_chunks::<4>()
-                .0
-                .iter()
-                .flat_map(|c| [c[0], c[1]])
-                .collect(),
-        )
+        let texels = px.as_chunks::<4>().0.iter().flat_map(|c| [c[0], c[1]]).collect();
+        mip_chain(w, texels)
     })
 }
 
@@ -200,6 +231,18 @@ fn shifted(climate: u8, shift: f64) -> u8 {
     (f64::from(climate) + shift * SHIFT_SPAN)
         .round()
         .clamp(0.0, 255.0) as u8
+}
+
+/// Channel `c` of a square two-bytes-a-texel picture at tile coordinates (1.0 is once over it, wrapped), bilinear.
+fn bilinear(side: usize, texels: &[u8], c: usize, x: f64, y: f64) -> f64 {
+    let (px, py) = (x * side as f64 - 0.5, y * side as f64 - 0.5);
+    let (x0, y0) = (px.floor(), py.floor());
+    let (fx, fy) = (px - x0, py - y0);
+    let at = |i: i64, j: i64| f64::from(texels[(j.rem_euclid(side as i64) as usize * side + i.rem_euclid(side as i64) as usize) * 2 + c]);
+    let (i, j) = (x0 as i64, y0 as i64);
+    let top = at(i, j) * (1.0 - fx) + at(i + 1, j) * fx;
+    let bottom = at(i, j + 1) * (1.0 - fx) + at(i + 1, j + 1) * fx;
+    top * (1.0 - fy) + bottom * fy
 }
 
 /// The scatter of a body, or None when its definition lacks a table or the climate map. `ecos` as in `planetsurface::class_slots`.
@@ -479,19 +522,21 @@ fn axes(up: [f64; 3], normal: [f64; 3], k: f64, yaw: f64, scale: f64) -> [[f64; 
 
 impl Scatter {
     /// How the ecosystems about `d` move the two climate values there (texel values minus their middle), blended and tiled as
-    /// their heights are. It is what mixes neighbouring presets into patches.
-    fn shift(&self, field: &HeightField, d: [f64; 3]) -> [f64; 2] {
+    /// their heights are. It is what mixes neighbouring presets into patches. A sample that stands for `footprint` radians of
+    /// the body reads the mip whose texels are as wide (0 reads the texture in full).
+    fn shift(&self, field: &HeightField, d: [f64; 3], footprint: f64) -> [f64; 2] {
         let (u, v) = planet_uv(d);
+        // a tile repeats this often over the half turn of latitude (see `HeightField::detail`)
+        let repeats = field.splat.1 as f64 / field.fractal_scale;
         [0, 1].map(|channel| {
             field.blend_tiles(d, u, v, |class, x, y| {
-                match self.shifts.get(class).and_then(Option::as_ref) {
-                    Some((side, texels)) => {
-                        let texel =
-                            |c: f64| ((c.rem_euclid(1.0) * *side as f64) as usize).min(side - 1);
-                        f64::from(texels[(texel(y) * side + texel(x)) * 2 + channel]) / 255.0 - 0.5
-                    }
-                    None => 0.0,
-                }
+                let Some(chain) = self.shifts.get(class).and_then(Option::as_ref) else {
+                    return 0.0;
+                };
+                let across = chain[0].0 as f64;
+                let level = (repeats * footprint / std::f64::consts::PI * across).max(1.0).log2().floor() as usize;
+                let (side, texels) = &chain[level.min(chain.len() - 1)];
+                bilinear(*side, texels, channel, x, y) / 255.0 - 0.5
             })
         })
     }
@@ -505,7 +550,7 @@ impl Scatter {
             ((v * *h as f64) as usize).min(h.saturating_sub(1)),
         );
         let t = (y * *w + x) * 2;
-        let [r, g] = self.shift(field, d);
+        let [r, g] = self.shift(field, d, 0.0);
         (usize::from(shifted(px[t + 1], g)) >> 1) * ps::LUT_SIDE
             + (usize::from(shifted(px[t], r)) >> 1)
     }
@@ -530,21 +575,24 @@ impl Scatter {
     /// The soil and rock colours the game hands what lies on the ground at a unit direction: its tables at the climate there,
     /// between the four texels about it, moved by the ecosystem. None for a body without the tables.
     pub fn planet_colours(&self, field: &HeightField, d: [f64; 3]) -> Option<ps::PlanetColours> {
-        self.colours_shifted(d, self.shift(field, d))
+        self.colours_shifted(d, self.shift(field, d, 0.0))
     }
 
-    /// `ground_tint` and `planet_colours` at once: the ecosystem's climate texture, which both need, is read one time.
-    pub fn ground_at(
-        &self,
-        field: &HeightField,
-        d: [f64; 3],
-    ) -> ([f64; 4], Option<ps::PlanetColours>) {
-        let shift = self.shift(field, d);
-        (self.tint_shifted(d, shift), self.colours_shifted(d, shift))
+    /// What the ground takes at a unit direction, for a sample that stands for `footprint` radians: the ecosystem's climate
+    /// texture, which all of it needs, is read one time.
+    pub fn ground_at(&self, field: &HeightField, d: [f64; 3], footprint: f64) -> GroundAt {
+        let shift = self.shift(field, d, footprint);
+        let climate = self.shifted_climate(d, shift);
+        GroundAt {
+            tint: self.tint_shifted(d, shift),
+            colours: self.colours.as_ref().map(|t| t.at(climate)),
+            soil_gloss: self.colours.as_ref().map(|t| t.soil_gloss(climate)),
+            climate_shift: shift.map(|v| v * SHIFT_SPAN),
+        }
     }
 
-    fn colours_shifted(&self, d: [f64; 3], [r, g]: [f64; 2]) -> Option<ps::PlanetColours> {
-        let tables = self.colours.as_ref()?;
+    /// The climate values `(R, G)` at a unit direction, between the four texels about it, moved by the ecosystem's `shift`.
+    fn shifted_climate(&self, d: [f64; 3], [r, g]: [f64; 2]) -> [f64; 2] {
         let climate = self
             .climate_texels(d)
             .into_iter()
@@ -554,9 +602,11 @@ impl Scatter {
                     acc[1] + f64::from(self.climate.2[t + 1]) * weight,
                 ]
             });
-        Some(tables.at(
-            [climate[0] + r * SHIFT_SPAN, climate[1] + g * SHIFT_SPAN].map(|v| v.clamp(0.0, BYTE)),
-        ))
+        [climate[0] + r * SHIFT_SPAN, climate[1] + g * SHIFT_SPAN].map(|v| v.clamp(0.0, BYTE))
+    }
+
+    fn colours_shifted(&self, d: [f64; 3], shift: [f64; 2]) -> Option<ps::PlanetColours> {
+        Some(self.colours.as_ref()?.at(self.shifted_climate(d, shift)))
     }
 
     /// Where in the climate map's bytes the four texels about a unit direction begin, with their bilinear weights.
@@ -583,10 +633,6 @@ impl Scatter {
     }
 
     /// The ground tint at a unit direction, between the four climate texels about it: linear RGB times its weight, and the weight.
-    pub fn ground_tint(&self, field: &HeightField, d: [f64; 3]) -> [f64; 4] {
-        self.tint_shifted(d, self.shift(field, d))
-    }
-
     fn tint_shifted(&self, d: [f64; 3], [r, g]: [f64; 2]) -> [f64; 4] {
         let px = &self.climate.2;
         let mut out = [0.0; 4];
@@ -780,6 +826,17 @@ impl Scatter {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_climate_textures_mips_hold_the_means_and_are_read_between_texels() {
+        let chain = mip_chain(2, vec![0, 10, 40, 10, 80, 10, 120, 10]);
+        assert_eq!(chain.len(), 2);
+        assert_eq!(chain[1], (1, vec![60, 10]));
+        assert_eq!(bilinear(2, &chain[0].1, 0, 0.25, 0.25), 0.0);
+        assert_eq!(bilinear(2, &chain[0].1, 0, 0.5, 0.25), 20.0);
+        assert_eq!(bilinear(2, &chain[0].1, 0, 1.25, -0.75), 0.0);
+        assert_eq!(bilinear(1, &chain[1].1, 1, 0.3, 0.9), 10.0);
+    }
 
     #[test]
     fn an_ecosystems_texel_moves_a_climate_value_by_up_to_an_eighth_of_the_table() {

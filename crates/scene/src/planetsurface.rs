@@ -107,6 +107,12 @@ const R16_MAX: f64 = 65535.0;
 
 /// A colour table's entry at the climate values `u` (R) and `v` (G), each 0 to 255, bilinear and clamped, as its stored (sRGB) bytes.
 fn table_colour(lut: &[[u8; 4]], side: usize, u: f64, v: f64) -> [f64; 3] {
+    let [r, g, b, _] = table_entry(lut, side, u, v);
+    [r, g, b]
+}
+
+/// As `table_colour`, with the alpha (the gloss).
+fn table_entry(lut: &[[u8; 4]], side: usize, u: f64, v: f64) -> [f64; 4] {
     let at = |v: f64| {
         let x = (v / 256.0 * side as f64 - 0.5).clamp(0.0, (side - 1) as f64);
         (
@@ -122,7 +128,7 @@ fn table_colour(lut: &[[u8; 4]], side: usize, u: f64, v: f64) -> [f64; 3] {
         lut[y1 * side + x0],
         lut[y1 * side + x1],
     ];
-    [0, 1, 2].map(|c| {
+    [0, 1, 2, 3].map(|c| {
         let [a, b, d, e] = corners.map(|texel| f64::from(texel[c]));
         let top = a * (1.0 - fx) + b * fx;
         let bottom = d * (1.0 - fx) + e * fx;
@@ -169,6 +175,11 @@ impl PlanetTables {
             soil,
             bedrock,
         })
+    }
+
+    /// The soil's gloss (0 to 1) at the climate values `(R, G)`.
+    pub fn soil_gloss(&self, [u, v]: [f64; 2]) -> f64 {
+        table_entry(&self.soil, self.side, u, v)[3] / 255.0
     }
 
     /// The colours at the climate values `(R, G)`, each 0 to 255.
