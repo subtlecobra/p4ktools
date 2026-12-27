@@ -418,10 +418,12 @@ impl ItemMaterials {
             .and_then(Value::as_str)
             .unwrap_or("")
             .replace('\\', "/");
-        let decal = if dtex.is_empty() {
+        // the colours are the palette's own, with or without a decal texture: a stencil may take them (StencilTintOverride 2)
+        let col = ["decalColorR", "decalColorG", "decalColorB"].map(|k| nn(root.get(k)));
+        let decal = if dtex.is_empty() && col.iter().all(Option::is_none) {
             Json::Null
         } else {
-            json!({"tex": dtex, "col": [rgb(nn(root.get("decalColorR"))), rgb(nn(root.get("decalColorG"))), rgb(nn(root.get("decalColorB")))]})
+            json!({"tex": dtex, "col": col.map(rgb)})
         };
         Some(
             json!({"name": format!("{}{}", key, if variant.is_empty() { String::new() } else { format!("|{}", variant) }),

@@ -1233,7 +1233,8 @@ fn model_palettes(palettes: &[Value], mut texture: impl FnMut(&str) -> i64) -> V
         .map(|p| {
             let mut out = json!({"entries": p["entries"]});
             if let Some(tex) = p["decal"]["tex"].as_str() {
-                out["decal"] = json!({"tid": texture(tex), "col": p["decal"]["col"]});
+                let tid = if tex.is_empty() { -1 } else { texture(tex) };
+                out["decal"] = json!({"tid": tid, "col": p["decal"]["col"]});
             }
             out
         })
@@ -1267,12 +1268,14 @@ mod tests {
         let palettes = [
             json!({"entries": [1], "decal": {"tex": "logo", "col": [2]}}),
             json!({"entries": [3], "decal": null}),
+            json!({"entries": [4], "decal": {"tex": "", "col": [5]}}),
         ];
         assert_eq!(
             model_palettes(&palettes, |t| if t == "logo" { 9 } else { -1 }),
             vec![
                 json!({"entries": [1], "decal": {"tid": 9, "col": [2]}}),
-                json!({"entries": [3]})
+                json!({"entries": [3]}),
+                json!({"entries": [4], "decal": {"tid": -1, "col": [5]}})
             ]
         );
     }

@@ -2800,7 +2800,11 @@ impl<'a> Zone<'a> {
             .and_then(Value::as_str)
             .map(str::to_string)
         {
-            let tid = self.reg().texture(&tex, "");
+            let tid = if tex.is_empty() {
+                -1
+            } else {
+                self.reg().texture(&tex, "")
+            };
             pal["decal"]["tid"] = json!(tid);
         }
         serde_json::to_vec(&pal).ok()
