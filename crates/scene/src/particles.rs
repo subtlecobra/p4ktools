@@ -9,16 +9,20 @@
 //! * CONFIRMED a refraction emitter (`Refraction="true,Strength=(..)"`, or a refraction material) shows nothing of its own but
 //!   displaces what is behind it; `TriggerScreenEffectOnSpawn` emitters shake the camera (`CamShake*`) and flash the view
 //!   (`Brightness*`, `BrightDistance`).
-//! * NOT READ: normal maps of what is not refraction, flow and specular maps, sound, blur, wind, collision and decal materials.
+//! * CONFIRMED (the DDS headers) a heat gradient is BC6H, its light far past white, and a sheet's picture may be linear or sRGB:
+//!   see `picture` for how a viewer is given both.
+//! * NOT READ: specular maps, sound, blur, wind, collision and decal materials.
 
 use std::collections::BTreeMap;
 
 use p4k::P4k;
+use p4k_formats::bc6h;
 use p4k_formats::cryxml::{self, Element};
 use p4k_formats::png::png_rgba;
 use serde_json::{json, Map, Value};
 
 use crate::fxlib::{find_effect, parse_node, split_effect_path, split_top, Node};
+use crate::planetsurface::srgb_byte;
 use crate::textures::{decode_rgba, DdsTexture};
 
 /// The most emitters one effect is read as (the big beam and explosion effects have a few dozen).
@@ -386,6 +390,45 @@ pub fn effect(p4k: &P4k, path: &str, textures: &mut Textures) -> Vec<Value> {
 /// flipbook sheet keeps its grid: the frames are told by shares of the picture.
 pub const PICTURE_SIDE: usize = 512;
 
+/// A heat gradient's light `x` is given as `log2(1 + x) / HEAT_STOPS`: up to 2^14, which the hottest of them stays within.
+pub const HEAT_STOPS: f32 = 14.0;
+
+/// How a heat gradient's light is held in a picture's byte.
+fn heat_byte(x: f32) -> u8 {
+    srgb_byte(f64::from((1.0 + x.max(0.0)).log2() / HEAT_STOPS))
+}
+
+/// The top mip of a BC6H texture no larger than `cap`, its light held by `heat_byte`.
+fn heat_rgba(tex: &DdsTexture, cap: usize) -> Option<(usize, usize, Vec<u8>)> {
+    let level = (0..tex.mips).find(|&i| tex.dims[i].0.max(tex.dims[i].1) <= cap && tex.available(i))?;
+    let data = tex.level(level)?;
+    let (w, h) = tex.dims[level];
+    let mut out = vec![0u8; w * h * 4];
+    for (i, block) in data.chunks_exact(16).enumerate() {
+        let mut half = [[0u16; 3]; 16];
+        bc6h::decode_block_half(block, tex.format.name == "bc6hs", &mut half);
+        let (bx, by) = (i % w.div_ceil(4) * 4, i / w.div_ceil(4) * 4);
+        for (k, p) in half.iter().enumerate() {
+            let (x, y) = (bx + k % 4, by + k / 4);
+            if x < w && y < h {
+                let c = p.map(|v| heat_byte(bc6h::half_to_f32(v)));
+                out[(y * w + x) * 4..(y * w + x) * 4 + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+            }
+        }
+    }
+    Some((w, h, out))
+}
+
+/// Pixels of a picture that is linear, re-held so that an sRGB sampler gives the values the game's sampler gives.
+fn as_srgb(mut rgba: Vec<u8>) -> Vec<u8> {
+    for p in rgba.chunks_exact_mut(4) {
+        for c in &mut p[..3] {
+            *c = srgb_byte(f64::from(*c) / 255.0);
+        }
+    }
+    rgba
+}
+
 /// A square picture resampled to `side` pixels (bilinear), from `w` by `h` pixels of RGBA.
 fn resampled(rgba: &[u8], w: usize, h: usize, side: usize) -> Vec<u8> {
     let at = |x: usize, y: usize, c: usize| f32::from(rgba[(y * w + x) * 4 + c]);
@@ -414,8 +457,13 @@ pub fn picture(p4k: &P4k, path: &str) -> Option<Vec<u8>> {
     let base = path.strip_suffix(".tif").or_else(|| path.strip_suffix(".dds")).unwrap_or(path);
     let entry = p4k.find_path(&format!("{base}.dds"), ".dds")?;
     let texture = DdsTexture::new(p4k, entry, false).ok()?;
+    let heat = texture.format.name.starts_with("bc6h");
+    let decode = |cap| if heat { heat_rgba(&texture, cap) } else { decode_rgba(&texture, cap) };
     // the mip of that size, or the smallest one there is above it
-    let (w, h, rgba) = decode_rgba(&texture, PICTURE_SIDE).or_else(|| decode_rgba(&texture, usize::MAX))?;
+    let (w, h, mut rgba) = decode(PICTURE_SIDE).or_else(|| decode(usize::MAX))?;
+    if !heat && !texture.format.srgb {
+        rgba = as_srgb(rgba);
+    }
     if w == 0 || h == 0 || rgba.len() < w * h * 4 {
         return None;
     }
@@ -433,6 +481,13 @@ mod tests {
         assert_eq!(&out[..4], [0, 0, 0, 0]);
         assert_eq!(&out[12..16], [200, 0, 0, 255]);
         assert_eq!(&out[4..8], [50, 0, 0, 64]);
+    }
+
+    #[test]
+    fn a_picture_holds_what_the_game_samples() {
+        // a linear middle grey is what an sRGB sampler turns back into itself
+        assert_eq!(as_srgb(vec![128, 0, 255, 7]), [188, 0, 255, 7]);
+        assert_eq!((heat_byte(0.0), heat_byte(16383.0), heat_byte(-1.0)), (0, 255, 0));
     }
 
     #[test]
