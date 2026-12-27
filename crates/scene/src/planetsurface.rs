@@ -148,11 +148,12 @@ pub fn climate_colour_rgba(clim: &[u8], side: usize, lut: &[[u8; 4]]) -> Vec<u8>
     out
 }
 
-/// The two colours (linear light) the planet hands what lies on it: its soil's and its rock's.
+/// The two colours (linear light) the planet hands what lies on it: its soil's and its rock's, and the soil's gloss (0 to 1).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlanetColours {
     pub soil: [f64; 3],
     pub bedrock: [f64; 3],
+    pub soil_gloss: f64,
 }
 
 /// The soil and rock colour tables of a body, at the level the game reads them.
@@ -190,6 +191,7 @@ impl PlanetTables {
         PlanetColours {
             soil: linear(&self.soil),
             bedrock: linear(&self.bedrock),
+            soil_gloss: self.soil_gloss([u, v]),
         }
     }
 }
@@ -590,7 +592,8 @@ mod tests {
             colours,
             PlanetColours {
                 soil: [1.0; 3],
-                bedrock: [0.0; 3]
+                bedrock: [0.0; 3],
+                soil_gloss: 1.0
             }
         );
         assert!(PlanetTables::load(&json!({"data": {"nearColorGlossLUT": level(255)}})).is_none());

@@ -960,8 +960,9 @@ fn ground_layers(fam: &mut Value, planet: PlanetColours) {
 /// The `eco` block of an Illum %TERRAIN_BLENDING material on a planet: the game's shader overlays the ground's colour (the
 /// vertex shader's `nearColorGlossLUT` sample, here the soil's) on the albedo of the first layer by `BlendEcoSystemColor`
 /// and on the blend layer's by `BlendEcoSystemBlendLayer`, both in the screen's colour space (CONFIRMED, Illum
-/// IlluminationVS and IlluminationPS).  `c` is that colour as on a screen; None when neither amount is set.  The gloss,
-/// which the shader blends the same way, is not handed on.
+/// IlluminationVS and IlluminationPS).  `c` is that colour as on a screen; None when neither amount is set.  `g` is the
+/// soil's gloss (the table's alpha): the shader moves each layer's gloss factor towards it by the same amount and overlays
+/// the result on the smoothness map (CONFIRMED, same shaders).
 fn eco_blend(s: &Sub, ground: PlanetColours) -> Option<Value> {
     let amount = |name: &str| {
         param(&s.params, name)
@@ -974,7 +975,7 @@ fn eco_blend(s: &Sub, ground: PlanetColours) -> Option<Value> {
         amount("BlendEcoSystemBlendLayer"),
     );
     (a > 0.0 || l > 0.0).then(
-        || json!({"c": r4s(&ground.soil.map(|v| v.max(0.0).powf(1.0 / 2.2))), "a": a, "l": l}),
+        || json!({"c": r4s(&ground.soil.map(|v| v.max(0.0).powf(1.0 / 2.2))), "a": a, "l": l, "g": rnd(ground.soil_gloss, 4)}),
     )
 }
 
@@ -3328,6 +3329,7 @@ mod tests {
             PlanetColours {
                 soil: [0.2; 3],
                 bedrock: [0.05; 3],
+                soil_gloss: 0.0,
             },
         );
         // the first layer takes none of it; the second the soil's, all of it (no amount named); the third names no table and takes the rock's
@@ -3367,13 +3369,14 @@ mod tests {
         let ground = PlanetColours {
             soil: [0.2; 3],
             bedrock: [0.05; 3],
+            soil_gloss: 0.25,
         };
         let mut s = Sub::default();
         assert!(eco_blend(&s, ground).is_none());
         s.params = vec![("BlendEcoSystemColor".into(), "0.5".into())];
         assert_eq!(
             eco_blend(&s, ground),
-            Some(json!({"c": r4s(&[0.2f64.powf(1.0 / 2.2); 3]), "a": 0.5, "l": 0.0}))
+            Some(json!({"c": r4s(&[0.2f64.powf(1.0 / 2.2); 3]), "a": 0.5, "l": 0.0, "g": 0.25}))
         );
     }
 
