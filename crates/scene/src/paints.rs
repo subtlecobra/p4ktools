@@ -21,6 +21,8 @@ use crate::itemmaterials::ItemMaterials;
 
 /// The item types whose colour classes may name their node only by their own name.
 const NAMED_TYPES: [&str; 2] = ["WeaponPersonal", "WeaponAttachment"];
+/// The start of the item types of what a person wears.
+const WORN_TYPE_PREFIX: &str = "Char_";
 const PAINT_PREFIX: &str = "EntityClassDefinition.Paint_";
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -43,9 +45,18 @@ pub struct ShipNodes {
     pub inherits: bool,
     /// `(material, palette)` of the node the class name ends in, only where the main node says none (see [`named_by_class`])
     pub named: (Option<String>, Option<String>),
+    /// `(material, palette)` of the component's own `Material` block, of worn and held items (see [`ship_nodes`])
+    pub block: (Option<String>, Option<String>),
 }
 
 impl ShipNodes {
+    /// The model of the node the item's own tags pick, where it is another than the main node's: a weapon sold as an edition with
+    /// a mesh of its own. Only the item's own tags say so; a tag handed down by what carries it never changes a model.
+    pub fn own_model(&self) -> Option<&str> {
+        let node = self.own_tags.iter().find_map(|w| self.subs.iter().find(|n| n.tags.iter().any(|t| t.eq_ignore_ascii_case(w))))?;
+        Some(node.model.as_str()).filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case(&self.main.model))
+    }
+
     /// What the nodes picked by the item's own tags, and `host`'s where it takes them, change: `(material, palette)`, each `None`
     /// where they say nothing.
     pub fn tagged(&self, host: &[String]) -> (Option<String>, Option<String>) {
@@ -56,7 +67,9 @@ impl ShipNodes {
                 nodes.iter().position(|n| {
                     n.tags.iter().any(|t| t.eq_ignore_ascii_case(w))
                         // another model (a wreck, a carried crate) is no paint
-                        && (n.model.is_empty() || n.model.eq_ignore_ascii_case(&self.main.model))
+                        && (n.model.is_empty()
+                            || n.model.eq_ignore_ascii_case(&self.main.model)
+                            || self.own_model().is_some_and(|m| n.model.eq_ignore_ascii_case(m)))
                 })
             })
         };
@@ -65,8 +78,8 @@ impl ShipNodes {
             pick(&self.variants).map(|i| &self.variants[i]),
         ];
         (
-            found.iter().flatten().find_map(|n| n.material.clone()).or_else(|| self.named.0.clone()),
-            found.iter().flatten().find_map(|n| n.palette.clone()).or_else(|| self.named.1.clone()),
+            found.iter().flatten().find_map(|n| n.material.clone()).or_else(|| self.named.0.clone()).or_else(|| self.block.0.clone()),
+            found.iter().flatten().find_map(|n| n.palette.clone()).or_else(|| self.named.1.clone()).or_else(|| self.block.1.clone()),
         )
     }
 }
@@ -193,6 +206,10 @@ fn node_of(items: &ItemMaterials, n: &Dv) -> PaintNode {
 
 /// Main node, sub-nodes and material variants of the `SGeometryResourceParams` of an entity class (the ship, or any item), None
 /// when it has none.
+///
+/// A worn or held item may say its material and palette in the component's own `Material` block as well as, or instead of, on
+/// its geometry nodes, and the block then wins over the main node: backpack and helmet colours that share one node differ only
+/// there (EMPIRICAL). A node picked by a model tag still wins over the block. Ships are read by their nodes alone.
 pub fn ship_nodes(items: &ItemMaterials, cls: &str) -> Option<ShipNodes> {
     let d = items.datacore()?;
     if cls.is_empty() {
@@ -216,10 +233,15 @@ pub fn ship_nodes(items: &ItemMaterials, cls: &str) -> Option<ShipNodes> {
         Some(Dv::List(l)) => l.clone(),
         _ => vec![],
     };
-    let main = node_of(items, top);
+    let mut main = node_of(items, top);
+    let kind = of("SAttachableComponentParams").and_then(|a| a.get("AttachDef")).and_then(|a| a.get("Type")).and_then(Dv::as_str);
+    let item = kind.is_some_and(|k| NAMED_TYPES.contains(&k) || k.starts_with(WORN_TYPE_PREFIX));
+    let block = if item { paint_node(items, None, c.get("Material"), String::new()) } else { PaintNode::default() };
+    main.material = block.material.clone().or(main.material);
+    main.palette = block.palette.clone().or(main.palette);
+    let block = (block.material, block.palette);
     let subs: Vec<PaintNode> = list(top.get("SubGeometry")).iter().map(|s| node_of(items, s)).collect();
     let own_tags = words(of("SCItemWeaponComponentParams").and_then(|w| w.get("geometryTags")));
-    let kind = of("SAttachableComponentParams").and_then(|a| a.get("AttachDef")).and_then(|a| a.get("Type")).and_then(Dv::as_str);
     let named = if own_tags.is_empty() && kind.is_some_and(|k| NAMED_TYPES.contains(&k)) { named_by_class(cls, &main, &subs) } else { (None, None) };
     Some(ShipNodes {
         main,
@@ -231,6 +253,7 @@ pub fn ship_nodes(items: &ItemMaterials, cls: &str) -> Option<ShipNodes> {
         own_tags,
         inherits: matches!(c.get("inheritModelTagFromHost"), Some(Dv::Bool(true))),
         named,
+        block,
     })
 }
 
@@ -511,13 +534,24 @@ mod tests {
             own_tags: vec![],
             inherits: false,
             named: (None, None),
+            block: (None, None),
         };
         let host = ["paint_blue".to_owned(), "wreck".to_owned()];
         assert_eq!(nodes.tagged(&host), (None, None), "takes no host tags");
         nodes.inherits = true;
         assert_eq!(nodes.tagged(&host).1.as_deref(), Some("blue"), "another model is no paint");
+        assert_eq!(nodes.own_model(), None, "a host's tag changes no model");
+        nodes.own_tags = vec!["wreck".to_owned()];
+        assert_eq!(nodes.own_model(), Some("b.cgf"));
+        assert_eq!(nodes.tagged(&[]).1.as_deref(), Some("burnt"), "the item's own edition");
         nodes.own_tags = vec!["red01".to_owned()];
         assert_eq!(nodes.tagged(&[]).1.as_deref(), Some("red"));
+        // the component's block is what a class wears where no tag picks a node
+        nodes.block = (Some("own.mtl".to_owned()), Some("grey".to_owned()));
+        assert_eq!(nodes.tagged(&[]), (Some("own.mtl".to_owned()), Some("red".to_owned())));
+        nodes.own_tags.clear();
+        nodes.inherits = false;
+        assert_eq!(nodes.tagged(&host).1.as_deref(), Some("grey"));
     }
 
     #[test]

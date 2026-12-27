@@ -246,6 +246,10 @@ impl<'a> Weapons<'a> {
                     }
                 }
             }
+            // an edition with a mesh of its own, picked by the class's own tag
+            if let Some(own) = crate::paints::ship_nodes(self.items, cls).and_then(|n| n.own_model().map(str::to_owned)).filter(|m| in_archive(p4k, m)) {
+                path = own;
+            }
             let low = path.to_lowercase();
             return if MODEL_EXT.iter().any(|e| low.ends_with(e)) {
                 Some(path)
@@ -763,8 +767,16 @@ impl<'a> Weapons<'a> {
         let Some((node, over)) = self.geo_node(cls) else {
             return json!({"material": null, "palette": null, "tagged": false, "override": false});
         };
-        let main = self.node_info(&node);
-        // A colour that is a class of its own has its material file on its main node.
+        let mut main = self.node_info(&node);
+        let paints = crate::paints::ship_nodes(self.items, cls);
+        if let Some((material, palette)) = paints.as_ref().map(|n| n.block.clone()) {
+            main.0 = material.or(main.0);
+            main.1 = palette.or(main.1);
+        }
+        if let Some(model) = paints.as_ref().and_then(|n| n.own_model()) {
+            main.2 = model.to_owned();
+        }
+        // A colour that is a class of its own has its material file on its main node or in the component's block.
         let mut out =
             json!({"material": main.0, "palette": main.1, "tagged": false, "override": over});
         // the host's tags first: a skin chosen for the whole weapon
@@ -789,7 +801,7 @@ impl<'a> Weapons<'a> {
             }
         }
         if !truthy(&out["tagged"]) {
-            if let Some((material, palette)) = crate::paints::ship_nodes(self.items, cls).map(|n| n.named) {
+            if let Some((material, palette)) = paints.map(|n| n.named) {
                 if let Some(m) = material {
                     out["material"] = json!(m);
                 }

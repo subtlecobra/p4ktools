@@ -591,7 +591,7 @@ pub fn look(
     }
     let geo = geo.filter(|x| truthy(x))?;
     let nodes = worn_nodes(geo);
-    let (path, mut mat, pal, _t) = worn_model(&nodes, sex);
+    let (mut path, mut mat, pal, _t) = worn_model(&nodes, sex);
     if mat.is_empty() && convention {
         mat = convention_material(p4k, &path, cls);
         // EMPIRICAL: a female armour `.skin` often has no material file of its own, and the one next to the male
@@ -608,6 +608,9 @@ pub fn look(
     // a weapon sold in a colour: the node its own tags pick
     let mut pal = weapons.palette_key(&pal);
     if let Some(nodes) = crate::paints::ship_nodes(items, cls) {
+        if let Some(own) = nodes.own_model() {
+            path = own.to_owned();
+        }
         let (material, palette) = nodes.tagged(&[]);
         mat = material.unwrap_or(mat);
         pal = palette.or(pal);
@@ -639,9 +642,9 @@ pub fn look_loose(
         .next_back()
         .filter(|x| truthy(x))?;
     let main = node_info(geo);
-    Some(
-        json!({"model": main.path, "material": if main.material.is_empty() { Value::Null } else { json!(main.material) }, "palette": weapons.palette_key(&main.palette_ref)}),
-    )
+    let (material, palette) = crate::paints::ship_nodes(items, cls).map_or((None, None), |n| n.block);
+    let material = material.or_else(|| Some(main.material).filter(|m| !m.is_empty()));
+    Some(json!({"model": main.path, "material": material, "palette": palette.or_else(|| weapons.palette_key(&main.palette_ref))}))
 }
 
 /// The colour number a set of one model counts from.
