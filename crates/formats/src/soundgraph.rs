@@ -6,6 +6,7 @@
 //! * After the direct parent id of the node parameters (see `bnk`) come a flag byte and the property bundle: u8 count, that
 //!   many u8 ids, that many 4-byte values.  Property 0 is the volume in dB (f32), 74 the loop count (u32, 0 = for ever) and
 //!   75 the id of an attenuation object (all 24,428 values of 75 name one).  The names are INFERRED from the values.
+//! * Property 5 is a make-up gain in dB, added to the volume.
 //! * A switch container ends with its child list (u32 count and ids), u32 groups of {u32 value, u32 count, ids} and u32
 //!   parameter records of 13 bytes.  The 10 bytes before the child list are u8 group type, u32 group, u32 default value
 //!   and u8 continuous.  The children are the objects that name it as parent, which is how the list is found: a tail is
@@ -40,6 +41,8 @@ const PROP_VOLUME: u8 = 0;
 const PROP_PITCH: u8 = 1;
 const PROP_LOWPASS: u8 = 2;
 const PROP_HIGHPASS: u8 = 3;
+/// Make-up gain, dB: it adds to the volume.  INFERRED from the values (-96 to 25, beside 6, which reads as the 0 to 100 priority).
+const PROP_MAKEUP_GAIN: u8 = 5;
 const PROP_DELAY: u8 = 34;
 const PROP_LOOP: u8 = 74;
 const PROP_ATTENUATION: u8 = 75;
@@ -192,13 +195,16 @@ fn node(body: &[u8], start: usize, kind: Kind) -> Node {
     let effects = effects as usize;
     let list = if effects > 0 { 1 + EFFECT_BYTES * effects + 1 } else { 1 };
     let (set, ranged) = bundles(body, start + 2 + list + AFTER_EFFECTS);
+    let mut makeup = 0.0;
     for (id, value) in set {
         match id {
+            PROP_MAKEUP_GAIN if f32::from_bits(value).is_finite() => makeup = f32::from_bits(value),
             PROP_LOOP => out.loops = Some(value),
             PROP_ATTENUATION => out.attenuation = Some(value),
             _ => out.shape.set(id, f32::from_bits(value)),
         }
     }
+    out.shape.volume += makeup;
     for (id, least, most) in ranged {
         out.least.set(id, f32::from_bits(least));
         out.most.set(id, f32::from_bits(most));
@@ -566,6 +572,13 @@ mod tests {
         let nodes = parse_nodes(&[(T_SOUND, &looped), (T_SOUND, &tone)], &HashMap::new()).unwrap();
         assert_eq!((&nodes[&5].kind, nodes[&5].shape.volume, nodes[&5].loops), (&Kind::Sound { media: Some(900), embedded: false }, -6.0, Some(0)));
         assert_eq!(nodes[&6].kind, Kind::Sound { media: None, embedded: true });
+    }
+
+    #[test]
+    fn a_make_up_gain_adds_to_the_volume() {
+        let body = sound(5, PLUGIN_VORBIS, 2, 900, &[(PROP_VOLUME, (-6.0f32).to_bits()), (PROP_MAKEUP_GAIN, 8.0f32.to_bits())]);
+        let nodes = parse_nodes(&[(T_SOUND, &body)], &HashMap::new()).unwrap();
+        assert_eq!(nodes[&5].shape.volume, 2.0);
     }
 
     #[test]
