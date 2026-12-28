@@ -3250,11 +3250,12 @@ impl<'a> Zone<'a> {
                 None
             };
             let painted = dash_role.is_some() && rtt == Some("screen");
-            // some makers' displays are holographic planes like the head-up display's: those the dashboard lists as MFDs are screens too
+            // some makers' displays are holographic planes like the head-up display's: those the dashboard lists as MFDs or
+            // annunciator strips are screens too
             let is_mfd = |node: &str| {
                 dash.as_ref()
                     .and_then(|d| mfd::node_kind(d["screens"].as_object()?, node))
-                    .is_some_and(|k| k["kind"] == "mfd")
+                    .is_some_and(|k| k["kind"] == "mfd" || k["kind"] == "annunciator")
             };
             let holographic = dash_role.as_deref().is_some_and(|r| r != "panel")
                 && rtt == Some("hud")

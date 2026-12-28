@@ -13,7 +13,7 @@
 
 use crate::bbcanvas::Rgba;
 use crate::bbcanvas::TextOf;
-use crate::bbflat::{doc_json, flatten, palette, Ctx, Var};
+use crate::bbflat::{doc_json, flatten, palette, style_picture, Ctx, Var};
 use crate::bbhud::fonts_of;
 use p4k_formats::dcb::{Dcb, Value};
 use p4k_formats::swffont::Font;
@@ -806,6 +806,35 @@ fn brand_of(d: &Dcb, maker: &str) -> (String, HashMap<&'static str, Rgba>) {
     (own, pal)
 }
 
+/// The page bar, and its style that gives a maker's picture to the arrows of the buttons.
+const HEADER_CANVAS: &str = "BuildingBlocks_Canvas.GEN_MC_S_Header";
+const ARROW_STYLE: &str = "PreviousNextWidget";
+/// The plain arrows of the page bar's buttons, and whether the maker's one is turned about for each.
+const PLAIN_ARROWS: [(&str, bool); 2] = [
+    ("arrow_carat_left.svg", true),
+    ("arrow_carat_right.svg", false),
+];
+/// The buttons of the page bar: other arrows of a page keep their picture.
+const PAGE_ARROWS: [&str; 2] = ["icon_Previous", "icon_Next"];
+
+/// The page bar's arrows as the maker's picture, which points right.
+fn maker_arrows(widgets: &mut [Json], arrow: &str) {
+    for w in widgets
+        .iter_mut()
+        .filter(|w| PAGE_ARROWS.iter().any(|n| w["name"] == *n))
+    {
+        let image = w["image"].as_str().unwrap_or("");
+        let Some((_, turned)) = PLAIN_ARROWS
+            .iter()
+            .find(|(plain, _)| image.ends_with(plain))
+        else {
+            continue;
+        };
+        w["image"] = json!(arrow);
+        w["flip"] = json!([turned, turned]);
+    }
+}
+
 /// The picture of the display `key` as the JSON of `bbcanvas::canvas_json`, `None` for a key or a view the records do not have.
 pub fn mfd_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json> {
     let (maker, view, aspect) = parse_key(key)?;
@@ -864,6 +893,9 @@ pub fn mfd_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json>
         }
     }
     mark_unrecorded(&mut widgets, ctx.palette.get(GAUGE_COLOR).copied());
+    if let Some(arrow) = style_picture(&ctx, HEADER_CANVAS, ARROW_STYLE) {
+        maker_arrows(&mut widgets, &arrow);
+    }
     for w in widgets
         .iter_mut()
         .filter(|w| BLACK_SHAPES.iter().any(|n| w["name"] == *n) && w["bg"] == json!(BLACK))
@@ -1134,5 +1166,17 @@ mod tests {
         ] {
             assert_eq!(parse_key(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn page_arrows_take_the_makers_picture() {
+        let mut widgets = [
+            json!({"name": "icon_Previous", "image": "a/arrow_carat_left.svg"}),
+            json!({"name": "shape_Next", "image": "a/arrow_carat_right.svg"}),
+        ];
+        maker_arrows(&mut widgets, "maker.svg");
+        assert_eq!(widgets[0]["image"], "maker.svg");
+        assert_eq!(widgets[0]["flip"], json!([true, true]));
+        assert_eq!(widgets[1]["image"], "a/arrow_carat_right.svg");
     }
 }

@@ -1030,7 +1030,7 @@ const STATE_TAG_SUFFIX: &str = "StateTag";
 /// Whether a widget stays off until a state it is in: a field gives it a state tag, and its canvas has an entry that turns on the
 /// widgets carrying one of its tags together with another (INFERRED: `ORIG`'s low power message is authored active, yet only its
 /// canvas's entry for that state can be what shows it).
-fn waits_for_state(ctx: &Ctx, entries: &[Value], sel: &Sel) -> bool {
+fn waits_for_state(ctx: &Ctx, entries: &[Value], sel: &Sel, states: &HashSet<String>) -> bool {
     let turns_on = |entry: &Value| {
         list(entry, "modifiers").iter().any(|m| {
             let m = ctx.follow(m);
@@ -1052,8 +1052,40 @@ fn waits_for_state(ctx: &Ctx, entries: &[Value], sel: &Sel) -> bool {
     };
     entries.iter().any(|entry| {
         let tags = tags(entry);
-        turns_on(entry) && tags.len() > 1 && tags.iter().any(|t| sel.tags.contains(t))
+        turns_on(entry) && tags.len() > 1 && may_come_to(&tags, &sel.tags, states)
     })
+}
+
+/// Whether a widget with `own` tags may come to carry all of `tags`: it has one, and its state tags can give the others.
+fn may_come_to(tags: &[String], own: &HashSet<String>, states: &HashSet<String>) -> bool {
+    tags.iter().any(|t| own.contains(t))
+        && tags.iter().all(|t| own.contains(t) || states.contains(t))
+}
+
+/// How deep the value of a binding is searched for the tags it can give.
+const STATE_SEARCH_DEPTH: usize = 8;
+
+/// Every tag the bindings `ops` of a widget's state tag fields name.
+fn state_tags(ctx: &Ctx, ops: &[&Value]) -> HashSet<String> {
+    fn search(ctx: &Ctx, v: &Value, depth: usize, out: &mut HashSet<String>) {
+        if depth == 0 {
+            return;
+        }
+        match v {
+            Value::Obj(o) => o
+                .fields
+                .iter()
+                .for_each(|(_, v)| search(ctx, v, depth - 1, out)),
+            Value::List(l) => l.iter().for_each(|v| search(ctx, v, depth - 1, out)),
+            Value::Strong(..) | Value::ClassRef(..) => search(ctx, &ctx.follow(v), depth - 1, out),
+            v => out.extend(tag_id(v)),
+        }
+    }
+    let mut out = HashSet::new();
+    ops.iter()
+        .filter(|op| text(op.get("field")).ends_with(STATE_TAG_SUFFIX))
+        .for_each(|op| search(ctx, op, STATE_SEARCH_DEPTH, &mut out));
+    out
 }
 
 /// Whether a bound height can be that of `w`: a share of the box around that the canvas gives below the whole stays at most the whole.
@@ -1544,7 +1576,8 @@ fn widget(
         .into_iter()
         .flatten()
         .any(|op| text(op.get("field")).ends_with(STATE_TAG_SUFFIX));
-    let waits = ctx.looks && stated && waits_for_state(ctx, &tree.entries, &sel);
+    let states = state_tags(ctx, tree.ops.get(&n).map_or(&[][..], Vec::as_slice));
+    let waits = ctx.looks && stated && waits_for_state(ctx, &tree.entries, &sel, &states);
     let own_active = flag(w.get("isActive"), true) && !waits;
     if !on("IsActive", own_active) {
         return;
@@ -1871,7 +1904,7 @@ fn widget(
                 .unwrap_or_else(|| text(svg_fill.and_then(|s| s.get("svgPath"))));
             // a style can give an icon its picture through the component's first parameter
             let icon = fields
-                .get("ParamInput0")
+                .get(STYLE_PICTURE_FIELD)
                 .and_then(Value::as_str)
                 .filter(|p| p.ends_with(".svg"));
             let custom = w
@@ -2124,6 +2157,21 @@ pub fn flatten(ctx: &Ctx, rec: usize) -> Vec<Json> {
     );
     out
 }
+
+/// The picture the style `entry` of the canvas named `canvas` hands to a component, for a part the scene does not hold.
+pub(crate) fn style_picture(ctx: &Ctx, canvas: &str, entry: &str) -> Option<String> {
+    let canvas = ctx.record_value(*ctx.d.find_records(canvas, true).first()?, CANVAS_DEPTH);
+    let styles = ctx.style_entries(&canvas);
+    let mut modifiers = styles
+        .iter()
+        .filter(|e| text(e.get("name")) == entry)
+        .flat_map(|e| list(e, "modifiers"));
+    let found = modifiers.rfind(|m| text(m.get("field")) == STYLE_PICTURE_FIELD)?;
+    found.get("value")?.as_str().map(str::to_string)
+}
+
+/// The field by which a style gives a component its picture.
+const STYLE_PICTURE_FIELD: &str = "ParamInput0";
 
 /// The picture of a flattened canvas as the JSON of `bbcanvas::canvas_json`: `class` names what was asked for, `canvas` the record
 /// (its last part is told) and `brand` the style; the palette colour named `without` is left out.
@@ -2538,6 +2586,15 @@ mod tests {
             )),
             None
         );
+    }
+
+    #[test]
+    fn a_widget_waits_only_for_tags_its_states_can_give() {
+        let set = |t: &[&str]| t.iter().map(|t| t.to_string()).collect::<HashSet<_>>();
+        let tags = ["root".to_string(), "low".to_string()];
+        assert!(may_come_to(&tags, &set(&["root"]), &set(&["low"])));
+        assert!(!may_come_to(&tags, &set(&["root"]), &set(&["cast"])));
+        assert!(!may_come_to(&tags, &set(&["other"]), &set(&["low"])));
     }
 
     #[test]
