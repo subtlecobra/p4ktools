@@ -130,10 +130,13 @@ fn other_sex(sex: &str) -> &'static str {
     }
 }
 
+/// The tag of the node that the game's own screens show for an item with no model of its own, such as a ship paint's can.
+const PREVIEW_TAG: &str = "ui_preview";
+
 /// (path, material, palette_ref, tag) of the worn model for `sex`: the node of that tag, else the other sex's node, else the main node
-/// when its path is not a carry box; empty strings when there is none.  The material falls back to a sibling node's, then "".
+/// when its path is not a carry box, else the preview node; empty strings when there is none.  The material falls back to a sibling node's, then "".
 pub fn worn_model(nodes: &[(String, WornNode)], sex: &str) -> (String, String, Value, String) {
-    for tag in [sex, other_sex(sex), "main"] {
+    for tag in [sex, other_sex(sex), "main", PREVIEW_TAG] {
         let Some((_, n)) = nodes.iter().find(|(k, _)| k == tag) else {
             continue;
         };
@@ -887,6 +890,15 @@ mod tests {
         assert_eq!(colour_palette("brand/x/x_03_01_01", "04", |_| true).as_deref(), Some("brand/x/x_03_01_04"));
         assert_eq!(colour_palette("brand/x/x_03_01_01", "04", |_| false), None);
         assert_eq!(colour_palette("brand/x/x_default", "04", |_| true), None);
+    }
+
+    #[test]
+    fn an_item_with_no_model_of_its_own_takes_its_preview() {
+        let node = |path: &str| WornNode { path: path.into(), material: String::new(), palette_ref: Value::Null };
+        let nodes = vec![("main".to_string(), node("")), (PREVIEW_TAG.to_string(), node("can.cgf"))];
+        assert_eq!(worn_model(&nodes, "male").0, "can.cgf");
+        let worn = vec![("main".to_string(), node("own.cga")), (PREVIEW_TAG.to_string(), node("can.cgf"))];
+        assert_eq!(worn_model(&worn, "male").0, "own.cga");
     }
 
     #[test]
