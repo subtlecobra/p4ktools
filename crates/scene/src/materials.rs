@@ -2510,9 +2510,12 @@ impl<'a> MatRegistry<'a> {
     /// (StencilTintOverride 0), the palette's entry tints (1) or the palette's decalColorR / G / B (2); total = the sum of the
     /// weights and the output alpha is alpha * (1 - total) + total.  `$TintPaletteDecal` in TexSlot7 means the map is the palette's
     /// own decalTexture (916 of 2,423 palettes have one: ship logos); the viewer takes it from the palette JSON.
-    /// The colour joins the diffuse as diffuse * (1 - total) + sum(weight * colour): CONFIRMED in the LayerBlend_V2 copy of the
-    /// function, INFERRED to be the same in MeshDecalPS (the shared stencil function); the output stays non-premultiplied.  The StencilBreakup / edge wear (wear 0 statically)
-    /// and the StencilGlowAmt glow mix are not drawn.  None without the flag.
+    /// The colour joins the diffuse as diffuse * (1 - total) + sum(weight * colour), and the output stays non-premultiplied.  The
+    /// colour is first varied by the breakup map TexSlot8 (`br`, at StencilBreakupTiling `btile`): times 1 + (breakup.r * 2 - 1) *
+    /// StencilDiffuseBreakup `brk` (CONFIRMED, MeshDecalPS GL100 and GL300).  A %STENCIL_AS_STICKER `sticker` also has a specular
+    /// colour per channel (`spec`, linear) and a gloss of its own (`gloss`, varied by breakup.g * StencilGlossBreakup `gb`); a paint
+    /// keeps the material's (CONFIRMED, the same shaders).  The edge wear (nothing without wear) and the StencilGlowAmt glow mix are
+    /// not drawn.  None without the flag.
     fn stencil(&mut self, s: &Sub) -> Option<Value> {
         if !gen_has(&s.gen_mask, "STENCIL_MAP") {
             return None;
@@ -2529,10 +2532,16 @@ impl<'a> MatRegistry<'a> {
         if !pal && tid < 0 {
             return None;
         }
+        let br = s.texture("TexSlot8").map_or(-1, |t| self.texture(t, ""));
+        let spec = |k: &str| g4(&vec3(p, k).unwrap_or([0.04; 3]));
         Some(
             json!({"pal": pal, "tex": tid, "tile": num_param(p, "StencilTiling", 1.0), "op": num_param(p, "StencilOpacity", 1.0),
                     "tint": num_param(p, "StencilTintOverride", 0.0) as i64,
-                    "col": [col("StencilDiffuseColor"), col("StencilDiffuseColor2"), col("StencilDiffuseColor3")]}),
+                    "col": [col("StencilDiffuseColor"), col("StencilDiffuseColor2"), col("StencilDiffuseColor3")],
+                    "br": br, "btile": num_param(p, "StencilBreakupTiling", 1.0), "brk": num_param(p, "StencilDiffuseBreakup", 0.0),
+                    "sticker": gen_has(&s.gen_mask, "STENCIL_AS_STICKER"),
+                    "spec": [spec("StencilSpecularColor"), spec("StencilSpecularColor2"), spec("StencilSpecularColor3")],
+                    "gloss": num_param(p, "StencilGlossiness", 0.5), "gb": num_param(p, "StencilGlossBreakup", 0.0)}),
         )
     }
 
@@ -2551,28 +2560,16 @@ impl<'a> MatRegistry<'a> {
         let mut st = self.stencil(s)?;
         let p = &s.params;
         let sticker = gen_has(&s.gen_mask, "STENCIL_AS_STICKER");
-        let mut slot = |name: &str| s.texture(name).map_or(-1, |t| self.texture(t, ""));
         st["t"] = st["tex"].take();
-        st["br"] = json!(slot("TexSlot8"));
-        st["ew"] = json!(if sticker { slot("TexSlot9") } else { -1 });
-        let col = |k: &str| g4(&vec3(p, k).unwrap_or([0.04; 3]));
+        let ew = s.texture("TexSlot9").filter(|_| sticker);
+        st["ew"] = json!(ew.map_or(-1, |t| self.texture(t, "")));
         for (key, name, default) in [
-            ("btile", "StencilBreakupTiling", 1.0),
-            ("brk", "StencilDiffuseBreakup", 0.0),
-            ("gloss", "StencilGlossiness", 0.5),
-            ("gb", "StencilGlossBreakup", 0.0),
             ("etile", "StencilEdgeWearTiling", 1.0),
             ("ews", "StencilEdgeWearStrength", 0.0),
         ] {
             st[key] = json!(num_param(p, name, default));
         }
-        st["sticker"] = json!(sticker);
         st["uv2"] = json!(num_param(p, "UseUV2ForStencil", 0.0) != 0.0);
-        st["spec"] = json!([
-            col("StencilSpecularColor"),
-            col("StencilSpecularColor2"),
-            col("StencilSpecularColor3")
-        ]);
         if let Some(o) = st.as_object_mut() {
             o.remove("tex");
         }
@@ -3764,6 +3761,33 @@ mod tests {
         assert!(st["t"].as_i64().is_some_and(|t| t >= 0), "{st}");
         assert!(st["br"].is_i64() && st["uv2"].is_boolean(), "{st}");
         assert_eq!(st["spec"].as_array().map(Vec::len), Some(3));
+    }
+
+    /// Real archive: a stencil sticker of a livery's mesh decals has its breakup map and a gloss of its own.  Skips without the archive.
+    #[test]
+    fn real_archive_mesh_decal_stencil() {
+        let Ok(path) = std::env::var("P4K_PATH") else {
+            return;
+        };
+        let Ok(p4k) = P4k::open(std::path::Path::new(&path)) else {
+            return;
+        };
+        let mut reg = MatRegistry::with_options(&p4k, 256, false, true);
+        let mtl = "objects/spaceships/ships/orig/100i/orig_100i_exterior_luminalia_2952_white_blue";
+        let i = reg
+            .load_mtl(mtl)
+            .expect("the livery's materials")
+            .iter()
+            .position(|s| {
+                s.shader == "MeshDecal" && gen_has(&s.gen_mask, "STENCIL_AS_STICKER")
+            })
+            .expect("a stencil sticker") as i64;
+        let gi = reg.resolve(mtl, i);
+        assert!(gi >= 0);
+        let st = &reg.materials[gi as usize]["md"]["st"];
+        assert!(st["br"].as_i64().is_some_and(|t| t >= 0), "{st}");
+        assert_eq!(st["sticker"], true);
+        assert!(st["gloss"].is_number() && st["spec"].as_array().map(Vec::len) == Some(3));
     }
 
     /// Real archive: an Organic cave material carries the generic `fam` block (flags, numeric params, registered textures, layers); an Illum one does not.  Skips without the archive.
