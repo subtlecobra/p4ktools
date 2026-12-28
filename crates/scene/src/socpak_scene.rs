@@ -128,6 +128,8 @@ pub struct Stats {
     pub links: HashMap<(usize, String), Vec<String>>,
     /// (class, [x, y, z]) of TransitGateway / TransitInteractionUIPanel* entities
     pub transit_ents: Vec<(String, [f64; 3])>,
+    /// (`socpak::Entity::ambience`, position) of the sounds of the place
+    pub sounds: Vec<(Value, [f64; 3])>,
     /// matrices of ElevatorDoor* entities that have a model
     pub transit_doors: Vec<[f64; 12]>,
     /// TransitManager / TransitDestination entities (the elevator planner, `elevator.rs`)
@@ -529,6 +531,9 @@ pub fn collect_instances_cat(
             stats.links.insert((scope, g.to_string()), en.links.clone());
         }
         stats.note_transit(en, m, scope);
+        if let Some(spot) = &en.ambience {
+            stats.sounds.push((spot.clone(), [m[3], m[7], m[11]]));
+        }
         if let Some(container) = en.container.as_deref().filter(|c| !c.is_empty()) {
             match p4k.find_path(&data_path(container), ".socpak") {
                 None => stats.missing_containers += 1,

@@ -803,6 +803,30 @@ pub fn entity_audio(root: &Element) -> Vec<(String, String)> {
     out
 }
 
+/// Entity classes that stand for a sound of the place, the component that says which, and its trigger field.
+const AMBIENCE: &[(&str, &str)] = &[("AudioTriggerSpot", "audioTriggerPlayTriggerName"), ("AudioAreaAmbience", "audioPlayTrigger")];
+
+/// `{trigger, db?, pitch?, scale?, delay?: [least, most]}` of an ambience entity: what it plays, its own volume (dB) and pitch
+/// (cents), how much farther or nearer than authored it carries, and the seconds between its playings when it repeats.
+/// EMPIRICAL (station containers); the units are INFERRED from the values.
+pub fn entity_ambience(root: &Element) -> Option<Value> {
+    let class = root.get("EntityClass")?;
+    let (component, field) = AMBIENCE.iter().find(|a| a.0 == class)?;
+    let el = root.find("PropertiesDataCore")?.find(component)?;
+    let trigger = get_t(el.find(field)?, "audioTrigger")?;
+    let mut spot = json!({ "trigger": trigger });
+    for (attribute, key) in [("volume", "db"), ("pitch", "pitch"), ("attenuationScalingFactor", "scale")] {
+        if let Some(value) = get_t(el, attribute).and_then(float_text) {
+            spot[key] = json!(value);
+        }
+    }
+    let seconds = |attribute| get_t(el, attribute).and_then(float_text);
+    if let (Some(least), Some(most)) = (seconds("minDelay"), seconds("maxDelay")) {
+        spot["delay"] = json!([least, most]);
+    }
+    Some(spot)
+}
+
 /// One placed thing of a container.  Covers the entities of the entdata documents, of render nodes (`mtl`, `pal`, `vdr`), of
 /// decals (`decal`) and of the palette table (`palettes`), and of metadata children (`guid`, `container`).
 #[derive(Debug, Clone, Default)]
@@ -826,6 +850,8 @@ pub struct Entity {
     /// `transit::manager_info(root)` or `transit::destination_info(root)` ; elevator / tram stops
     pub transit: Option<Value>,
     pub audio: Vec<(String, String)>,
+    /// `entity_ambience`
+    pub ambience: Option<Value>,
     /// material path of a decal node
     pub decal: Option<String>,
     pub mtl: Option<String>,
@@ -916,6 +942,7 @@ fn entity_from_root(root: &Element, fallback_name: &str) -> Entity {
         transit: crate::transit::manager_info(root)
             .or_else(|| crate::transit::destination_info(root)),
         audio: entity_audio(root),
+        ambience: entity_ambience(root),
         ui_style: entity_ui_style(root),
         ui_canvas: entity_ui_canvas(root),
         wear: entity_wear(root),
@@ -1928,5 +1955,17 @@ mod tests {
             v[1]["structures"], 1,
             "an entry that names a .socpak counts itself"
         );
+    }
+
+    #[test]
+    fn an_ambience_entity_says_what_it_plays_and_how() {
+        let el = |tag: &str, attrs: &[(&str, &str)], children: Vec<Element>| Element { tag: tag.into(), attrs: attrs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), children, ..Element::default() };
+        let spot = |class: &str| {
+            let trigger = el("audioTriggerPlayTriggerName", &[("audioTrigger", "Play_Made_Up")], vec![]);
+            let component = el("AudioTriggerSpot", &[("volume", "-6"), ("minDelay", "2"), ("maxDelay", "8")], vec![trigger]);
+            el("Entity", &[("EntityClass", class)], vec![el("PropertiesDataCore", &[], vec![component])])
+        };
+        assert_eq!(entity_ambience(&spot("AudioTriggerSpot")), Some(json!({"trigger": "Play_Made_Up", "db": -6.0, "delay": [2.0, 8.0]})));
+        assert_eq!(entity_ambience(&spot("Door")), None);
     }
 }

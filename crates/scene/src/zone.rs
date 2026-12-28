@@ -877,7 +877,9 @@ fn builds_for(bytes: u64) -> &'static Budget {
     }
 }
 
-const SNAP_MAGIC: &[u8; 4] = b"ZSN6";
+const SNAP_MAGIC: &[u8; 4] = b"ZSN7";
+/// The served documents a snapshot holds (`info` to `ambience`).
+const SNAP_DOCS: usize = 8;
 
 pub struct Zone<'a> {
     p4k: &'a P4k,
@@ -896,6 +898,7 @@ pub struct Zone<'a> {
     lights: Vec<u8>,
     inter: Vec<u8>,
     elev: Vec<u8>,
+    ambience: Vec<u8>,
     /// geometry key (`mfd::geo_key`) -> does the panel model have a display (set by the compile, `inter::panel_display`)
     panel_geos: HashMap<String, bool>,
     pal_slots: Vec<String>,
@@ -1056,6 +1059,19 @@ fn room_labels(p4k: &P4k, named: &[(String, [Value; 3])]) -> Vec<Value> {
 /// AreaBox boxes (12 floats each: the matrix taking the unit cube [-1, 1]^3 to the world box), Room spheres (the matrix taking the
 /// unit sphere to the entity's bounding Radius) and AreaShape prisms (world-space line segments).  See `socpak::volume_info` for what
 /// each class stores and what is guessed.
+/// The feed of the sounds placed in a zone.
+fn ambience(sounds: &[(Value, [f64; 3])]) -> Vec<u8> {
+    let spots: Vec<Value> = sounds
+        .iter()
+        .map(|(spot, at)| {
+            let mut spot = spot.clone();
+            spot["at"] = json!(at.map(|v| rnd(v, 2)));
+            spot
+        })
+        .collect();
+    serde_json::to_vec(&serde_json::json!({ "spots": spots })).unwrap_or_default()
+}
+
 fn compile_volumes(p4k: &P4k, stats: &Stats) -> VolOut {
     let (mut boxes, mut rooms, mut shapes, mut nshapes) = (vec![], vec![], vec![], 0usize);
     let mut fogp: Vec<Value> = vec![];
@@ -2439,6 +2455,7 @@ impl<'a> Zone<'a> {
             br#"{"items":[],"models":[],"ladders":[],"turrets":[],"opsets":[],"approx":""}"#
                 .to_vec();
         let mut elev_json = br#"{"elevators":[]}"#.to_vec();
+        let mut ambience_json = br#"{"spots":[]}"#.to_vec();
         let mut inter_notes: Vec<String> = vec![];
         let mut panel_geos: HashMap<String, bool> = HashMap::new();
 
@@ -2620,6 +2637,7 @@ impl<'a> Zone<'a> {
                 }
                 (lights, light_counts) = compile_lights(&stats, &door_of);
                 st.mark("lights");
+                ambience_json = ambience(&stats.sounds);
             },
         );
         st.mark("bounding spheres (the wait left)");
@@ -2837,6 +2855,7 @@ impl<'a> Zone<'a> {
             lights,
             inter: inter_json,
             elev: elev_json,
+            ambience: ambience_json,
             panel_geos,
             pal_slots,
             livery_gids,
@@ -2900,6 +2919,12 @@ impl<'a> Zone<'a> {
     /// position of the interior panel), accel, speed, slide}]}` for `k=elev`; world (compile) coordinates.
     pub fn elevators(&self) -> &[u8] {
         &self.elev
+    }
+
+    /// JSON `{spots: [{at, trigger, db?, pitch?, scale?, delay?}]}` for `k=amb`: the sounds placed in the zone (see
+    /// `socpak::entity_ambience`), in world (compile) coordinates.
+    pub fn ambience(&self) -> &[u8] {
+        &self.ambience
     }
 
     /// The spec this zone was compiled from.
@@ -3517,6 +3542,7 @@ impl<'a> Zone<'a> {
             &self.lights,
             &self.inter,
             &self.elev,
+            &self.ambience,
         ] {
             w.bytes(b);
         }
@@ -3561,7 +3587,7 @@ impl<'a> Zone<'a> {
         let mut r = Reader::new(&bytes[SNAP_MAGIC.len()..]);
         let instance_count = r.uv()? as usize;
         let mut docs: Vec<Vec<u8>> = vec![];
-        for _ in 0..7 {
+        for _ in 0..SNAP_DOCS {
             docs.push(r.bytes()?.to_vec());
         }
         let mut panel_geos = HashMap::new();
@@ -3615,6 +3641,7 @@ impl<'a> Zone<'a> {
             lights: next()?,
             inter: next()?,
             elev: next()?,
+            ambience: next()?,
             panel_geos,
             pal_slots,
             livery_gids,
@@ -4132,6 +4159,7 @@ impl ZoneJob {
             ("lights", _) => json(z.lights()),
             ("inter", _) => json(z.interactions()),
             ("elev", _) => json(z.elevators()),
+            ("amb", _) => json(z.ambience()),
             ("volumes", _) => json(z.volumes()),
             ("decals", _) => bin(z.decals()),
             ("inst", _) => bin(z.instances()),
