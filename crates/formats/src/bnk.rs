@@ -914,6 +914,27 @@ fn music_object(
     Ok(())
 }
 
+/// The objects of the HIRC chunk as `(type, body)`, in bank order; empty without one.
+pub fn objects(data: &[u8]) -> Result<Vec<(u8, &[u8])>> {
+    let Some(&(a, _)) = chunks(data).get("HIRC") else {
+        return Ok(Vec::new());
+    };
+    let count = u32_at_e(data, a)?;
+    let mut q = a + 4;
+    let mut objs: Vec<(u8, &[u8])> = Vec::new();
+    for _ in 0..count {
+        let ty = *data
+            .get(q)
+            .ok_or_else(|| Error::msg("index out of range"))?;
+        let size = u32_at_e(data, q + 1)? as usize;
+        let lo = (q + 5).min(data.len());
+        let hi = (q + 5).saturating_add(size).min(data.len());
+        objs.push((ty, &data[lo..hi]));
+        q = q.saturating_add(5).saturating_add(size);
+    }
+    Ok(objs)
+}
+
 /// Parses a whole bank.  An error (truncated chunk table, HIRC object header past the end) means the bank is unusable
 /// where the exception propagates; a single odd object is skipped.
 pub fn parse_bank(data: &[u8]) -> Result<Bank> {
@@ -934,22 +955,7 @@ pub fn parse_bank(data: &[u8]) -> Result<Bank> {
             out.media.insert(mid, (base + off as usize, size as usize));
         }
     }
-    let Some(&(a, _)) = ch.get("HIRC") else {
-        return Ok(out);
-    };
-    let count = u32_at_e(data, a)?;
-    let mut q = a + 4;
-    let mut objs: Vec<(u8, &[u8])> = Vec::new();
-    for _ in 0..count {
-        let ty = *data
-            .get(q)
-            .ok_or_else(|| Error::msg("index out of range"))?;
-        let size = u32_at_e(data, q + 1)? as usize;
-        let lo = (q + 5).min(data.len());
-        let hi = (q + 5).saturating_add(size).min(data.len());
-        objs.push((ty, &data[lo..hi]));
-        q = q.saturating_add(5).saturating_add(size);
-    }
+    let objs = objects(data)?;
     let ids: std::collections::HashSet<u32> = objs
         .iter()
         .filter(|(_, b)| b.len() >= 4)

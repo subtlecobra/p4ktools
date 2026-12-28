@@ -25,6 +25,7 @@ pub mod png;
 pub mod shcb;
 pub mod skeleton;
 pub mod socpak;
+pub mod soundgraph;
 pub mod spirv;
 pub mod surfacetypes;
 pub mod swffont;
