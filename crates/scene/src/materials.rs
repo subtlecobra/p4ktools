@@ -219,6 +219,12 @@ fn insert_gloss(maps: &mut Map<String, Value>, s: &Sub) {
     }
 }
 
+/// The specular colour and gloss of a surface, which the material says with or without any map.
+fn insert_surface(maps: &mut Map<String, Value>, s: &Sub) {
+    maps.insert("specColor".into(), g4(&s.specular));
+    insert_gloss(maps, s);
+}
+
 /// What a DisplayScreen is beside its picture, added to `mfx` (CONFIRMED, DisplayScreenPS GL1009 / GL4008 (RT0), decompiled 2026-12-27): the picture lies
 /// `th` under the surface (parallax, along the ray refracted by the specular colour `f0`; absorbed by the diffuse colour `tint`), over the diffuse colour `bc`
 /// (BackColour) lit like any surface; the glare is that surface's reflection (`f0`, gloss `gl`, the glass normal map `n` tiled `gt`; GlareStrength and
@@ -2197,19 +2203,12 @@ impl<'a> MatRegistry<'a> {
             let v = self.texture(sp, "");
             out.insert("spec".into(), json!(v));
         }
-        out.insert("specColor".into(), g4(&s.specular));
-        insert_gloss(&mut out, s);
+        insert_surface(&mut out, s);
         let (b2, dt, pm) = if organic {
             (None, None, None)
         } else {
             (self.blend_layer(s), self.detail(s), self.illum_pom(s))
         };
-        let any = ["norm", "spec"]
-            .iter()
-            .any(|k| out.get(*k).and_then(Value::as_i64).unwrap_or(-1) >= 0)
-            || b2.is_some()
-            || dt.is_some()
-            || pm.is_some();
         if let Some(b) = b2 {
             out.insert("layer2".into(), b);
         }
@@ -2219,11 +2218,9 @@ impl<'a> MatRegistry<'a> {
         if let Some(p) = pm {
             out.insert("pom".into(), p);
         }
-        if any {
-            Some(Value::Object(out))
-        } else {
-            None
-        }
+        // A surface without a map keeps its own specular colour and gloss: the game reads them from the material all the same
+        // (bare trims and painted metal drew as a dull plastic without them).
+        Some(Value::Object(out))
     }
 
     /// Parallax occlusion mapping of an Illum material (%PARALLAX_OCCLUSION_MAPPING, 1,774 of 2,500 sampled POM sub-materials are
@@ -3290,6 +3287,13 @@ mod tests {
             insert_cavity(&mut out, &Sub { flags, ..Sub::default() });
             assert_eq!(Value::Object(out), want);
         }
+    }
+
+    #[test]
+    fn a_surface_without_maps_keeps_its_specular_colour_and_gloss() {
+        let mut out = Map::new();
+        insert_surface(&mut out, &Sub { specular: [1.0; 3], shininess: 51.0, ..Sub::default() });
+        assert_eq!(Value::Object(out), json!({"specColor": [1.0, 1.0, 1.0], "gloss": 0.2}));
     }
 
     #[test]
