@@ -5,7 +5,7 @@
 //!   `MaterialEffects` entry, whose effects differ by the surface; a vehicle's `Destroy` damage group names a damage effect.
 //! * CONFIRMED  a gun's fire actions name their effects (`fireEffects`), third and first person, and its beam effects
 //!   (`beamEffects`); the ammunition names a trail (`trailParticles`), an impact (`hitEffect`, a `MaterialEffects` entry that
-//!   names an effect per surface) and a bolt material (`Laser_projectile` shader parameters); a missile names its trail in its
+//!   names an effect per surface), a bolt material (`Laser_projectile` shader parameters) and a lens flare on its light; a missile names its trail in its
 //!   entity effects; weapon models carry `muzzle` nodes.
 //! * INFERRED   the muzzle effect is made of the effects of the first fire action that are not driven by heat, not a casing
 //!   and not a vent; a beam's purpose is told by its `hitEffectName`.
@@ -31,6 +31,10 @@ const DESTROY_GROUP: &str = "Destroy";
 const RECORD_DEPTH: usize = 14;
 const MATERIAL_EFFECTS: &str = "Data/Libs/MaterialEffects/MaterialEffects.xml";
 const FX_LIBRARIES: &str = "Data/Libs/MaterialEffects/FXLibs/";
+/// The libraries of lens flares; a flare is named `<library>.<item>`.
+const FLARE_LIBRARIES: &str = "Data/Libs/Flares/";
+/// The kind of flare element that is a soft disc.
+const GLOW_FLARE: &str = "Glow";
 /// The source of an effect that shows heat, not a shot.
 const HEAT_SOURCE: &str = "Heat";
 /// The helpers of effects that are no muzzle flash hold one of these.
@@ -323,6 +327,13 @@ impl Gather<'_, '_> {
         Some(Value::Object(out))
     }
 
+    /// The glows of the lens flare a projectile's light carries, if it has one that shows.
+    fn flare(&self, light: &Value) -> Option<Value> {
+        let scale = num(light.get("flareScale"));
+        let (library, item) = light.get("flareName")?.as_str()?.split_once('.').filter(|_| scale > 0.0)?;
+        flare_glows(&self.xml(&format!("{FLARE_LIBRARIES}{library}.xml"))?, item, scale)
+    }
+
     fn ammo(&mut self, class: &str, weapon: &Value) -> Value {
         let named = |c: &Value| c.pointer("/ammoParamsRecord/2").and_then(Value::as_str).is_some_and(|g| !g.starts_with("00000000"));
         let container = self.ctx.ships.component(class, AMMO_COMPONENT, RECORD_DEPTH).filter(named).or_else(|| {
@@ -333,7 +344,7 @@ impl Gather<'_, '_> {
         let visual = ammo.pointer("/projectileParams/visualParams").cloned().unwrap_or(Value::Null);
         let light = ammo.get("lightPoolParams").map(|l| {
             let colour = ["r", "g", "b"].map(|k| num(l.pointer(&format!("/diffuseColor/{k}"))));
-            json!({ "color": colour, "radius": num(l.get("radius")), "intensity": num(l.get("diffuseMultiplier")) })
+            json!({ "color": colour, "radius": num(l.get("radius")), "intensity": num(l.get("diffuseMultiplier")), "flare": self.flare(l) })
         });
         let trail = ammo.pointer("/trailParticles/path").and_then(Value::as_str).filter(|p| p.contains('|')).map(str::to_owned);
         json!({
@@ -356,6 +367,27 @@ impl Gather<'_, '_> {
         }
         muzzle_points(&frames)
     }
+}
+
+/// The soft discs of the flare `item` of a library, `scale` times as large: `alpha` is that of the flare's tint (0 to 1), `glows`
+/// `[size, brightness]` of each. Its other elements (streaks) are left out.
+fn flare_glows(root: &Element, item: &str, scale: f64) -> Option<Value> {
+    fn common(e: &Element) -> Option<&Element> {
+        e.find("Params")?.find("Common")
+    }
+    let number = |e: &Element, k: &str| e.get(k).and_then(|v| v.parse::<f64>().ok());
+    let mut items = vec![];
+    root.iter("FlareItem", &mut items);
+    let flare = items.into_iter().find(|i| i.get("Name") == Some(item))?;
+    let alpha = common(flare).and_then(|c| number(c, "Tint.alpha")).map_or(1.0, |a| a / f64::from(u8::MAX));
+    let mut parts = vec![];
+    flare.iter("FlareItem", &mut parts);
+    let glows: Vec<[f64; 2]> = parts
+        .into_iter()
+        .filter(|p| p.get("Type") == Some(GLOW_FLARE) && p.get("Enable") != Some("0"))
+        .filter_map(|p| common(p).and_then(|c| Some([number(c, "Size")? * scale, number(c, "Brightness")?])))
+        .collect();
+    (!glows.is_empty()).then(|| json!({ "alpha": alpha, "glows": glows }))
 }
 
 /// The surfaces a `MaterialEffects` entry names effects for, with the effect of each, the default one first.
@@ -510,6 +542,17 @@ mod tests {
         let shape = bolt_shape(&five, "%CONTROL_POINT_SCALE");
         assert_eq!(shape["points"], json!([[-0.25, 0.1], [-0.75, 0.0], [-0.75, 0.0], [-0.75, 0.0], [-1.0, 0.5]]));
         assert_eq!(shape["worldCaps"], json!(true));
+    }
+
+    #[test]
+    fn a_flare_is_the_glows_of_its_item() {
+        let element = |tag: &str, attrs: &[(&str, &str)], children| Element { tag: tag.into(), attrs: attrs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(), children, text: String::new() };
+        let params = |attrs: &[(&str, &str)]| element("Params", &[], vec![element("Common", attrs, vec![])]);
+        let part = |kind: &str, on: &str| element("FlareItem", &[("Type", kind), ("Enable", on)], vec![params(&[("Size", "3"), ("Brightness", "0.5")])]);
+        let flare = element("FlareItem", &[("Name", "a"), ("Type", "Root")], vec![params(&[("Tint.alpha", "51")]), part("Glow", "1"), part("Streaks", "1"), part("Glow", "0")]);
+        let root = element("LensFlareLibrary", &[], vec![flare]);
+        assert_eq!(flare_glows(&root, "a", 2.0), Some(json!({ "alpha": 0.2, "glows": [[6.0, 0.5]] })));
+        assert_eq!(flare_glows(&root, "b", 1.0), None);
     }
 
     #[test]
