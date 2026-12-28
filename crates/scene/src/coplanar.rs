@@ -2,9 +2,11 @@
 //! viewer draws them at one depth and they flicker.  The smaller material's faces are moved off the larger one's by a millimetre along their
 //! own normal, so that the same one is in front from every side it is seen.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
+use std::ops::Range;
 
 use p4k_formats::ivo::V3;
+use rayon::prelude::*;
 
 /// How far a face is moved off the one under it (metres).
 const LIFT_M: f64 = 1e-3;
@@ -28,14 +30,16 @@ pub struct Surface<'a> {
 /// needed. Without this a mesh of large faces (an asteroid kilometres across) took gigabytes for the cells alone.
 const MAX_SPAN: i64 = 2;
 
-/// A filed face: the axis and the distance of its plane, the size of its cells (`CELL_M` doubled so often), one of the cells,
-/// then the surface and the face in it. One sorted set of them all: a mesh has a plane of its own for nearly every face, and a
-/// table for each took a gigabyte.
-type Filed = (usize, i64, u32, i64, i64, u32, u32);
+/// The plane a face is filed in: the axis, the distance along it and the size of its cells (`CELL_M` doubled so often).
+type Plane = (usize, i64, u32);
+/// A face filed in one cell of its plane: the cell, then the face's number.
+type Filed = (i64, i64, u32);
 
-#[derive(Default)]
+/// The faces filed by plane and cell, built once: one sorted list of them all (a mesh has a plane of its own for nearly every
+/// face, and a table for each took a gigabyte) and where each plane's run of it is, so that a search can run on many threads.
 struct Grid {
-    filed: BTreeSet<Filed>,
+    filed: Vec<Filed>,
+    planes: HashMap<Plane, Range<usize>>,
     /// one bit for each cell size in use
     sizes: u64,
 }
@@ -49,29 +53,53 @@ fn coarseness(us: [i64; 2], vs: [i64; 2]) -> u32 {
 }
 
 impl Grid {
-    fn file(&mut self, (s, i): (usize, usize), f: &Face) {
-        let (a, d, us, vs) = cells(f);
-        let by = coarseness(us, vs);
-        self.sizes |= 1 << by;
-        for u in us[0] >> by..=us[1] >> by {
-            for v in vs[0] >> by..=vs[1] >> by {
-                self.filed.insert((a, d, by, u, v, s as u32, i as u32));
-            }
+    /// Files every face under its number in `faces`.
+    fn new(faces: &[Option<Face>]) -> Self {
+        let mut all: Vec<(Plane, Filed)> = faces
+            .par_iter()
+            .enumerate()
+            .flat_map_iter(|(n, f)| {
+                f.iter().flat_map(move |f| {
+                    let (a, d, us, vs) = cells(f);
+                    let by = coarseness(us, vs);
+                    (us[0] >> by..=us[1] >> by).flat_map(move |u| {
+                        (vs[0] >> by..=vs[1] >> by).map(move |v| ((a, d, by), (u, v, n as u32)))
+                    })
+                })
+            })
+            .collect();
+        all.par_sort_unstable();
+        let mut planes: HashMap<Plane, Range<usize>> = HashMap::new();
+        let mut sizes = 0;
+        for (at, (plane, _)) in all.iter().enumerate() {
+            planes.entry(*plane).or_insert(at..at).end = at + 1;
+            sizes |= 1 << plane.2;
+        }
+        Grid {
+            filed: all.into_iter().map(|(_, filed)| filed).collect(),
+            planes,
+            sizes,
         }
     }
 
-    /// Calls `with` for every filed face whose plane is filed next to this one's and whose cells meet its box (some more than
-    /// once). Only cells that hold something are gone through, however large the face is.
-    fn near(&self, f: &Face, mut with: impl FnMut((usize, usize))) {
+    /// Calls `with` for the number of every filed face whose plane is filed next to this one's and whose cells meet its box (some
+    /// more than once). Only cells that hold something are gone through, however large the face is.
+    fn near(&self, f: &Face, mut with: impl FnMut(usize)) {
         let (a, d, us, vs) = cells(f);
         for d in d.saturating_sub(1)..=d.saturating_add(1) {
             for by in (0..i64::BITS).filter(|by| self.sizes & (1 << by) != 0) {
+                let Some(run) = self.planes.get(&(a, d, by)) else {
+                    continue;
+                };
+                let run = &self.filed[run.clone()];
                 let (qu, qv) = ([us[0] >> by, us[1] >> by], [vs[0] >> by, vs[1] >> by]);
-                let from = (a, d, by, qu[0], qv[0], 0, 0);
-                let to = (a, d, by, qu[1], qv[1], u32::MAX, u32::MAX);
-                for &(.., v, s, i) in self.filed.range(from..=to) {
+                let from = run.partition_point(|&(u, v, _)| (u, v) < (qu[0], qv[0]));
+                for &(u, v, n) in &run[from..] {
+                    if (u, v) > (qu[1], qv[1]) {
+                        break;
+                    }
                     if (qv[0]..=qv[1]).contains(&v) {
-                        with((s as usize, i as usize));
+                        with(n as usize);
                     }
                 }
             }
@@ -152,8 +180,8 @@ fn cells(f: &Face) -> (usize, i64, [i64; 2], [i64; 2]) {
 
 /// Moves the faces that lie on another material's off it; the materials of the larger surface stay where they are.
 pub fn separate(surfaces: &mut [Surface]) {
-    let mut faces: Vec<Vec<Option<Face>>> = surfaces
-        .iter()
+    let faces: Vec<Vec<Option<Face>>> = surfaces
+        .par_iter_mut()
         .map(|s| {
             s.parts
                 .iter()
@@ -172,32 +200,49 @@ pub fn separate(surfaces: &mut [Surface]) {
         .collect();
     let mut order: Vec<usize> = (0..surfaces.len()).collect();
     order.sort_by(|&a, &b| area[b].total_cmp(&area[a]).then(a.cmp(&b)));
-    // the faces of the materials before this one
-    let mut grid = Grid::default();
+    // all faces in one list, material after material in that order, so that "before this one" is a lower number
+    let mut lengths: Vec<usize> = Vec::with_capacity(faces.len());
+    let mut start = vec![0; surfaces.len()];
+    let mut all: Vec<Option<Face>> = Vec::with_capacity(faces.iter().map(Vec::len).sum());
+    let mut faces: Vec<Option<Vec<Option<Face>>>> = faces.into_iter().map(Some).collect();
     for &s in &order {
-        for i in 0..faces[s].len() {
-            let Some(f) = &faces[s][i] else { continue };
-            let mut level = 0;
-            grid.near(f, |(t, j)| {
-                if let Some(under) = &faces[t][j] {
-                    if under.level >= level && overlap(f, under) {
-                        level = under.level + 1;
+        let list = faces[s].take().unwrap_or_default();
+        start[s] = all.len();
+        lengths.push(list.len());
+        all.extend(list);
+    }
+    let grid = Grid::new(&all);
+    let mut done = 0;
+    for length in lengths {
+        // the faces of one material do not lift each other, so they are looked at side by side
+        let levels: Vec<u32> = all[done..done + length]
+            .par_iter()
+            .map(|f| {
+                let Some(f) = f else { return 0 };
+                let mut level = 0;
+                grid.near(f, |n| {
+                    if n >= done {
+                        return;
                     }
-                }
-            });
-            if let Some(f) = &mut faces[s][i] {
+                    if let Some(under) = &all[n] {
+                        if under.level >= level && overlap(f, under) {
+                            level = under.level + 1;
+                        }
+                    }
+                });
+                level
+            })
+            .collect();
+        for (f, level) in all[done..done + length].iter_mut().zip(levels) {
+            if let Some(f) = f {
                 f.level = level;
             }
         }
-        for (i, f) in faces[s].iter().enumerate() {
-            if let Some(f) = f {
-                grid.file((s, i), f);
-            }
-        }
+        done += length;
     }
-    for (s, list) in surfaces.iter_mut().zip(&faces) {
-        let mut next = list.iter();
-        for (verts, tris) in &mut s.parts {
+    for (s, surface) in surfaces.iter_mut().enumerate() {
+        let mut next = all[start[s]..].iter();
+        for (verts, tris) in &mut surface.parts {
             // each vertex moves once, as far as the highest of its faces asks
             let mut lift: HashMap<u32, (u32, V3)> = HashMap::new();
             for t in tris.iter() {
@@ -288,13 +333,11 @@ mod tests {
             square(0.0, 9000.0, 0.0, false),
             square(1.0, 1.0, 0.0, false),
         ];
-        let mut grid = Grid::default();
-        for (s, (v, t)) in meshes.iter().enumerate() {
-            for (i, t) in t.iter().enumerate() {
-                grid.file((s, i), &face(t.map(|i| v[i as usize])).unwrap());
-            }
-        }
-        let filed = grid.filed.len();
+        let faces: Vec<Option<Face>> = meshes
+            .iter()
+            .flat_map(|(v, t)| t.iter().map(|t| face(t.map(|i| v[i as usize]))))
+            .collect();
+        let filed = Grid::new(&faces).filed.len();
         assert!(filed <= 4 * (MAX_SPAN * MAX_SPAN) as usize, "{filed}");
         // and a small face still finds the large one under it, and the large one the small one
         let z = heights(vec![
