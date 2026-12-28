@@ -77,6 +77,13 @@ const BUILT_IN_DISTANCE: u8 = 1;
 const BUILT_IN_MOST: u8 = 12;
 const RAMP_MOST: u32 = 2;
 const MAX_POINTS: usize = 256;
+const MAX_RTPCS: usize = 64;
+const RTPC_TYPE_MOST: u8 = 4;
+const RTPC_ACCUM_MOST: u8 = 6;
+const SCALING_MOST: u8 = 4;
+const INTERP_MOST: u32 = 9;
+const SILENT_DB: f32 = -96.0;
+const DB_PER_DECADE: f32 = 20.0;
 /// Where the node parameters start in the body of a sound and of a container.
 const SOUND_PARAMS: usize = 22;
 const CONTAINER_PARAMS: usize = 4;
@@ -158,6 +165,15 @@ pub struct Node {
     pub loops: Option<u32>,
     /// Its attenuation object, when it sets one.
     pub attenuation: Option<u32>,
+    /// What game parameters do to its volume.
+    pub volumes: Vec<VolumeCurve>,
+}
+
+/// The volume a game parameter gives, as linear gain by the parameter's value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VolumeCurve {
+    pub parameter: u32,
+    pub curve: Vec<Point>,
 }
 
 /// The property and ranged bundles at `at`: `(id, value)` and `(id, least, most)`, whole lists or nothing.
@@ -187,14 +203,17 @@ fn bundles(body: &[u8], at: usize) -> Bundles {
 }
 
 /// A node of `kind` with what the bundles of the node parameters at `start` say.
-fn node(body: &[u8], start: usize, kind: Kind) -> Node {
-    let mut out = Node { kind, shape: Shape::default(), least: Shape::default(), most: Shape::default(), loops: None, attenuation: None };
+fn node(body: &[u8], start: usize, kind: Kind, limit: usize) -> Node {
+    let mut out = Node { kind, shape: Shape::default(), least: Shape::default(), most: Shape::default(), loops: None, attenuation: None, volumes: Vec::new() };
     let Some(&effects) = body.get(start + 1) else {
         return out;
     };
     let effects = effects as usize;
     let list = if effects > 0 { 1 + EFFECT_BYTES * effects + 1 } else { 1 };
-    let (set, ranged) = bundles(body, start + 2 + list + AFTER_EFFECTS);
+    let at = start + 2 + list + AFTER_EFFECTS;
+    let (set, ranged) = bundles(body, at);
+    let after = at + 1 + PROP_BYTES * set.len() + 1 + RANGE_BYTES * ranged.len();
+    out.volumes = volume_curves(body.get(..limit).unwrap_or(body), after);
     let mut makeup = 0.0;
     for (id, value) in set {
         match id {
@@ -210,6 +229,69 @@ fn node(body: &[u8], start: usize, kind: Kind) -> Node {
         out.most.set(id, f32::from_bits(most));
     }
     out
+}
+
+/// The volume curves of the first parameter list that reads at or after `from`: the node's own, which stands after what
+/// its properties are followed by.  Each entry is {u32 parameter, u8 type, u8 accumulation, variable-length property id,
+/// u32 curve id, u8 scaling, u16 points, points}; property 0 is the voice volume.
+fn volume_curves(body: &[u8], from: usize) -> Vec<VolumeCurve> {
+    (from..body.len()).find_map(|at| rtpc_list(body, at)).unwrap_or_default()
+}
+
+/// The list at `at`, or None when no list of at least one entry reads there.
+fn rtpc_list(body: &[u8], mut at: usize) -> Option<Vec<VolumeCurve>> {
+    let count = u16_at(body, at).ok()? as usize;
+    if count == 0 || count > MAX_RTPCS {
+        return None;
+    }
+    at += 2;
+    let mut out = Vec::new();
+    for _ in 0..count {
+        let parameter = u32_at(body, at).ok().filter(|&p| p != 0)?;
+        let (ty, accum) = (*body.get(at + 4)?, *body.get(at + 5)?);
+        if ty > RTPC_TYPE_MOST || accum > RTPC_ACCUM_MOST {
+            return None;
+        }
+        at += RTPC_HEAD_BYTES;
+        let mut property = 0u32;
+        loop {
+            let byte = *body.get(at)?;
+            at += 1;
+            property = (property << 7) | u32::from(byte & !VAR_MORE);
+            if byte & VAR_MORE == 0 {
+                break;
+            }
+        }
+        let scaling = *body.get(at + RTPC_CURVE_BYTES - 1)?;
+        let points = u16_at(body, at + RTPC_CURVE_BYTES).ok()? as usize;
+        if scaling > SCALING_MOST || points == 0 || points > MAX_RTPCS {
+            return None;
+        }
+        at += RTPC_CURVE_BYTES + 2;
+        let mut curve = points_at(body, at, points)?;
+        at += POINT_BYTES * points;
+        if curve.iter().any(|p| p.interp > INTERP_MOST) || curve.windows(2).any(|w| w[0].at > w[1].at) {
+            return None;
+        }
+        if ty == RTPC_GAME_PARAMETER && property == u32::from(PROP_VOLUME) {
+            for point in &mut curve {
+                point.value = volume_gain(scaling, point.value);
+            }
+            out.push(VolumeCurve { parameter, curve });
+        }
+    }
+    Some(out)
+}
+
+/// A volume curve's value as linear gain: an offset from unity when the curve is so scaled, else dB.
+fn volume_gain(scaling: u8, value: f32) -> f32 {
+    if scaling == SCALING_DB {
+        (1.0 + value).max(0.0)
+    } else if value <= SILENT_DB {
+        0.0
+    } else {
+        10.0f32.powf(value / DB_PER_DECADE)
+    }
 }
 
 /// When a play action starts what it names.
@@ -442,6 +524,11 @@ fn layers_at(body: &[u8], mut at: usize, children: &HashSet<u32>) -> Option<Vec<
     (at + 1 == body.len()).then_some(out)
 }
 
+/// Where the child list of a layer container begins.
+fn layer_start(body: &[u8], children: &HashSet<u32>) -> Option<usize> {
+    (CONTAINER_PARAMS..body.len()).find(|&at| members(body, at, children).is_some_and(|(listed, _)| !listed.is_empty() && listed.len() == children.len()))
+}
+
 /// The crossfades of a layer container whose children are `children`; none for a tail that does not read.
 fn blends_of(body: &[u8], children: &HashSet<u32>) -> Vec<Blend> {
     let found = (CONTAINER_PARAMS..body.len()).find_map(|at| {
@@ -514,7 +601,12 @@ pub fn parse_nodes(objects: &[(u8, &[u8])], children: &HashMap<u32, HashSet<u32>
             }
             _ => continue,
         };
-        out.insert(u32_at(body, 0)?, node(body, params, kind));
+        // a layer container's layers have lists of their own after its children: the node's ends before them
+        let limit = match kind {
+            Kind::Layer { .. } => layer_start(body, children.get(&u32_at(body, 0)?).unwrap_or(&empty)).unwrap_or(body.len()),
+            _ => body.len(),
+        };
+        out.insert(u32_at(body, 0)?, node(body, params, kind, limit));
     }
     Ok(out)
 }
@@ -579,6 +671,24 @@ mod tests {
         let body = sound(5, PLUGIN_VORBIS, 2, 900, &[(PROP_VOLUME, (-6.0f32).to_bits()), (PROP_MAKEUP_GAIN, 8.0f32.to_bits())]);
         let nodes = parse_nodes(&[(T_SOUND, &body)], &HashMap::new()).unwrap();
         assert_eq!(nodes[&5].shape.volume, 2.0);
+    }
+
+    #[test]
+    fn a_game_parameter_turns_the_volume_by_its_curve() {
+        let mut body = sound(5, PLUGIN_VORBIS, 2, 900, &[]);
+        body.extend([7, 7, 7]);
+        body.extend(1u16.to_le_bytes());
+        body.extend(le(&[42]));
+        body.extend([RTPC_GAME_PARAMETER, 2, PROP_VOLUME]);
+        body.extend(le(&[43]));
+        body.push(SCALING_DB);
+        body.extend(2u16.to_le_bytes());
+        body.extend(le(&[0.0f32.to_bits(), (-1.0f32).to_bits(), 4, 1.0f32.to_bits(), 0.0f32.to_bits(), 4]));
+        let nodes = parse_nodes(&[(T_SOUND, &body)], &HashMap::new()).unwrap();
+        let [found] = nodes[&5].volumes.as_slice() else { panic!("{:?}", nodes[&5].volumes) };
+        assert_eq!((found.parameter, found.curve.iter().map(|p| p.value).collect::<Vec<_>>()), (42, vec![0.0, 1.0]));
+        assert_eq!(volume_gain(0, -200.0), 0.0);
+        assert!((volume_gain(0, -6.0) - 0.501).abs() < 0.001);
     }
 
     #[test]

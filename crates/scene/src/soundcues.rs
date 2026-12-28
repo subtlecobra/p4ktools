@@ -63,6 +63,9 @@ pub struct Blend {
     pub by: By,
     /// Linear gain by the value of `by`.
     pub curve: Vec<Point>,
+    /// A volume curve of an object rather than a crossfade of its layers.  Most of these go by parameters whose value only
+    /// the running game knows, and at their defaults many would silence what is heard: apply one only with a known value.
+    pub volume: bool,
 }
 
 impl Voice {
@@ -292,7 +295,7 @@ impl CueIndex {
     fn inherited(&self, id: u32, voice: Voice) -> Voice {
         let parents = std::iter::successors(self.parents.get(&id), |&p| self.parents.get(p)).take(MAX_DEPTH);
         // from the top down, so that the nearest attenuation is the one kept
-        parents.filter_map(|p| self.nodes.get(p)).collect::<Vec<_>>().iter().rev().fold(voice, |above, node| above.under(node))
+        parents.filter_map(|p| self.nodes.get(p)).collect::<Vec<_>>().iter().rev().fold(voice, |above, node| self.under(above, node))
     }
 
     fn by(&self, id: u32) -> By {
@@ -302,12 +305,21 @@ impl CueIndex {
         }
     }
 
+    /// `voice` with what `node` adds, the volumes game parameters give it among them.
+    fn under(&self, voice: Voice, node: &Node) -> Voice {
+        let mut out = voice.under(node);
+        // a parameter the settings do not hold is a misread; a curve flat at unity changes nothing
+        let turns = node.volumes.iter().filter(|v| self.parameters.contains_key(&v.parameter) && v.curve.iter().any(|p| p.value != 1.0));
+        out.blends.extend(turns.map(|v| Blend { by: self.by(v.parameter), curve: v.curve.clone(), volume: true }));
+        out
+    }
+
     fn walk(&self, id: u32, chosen: &HashMap<u32, u32>, above: &Voice, depth: usize, left: &mut usize) -> Option<Cue> {
         if depth > MAX_DEPTH || *left == 0 {
             return None;
         }
         let node: &Node = self.nodes.get(&id)?;
-        let here = above.clone().under(node);
+        let here = self.under(above.clone(), node);
         let children = self.children.get(&id).map_or(&[][..], Vec::as_slice);
         let each = |ids: &[u32], left: &mut usize| -> Vec<Cue> { ids.iter().filter_map(|&c| self.walk(c, chosen, &here, depth + 1, left)).collect() };
         match &node.kind {
@@ -341,7 +353,7 @@ impl CueIndex {
                     .iter()
                     .filter_map(|&child| {
                         let mut faded = here.clone();
-                        faded.blends.extend(blends.iter().filter(|b| b.child == child).map(|b| Blend { by: self.by(b.parameter), curve: b.curve.clone() }));
+                        faded.blends.extend(blends.iter().filter(|b| b.child == child).map(|b| Blend { by: self.by(b.parameter), curve: b.curve.clone(), volume: false }));
                         self.walk(child, chosen, &faded, depth + 1, left)
                     })
                     .collect();
