@@ -2776,9 +2776,10 @@ impl<'a> MatRegistry<'a> {
     /// instance wear) - 0.95 * COLOR0.a [VERTCOLORS]); instance wear = byte 0 of instance dword 2 / 255 (+ byte 2 *
     /// DamagePerObjectWear with USE_DAMAGE_MAP: not modelled).  With no WearMap and wear > 0 the mask depends on the engine's
     /// default texture: INFERRED white (mask 1, the material never wears), the viewer still uses wm = 0.5 there (unchanged, no
-    /// survey evidence).  Per-item default wear: writer not located, INFERRED 0 (the viewer's wear slider default).  HardSurface has
-    /// no DirtColor member: dirt colour comes only from the per-instance dirtColor, which the viewer does not have, so dirt stays
-    /// off.  Palette tints apply to each layer (base AND wear) with that layer's own PaletteTint (C: one LayerDefinition per
+    /// survey evidence).  A placed piece's instance wear is what its container files for it (`socpak::Entity::wear`, sent per instance);
+    /// an item's default wear is its own (`itemwear`).  HardSurface has no DirtColor member: dirt colour comes only from the
+    /// per-instance dirtColor, which the viewer does not have, so dirt stays off.
+    /// Palette tints apply to each layer (base AND wear) with that layer's own PaletteTint (C: one LayerDefinition per
     /// mtl layer, so a wear layer has its own palette index and flags).
     pub fn layered(&mut self, s: &Sub) -> Option<Value> {
         let shader = s.shader.as_str();

@@ -832,6 +832,9 @@ pub struct Entity {
     pub pal: Option<String>,
     /// view-distance ratio byte of render nodes and decals
     pub vdr: Option<u8>,
+    /// how worn the placed thing is (0..255 of the shaders' wear amount): a brush node's own byte (`brush_wear_at`), or the
+    /// `Wear` of an entity's `RenderProxy`, else of its geometry component
+    pub wear: u8,
     /// decal nodes: the u32 sortPriority at +0x84 (draw order of overlapping boxes, INFERRED) and the depth byte at +0x83 (`depth = b * 0.99 / 255 + 0.01`, sc-45 QDecal1;
     /// what the engine does with it is UNKNOWN, decals.md 6.3)
     pub decal_sort: u32,
@@ -915,6 +918,7 @@ fn entity_from_root(root: &Element, fallback_name: &str) -> Entity {
         audio: entity_audio(root),
         ui_style: entity_ui_style(root),
         ui_canvas: entity_ui_canvas(root),
+        wear: entity_wear(root),
         ..Default::default()
     }
 }
@@ -956,6 +960,37 @@ const NO_INDEX: u16 = 0xFFFF;
 const DECAL_STRIDE: usize = 0x88;
 const COMPOUND_STRIDE: usize = 0xBC;
 const NODE16_STRIDE: usize = 0xA4;
+
+/// Where a brush node of header `version` keeps its wear (the byte after it is its dirt, which the viewer cannot show: the
+/// colour of the dirt is not placed with it).  EMPIRICAL (118,000 brush nodes of the Pyro containers): the byte is 0x80 by
+/// default in versions 13 and 14 and takes hand-set values (0.2..1.0); the entity documents name the same pair `Wear` and
+/// `Dirt`.  That it is what the engine hands the shader as the instance's wear is INFERRED (the writer was not located).
+/// Versions 8..11 were not seen, so none is read from them.
+fn brush_wear_at(version: u32) -> Option<usize> {
+    match version {
+        12..=14 => Some(0xAE),
+        15 => Some(0xB0),
+        _ => None,
+    }
+}
+
+/// The `Wear` of a placed entity (0..1) as the byte the shaders take: of its `RenderProxy`, else of the geometry it places.
+fn entity_wear(root: &Element) -> u8 {
+    let of = |el: &Element| fl(el, WEAR_ATTR).filter(|w| *w > 0.0);
+    root.find(RENDER_PROXY)
+        .and_then(of)
+        .or_else(|| {
+            let geom = root.find(PROPERTIES)?.find(GEOMETRY_RESOURCE)?;
+            of(geom.find(GEOMETRY)?.find(GEOMETRY)?)
+        })
+        .map_or(0, |w| (w.min(1.0) * f64::from(u8::MAX)).round() as u8)
+}
+
+const WEAR_ATTR: &str = "Wear";
+const RENDER_PROXY: &str = "RenderProxy";
+const PROPERTIES: &str = "PropertiesDataCore";
+const GEOMETRY_RESOURCE: &str = "EntityGeometryResource";
+const GEOMETRY: &str = "Geometry";
 
 /// Brush node size by header version (the engine's loader hard-codes the sizes).
 fn brush_stride(version: u32) -> Option<usize> {
@@ -1178,6 +1213,10 @@ pub fn read_render_nodes(chunk: &[u8]) -> (Vec<Entity>, Vec<String>) {
                             None
                         },
                         vdr: Some(u8_at(chunk, pos + 0x3E)?),
+                        wear: match brush_wear_at(version) {
+                            Some(at) => u8_at(chunk, pos + at)?,
+                            None => 0,
+                        },
                         ..Default::default()
                     });
                 }
@@ -1655,6 +1694,42 @@ mod tests {
         assert_eq!((e.decal_sort, e.decal_depth, e.vdr), (16, 126, Some(77)));
         assert_eq!(e.decal.as_deref(), Some("Data/Materials/Decals/x.mtl"));
         assert_eq!((e.matrix[0], e.matrix[3]), (2.0, 5.0));
+    }
+
+    #[test]
+    fn a_brush_node_gives_its_wear() {
+        for (version, at) in [(14u32, 0xAE), (15, 0xB0)] {
+            let stride = brush_stride(version).unwrap();
+            let mut c: Vec<u8> = vec![];
+            c.extend(0u32.to_le_bytes()); // N1 legacy entries
+            c.extend(1u32.to_le_bytes()); // one geometry path
+            let mut path = b"objects/pipe.cgf".to_vec();
+            path.resize(256, 0);
+            c.extend(&path);
+            c.extend(0u32.to_le_bytes()); // no material, no palette
+            let mut hdr = vec![0u8; 0x20];
+            hdr[0..4].copy_from_slice(&version.to_le_bytes());
+            hdr[28..32].copy_from_slice(&(stride as u32).to_le_bytes());
+            c.extend(&hdr);
+            let mut n = vec![0u8; stride];
+            n[0..4].copy_from_slice(&NODE_BRUSH.to_le_bytes());
+            n[at] = 168;
+            n[at + 1] = 255; // the dirt beside it is not the wear
+            c.extend(&n);
+            let (ents, notes) = read_render_nodes(&c);
+            assert!(notes.is_empty(), "{:?}", notes);
+            assert_eq!(ents.len(), 1);
+            assert_eq!(ents[0].wear, 168, "version {version}");
+        }
+    }
+
+    #[test]
+    fn a_placed_entity_gives_its_wear() {
+        let of = |xml: &str| entity_from_root(&plainxml::parse(xml.as_bytes()).unwrap(), "x").wear;
+        assert_eq!(of(r#"<Entity><RenderProxy Wear="0.6"/></Entity>"#), 153);
+        assert_eq!(of(r#"<Entity><PropertiesDataCore><EntityGeometryResource><Geometry><Geometry Wear="1"/></Geometry></EntityGeometryResource></PropertiesDataCore></Entity>"#), 255);
+        assert_eq!(of(r#"<Entity><RenderProxy Wear="0"/></Entity>"#), 0);
+        assert_eq!(of("<Entity/>"), 0);
     }
 
     #[test]

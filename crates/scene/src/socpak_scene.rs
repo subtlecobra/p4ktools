@@ -95,6 +95,8 @@ pub struct Instance {
     pub mtl: Option<String>,
     /// per-node tint palette path
     pub pal: Option<String>,
+    /// how worn the placed thing is (`socpak::Entity::wear`)
+    pub wear: u8,
     pub ride: Option<Ride>,
     /// the interaction tag (doors, seats, turrets, panels), only with a catalog
     pub tag: Option<Tag>,
@@ -698,6 +700,7 @@ pub fn collect_instances_cat(
             matrix: m,
             mtl: en.mtl.clone(),
             pal: en.pal.clone(),
+            wear: en.wear,
             ride,
             tag,
             canvas,
@@ -769,6 +772,7 @@ fn place_loadout(
             matrix: compose(m, &x.matrix),
             mtl: None,
             pal: None,
+            wear: 0,
             ride: None,
             tag: None,
             canvas,
@@ -1105,6 +1109,7 @@ mod tests {
             matrix: IDENT,
             mtl: None,
             pal: None,
+            wear: 0,
             ride: None,
             tag: None,
             canvas: None,

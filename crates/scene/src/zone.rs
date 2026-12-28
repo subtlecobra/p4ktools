@@ -5,7 +5,8 @@
 //! then serves, on demand and byte-compatibly with the viewer's `/zonedata/<file>?k=...` feed:
 //!
 //! * `info()`          JSON: geometries (name, sphere, LOD ids), bbox, notes, decal table, palettes ...;
-//! * `instances()`     binary: u32 N, u32 gid[N], f32 mat[N][12] (row-major 3x4), u8 palette slot[N], u8 depth rank[N]; sorted by gid;
+//! * `instances()`     binary: u32 N, u32 gid[N], f32 mat[N][12] (row-major 3x4), then a byte each of palette slot (low), depth rank,
+//!   palette slot (high) and wear; sorted by gid;
 //! * `geometry(gid)`   binary mesh of one geometry (render parts only, merged by material), with the stored tangent frame;
 //! * `collision(gid)`  binary collision / proxy meshes of a geometry (built together with its render mesh);
 //! * `texture(...)`    raw BC mips or a PNG (`texserve`);
@@ -610,6 +611,8 @@ struct Rec {
     m: Mat,
     mtl: Option<String>,
     pal: Option<String>,
+    /// how worn the placed thing is (`socpak::Entity::wear`)
+    wear: u8,
     /// the interaction tag (door / seat / turret / panel), only with a catalog
     tag: Option<Tag>,
     /// the entity class when its screen shows a canvas of its own (`Instance::canvas`)
@@ -767,6 +770,7 @@ fn place_cars(
                 m: r.matrix,
                 mtl: r.mtl,
                 pal: r.pal,
+                wear: r.wear,
                 tag: r.tag,
                 canvas: r.canvas,
                 car: Some(id),
@@ -864,7 +868,7 @@ fn builds_for(bytes: u64) -> &'static Budget {
     }
 }
 
-const SNAP_MAGIC: &[u8; 4] = b"ZSN5";
+const SNAP_MAGIC: &[u8; 4] = b"ZSN6";
 
 pub struct Zone<'a> {
     p4k: &'a P4k,
@@ -1699,6 +1703,7 @@ impl<'a> Zone<'a> {
             m: i.matrix,
             mtl: i.mtl,
             pal: i.pal,
+            wear: i.wear,
             tag: i.tag,
             canvas: i.canvas,
             car: None,
@@ -1846,6 +1851,7 @@ impl<'a> Zone<'a> {
                             m: x.matrix,
                             mtl: x.mtl.clone(),
                             pal: x.pal.clone().filter(|p| !p.is_empty()),
+                            wear: 0,
                             tag: None,
                             canvas: None,
                             car: None,
@@ -1920,6 +1926,7 @@ impl<'a> Zone<'a> {
                         m: IDENT,
                         mtl: spec.livery.as_ref().and_then(|l| l.material.clone()),
                         pal: ship_pal.clone(),
+                        wear: 0,
                         tag: None,
                         canvas: None,
                         car: None,
@@ -1977,6 +1984,7 @@ impl<'a> Zone<'a> {
                         m: x.matrix,
                         mtl: x.mtl.clone(),
                         pal: ipal,
+                        wear: 0,
                         tag,
                         canvas: None,
                         car: None,
@@ -2410,6 +2418,7 @@ impl<'a> Zone<'a> {
             Vec::with_capacity(total * 48),
             Vec::with_capacity(total),
         );
+        let mut wears: Vec<u8> = Vec::with_capacity(total);
         let mut n_inst = 0usize;
         // the geometry and matrix of every instance, for its depth rank
         let mut placed: Vec<(usize, [f64; 12])> = Vec::with_capacity(total);
@@ -2549,6 +2558,7 @@ impl<'a> Zone<'a> {
                                 .copied()
                                 .unwrap_or(0) as u16,
                         );
+                        wears.push(r.wear);
                         placed.push((gid, r.m));
                         n_inst += 1;
                     }
@@ -2669,6 +2679,7 @@ impl<'a> Zone<'a> {
         inst.extend(tierank::ranks(&boxes));
         // + the palette slot's high byte per instance, after the ranks so that the blocks before it stay where they were
         inst.extend(pals.iter().map(|p| p.to_le_bytes()[1]));
+        inst.extend(wears); // + how worn each one is, last for the same reason
         st.mark("depth ranks");
         st.mark("spheres into the table, bounding box");
         let mut palettes: Vec<(&str, usize)> = stats
@@ -2845,7 +2856,8 @@ impl<'a> Zone<'a> {
         &self.info
     }
 
-    /// Binary: u32 N, u32 gid[N], f32 mat[N][12] (row-major 3x4), u8 palette slot[N], u8 depth rank[N] (`tierank`); sorted by gid.
+    /// Binary: u32 N, u32 gid[N], f32 mat[N][12] (row-major 3x4), u8 palette slot[N] (low byte), u8 depth rank[N] (`tierank`),
+    /// u8 palette slot[N] (high byte), u8 wear[N] (`socpak::Entity::wear`); sorted by gid.
     pub fn instances(&self) -> &[u8] {
         &self.inst
     }
