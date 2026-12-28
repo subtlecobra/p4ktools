@@ -211,6 +211,11 @@ fn drawn(p: &Params, textures: &mut Textures) -> Map<String, Value> {
     put("round", json!(get("EmissionRoundness").and_then(bare).and_then(number).unwrap_or(0.0)));
     put("outward", json!(yes("EmitOffsetDir") || yes("VelDirFromShape")));
     put("angle", val("EmitAngle", 0.0));
+    // the way particles leave, turned from the emitter's own (degrees); libraries spell it two ways
+    let turn = vector(get("EmissionRotation").or_else(|| get("EmissionAngle")), [0.0; 3]);
+    if turn != [0.0; 3] {
+        put("turn", json!(turn));
+    }
     put("spread", val("VerticalSpread", 0.0));
     put("focus", val("FocusAngle", 0.0));
     put("angles", json!(vector(get("InitAngles"), [0.0; 3])));
@@ -655,6 +660,12 @@ mod tests {
     fn an_emitter_says_whether_it_takes_shadows() {
         let says = |v: &str| drawn(&[("ReceiveShadows".to_owned(), v.to_owned())].into_iter().collect(), &mut Textures::default()).get("receive").cloned();
         assert_eq!((says("true"), says("false")), (Some(json!(true)), None));
+    }
+
+    #[test]
+    fn an_emitters_turn_is_given_by_either_name() {
+        let turn = |k: &str| drawn(&[(k.to_owned(), "x=-180,y=9.5".to_owned())].into_iter().collect(), &mut Textures::default()).get("turn").cloned();
+        assert_eq!((turn("EmissionRotation"), turn("EmissionAngle"), turn("InitAngles")), (Some(json!([-180.0, 9.5, 0.0])), Some(json!([-180.0, 9.5, 0.0])), None));
     }
 
     #[test]
