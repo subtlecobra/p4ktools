@@ -564,7 +564,7 @@ pub fn fuel_shares(d: &Dcb, tanks: &[(String, Option<u32>)]) -> [Option<f64>; 2]
 }
 
 /// The palette of a maker's cockpit displays, and the style it comes from: the plain one for a maker with none.
-fn maker_palette(d: &Dcb, maker: &str) -> (HashMap<&'static str, Rgba>, String) {
+pub(crate) fn maker_palette(d: &Dcb, maker: &str) -> (HashMap<&'static str, Rgba>, String) {
     let own = style_of(d, maker).unwrap_or_else(|| format!("S_{maker}_HUD"));
     let pal = palette(d, &format!("{STYLE_PREFIX}{own}"));
     if !pal.is_empty() {
@@ -572,13 +572,6 @@ fn maker_palette(d: &Dcb, maker: &str) -> (HashMap<&'static str, Rgba>, String) 
     }
     let pal = palette(d, &format!("{STYLE_PREFIX}{PLAIN_STYLE}"));
     (pal, PLAIN_STYLE.to_string())
-}
-
-/// The colours of the displays of a ship's maker, by the game's palette names (`Base`, `Critical`, `MissionObjectives`
-/// and the rest); the maker is the start of the ship's class name.
-pub fn ship_palette(d: &Dcb, ship_class: &str) -> HashMap<&'static str, Rgba> {
-    let maker = ship_class.split('_').next().unwrap_or_default();
-    maker_palette(d, maker).0
 }
 
 /// The rows of the configuration page: the settings' names, with no position for their switches.
@@ -813,6 +806,7 @@ fn annunciator_json(
         aspect,
         library_rows: false,
         inventory: false,
+        svg_fills: false,
     };
     let mut widgets = flatten(&ctx, content);
     light_annunciators(&mut widgets, pips);
@@ -892,6 +886,7 @@ pub fn mfd_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json>
         aspect: f64::from(aspect) / 100.0,
         library_rows: false,
         inventory: false,
+        svg_fills: false,
     };
     let mut widgets = flatten(&ctx, content);
     for w in widgets.iter_mut().filter(|w| w["name"] == FUEL_BOX) {

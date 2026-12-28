@@ -5,6 +5,7 @@ pub mod atl;
 pub mod bbcanvas;
 pub mod bbchat;
 pub mod bbflat;
+pub mod bbflight;
 pub mod bbhud;
 pub mod bbinventory;
 pub mod bbmfd;

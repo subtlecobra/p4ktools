@@ -848,6 +848,7 @@ pub fn screen_json(
         aspect: 1.0,
         library_rows: true,
         inventory: true,
+        svg_fills: false,
     };
     let mut widgets = flatten(&ctx, root);
     let texts = detail.map(|detail| DetailTexts::of(d, detail, loc));

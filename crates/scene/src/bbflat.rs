@@ -160,6 +160,9 @@ pub struct Ctx<'a> {
     /// The inventory screen's ways: a button of the game's style kits is given the label it is authored with, and what was last
     /// changed was changed long enough ago for what waits on that to show.
     pub inventory: bool,
+    /// Whether a plain box draws the vector picture of its fill (`svgFill`): the art of the ship's flight display (its bars,
+    /// diagrams and boxes).  The other screens do not ask for it.
+    pub svg_fills: bool,
 }
 
 /// What the bindings of one canvas read: the parameters its canvas widget hands down, and the namespace its own variables are
@@ -1206,6 +1209,16 @@ fn looks_of(ctx: &Ctx, w: &Value, fields: &Fields, o: &mut Map<String, Json>) {
     }
 }
 
+/// The widgets that draw a picture.
+const PICTURE_KINDS: [&str; 3] = ["WidgetCustomShape", "WidgetIcon", "WidgetImage"];
+
+/// Whether a plain box's fill names a vector picture it draws as a shape.
+fn fills_with_picture(w: &Value) -> bool {
+    w.get("svgFill").is_some_and(|s| {
+        !text(s.get("svgPath")).is_empty() && flag(s.get("renderShape"), true)
+    })
+}
+
 /// A widget leaned away from the screen (the rings under the contact lens's statuses) is drawn as short as it is seen.  INFERRED:
 /// without perspective, about its pivot.
 fn foreshorten(w: &Value, o: &mut Map<String, Json>) {
@@ -1891,7 +1904,7 @@ fn widget(
                 o.insert("size".into(), json!(px * scale));
             }
         }
-        "WidgetCustomShape" | "WidgetIcon" | "WidgetImage" => {
+        k if PICTURE_KINDS.contains(&k) || (ctx.svg_fills && k == "DisplayWidget" && fills_with_picture(w)) => {
             // a custom shape names its picture itself, other widgets in their fill
             let svg_fill = if text(w.get("svgPath")).is_empty() {
                 w.get("svgFill")
@@ -2333,6 +2346,7 @@ mod tests {
             looks: false,
             library_rows: false,
             inventory: false,
+            svg_fills: false,
         };
         let sc = Scope {
             params: &[],
@@ -2393,6 +2407,7 @@ mod tests {
             looks: false,
             library_rows: false,
             inventory: false,
+            svg_fills: false,
         };
         let scene = [clone, target];
         let tree = Tree {
@@ -2428,6 +2443,7 @@ mod tests {
             looks: true,
             library_rows: false,
             inventory: false,
+            svg_fills: false,
         };
         let second = obj(
             "BuildingBlocks_StyleSelectorConditionCount",
@@ -2461,6 +2477,7 @@ mod tests {
             looks: true,
             library_rows: false,
             inventory: false,
+            svg_fills: false,
         };
         let node = obj(
             "BuildingBlocks_BindingsNumberFromIntegerSwitch",
@@ -2504,6 +2521,7 @@ mod tests {
             looks: false,
             library_rows: false,
             inventory: false,
+            svg_fills: false,
         };
         let frame = |at: f64, field: &str, value: Value| {
             let key = if field == "FillColor" {

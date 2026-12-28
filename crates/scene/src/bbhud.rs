@@ -762,6 +762,7 @@ pub fn hud_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json>
         // the heading tape places its marks by `PosY`
         library_rows: true,
         inventory: false,
+        svg_fills: false,
     };
     let mut widgets = lay_out(&ctx, look.layout, drawn)?;
     fit_held_panel(&mut widgets);

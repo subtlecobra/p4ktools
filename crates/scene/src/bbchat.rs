@@ -223,6 +223,7 @@ pub fn chat_json(d: &Dcb, window: &Window, loc: TextOf, fonts: &[Font]) -> Optio
         aspect: 1.0,
         library_rows: true,
         inventory: false,
+        svg_fills: false,
     };
     let mut widgets = window_only(flatten(&ctx, root));
     for w in &mut widgets {
