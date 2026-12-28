@@ -17,7 +17,7 @@
 //! The engine rules the heuristics rest on are CONFIRMED against the engine's carriage placement for the initial placement only (see
 //! `spline_point`); a survey of the stops keeps the door-alignment heuristic (`EXACT_RULE` false).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use p4k::P4k;
@@ -734,12 +734,32 @@ pub fn localise_labels(p4k: &P4k, plans: &mut [Plan]) {
     if keys.is_empty() {
         return;
     }
-    let Some(ent) = p4k.get("Data/Localization/english/global.ini") else {
-        return;
-    };
-    let Ok(raw) = p4k.read(ent) else { return };
-    let raw = raw.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(&raw);
+    let wanted = keys.iter().map(|(k, ..)| k.clone()).collect();
+    let texts = ini_texts(p4k, ENGLISH_INI, &wanted);
+    for (key, pi, si) in &keys {
+        if let Some(v) = texts.get(key) {
+            plans[*pi].stops[*si].label.clone_from(v);
+        }
+    }
+}
+
+pub(crate) const ENGLISH_INI: &str = "Data/Localization/english/global.ini";
+/// The Spanish texts: Spain's, else Latin America's.
+pub(crate) const SPANISH_INIS: [&str; 2] = [
+    "Data/Localization/spanish_(spain)/global.ini",
+    "Data/Localization/spanish_(latin_america)/global.ini",
+];
+
+/// The texts a `global.ini` of the archive has for `wanted` (lowercase keys); empty without the file.
+pub(crate) fn ini_texts(p4k: &P4k, path: &str, wanted: &HashSet<String>) -> HashMap<String, String> {
+    let raw = p4k.get(path).and_then(|e| p4k.read(e).ok());
+    raw.map_or_else(HashMap::new, |raw| parse_ini(&raw, wanted))
+}
+
+fn parse_ini(raw: &[u8], wanted: &HashSet<String>) -> HashMap<String, String> {
+    let raw = raw.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(raw);
     let text = String::from_utf8_lossy(raw);
+    let mut out = HashMap::new();
     // str.splitlines(): \n \r\n \r \x0b \x0c \x1c \x1d \x1e \x85
     for line in text.split([
         '\n', '\r', '\u{0b}', '\u{0c}', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2028}',
@@ -748,17 +768,15 @@ pub fn localise_labels(p4k: &P4k, plans: &mut [Plan]) {
         let Some((k, v)) = line.split_once('=') else {
             continue;
         };
+        // some keys end in a plural marker (`key,P=text`)
         let k = k.trim().to_lowercase();
+        let k = k.strip_suffix(",p").unwrap_or(&k);
         let v = v.trim();
-        if v.is_empty() {
-            continue;
-        }
-        for (key, pi, si) in &keys {
-            if *key == k {
-                plans[*pi].stops[*si].label = v.replace("\\n", " ");
-            }
+        if !v.is_empty() && wanted.contains(k) {
+            out.insert(k.to_string(), v.replace("\\n", " "));
         }
     }
+    out
 }
 
 /// The interior panel position (car-local), the fallback when the car container has none.
@@ -823,6 +841,16 @@ pub fn car_box(volumes: &[(Value, Mat)], stop: &Mat) -> Option<[V3; 2]> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_the_wanted_texts_are_read_with_or_without_the_plural_marker() {
+        let wanted = ["a_key".to_string(), "b_key".to_string()].into();
+        let ini = "\u{feff}A_Key=One\\ntwo\nb_key,P=Three\nc_key=Four\n";
+        let got = super::parse_ini(ini.as_bytes(), &wanted);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got["a_key"], "One two");
+        assert_eq!(got["b_key"], "Three");
+    }
+
     use super::*;
     use p4k_formats::socpak::IDENT;
 

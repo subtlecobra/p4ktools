@@ -619,9 +619,10 @@ pub fn volume_info(root: &Element) -> Option<Value> {
                 None
             }
         }
-        "Room" | "ActionArea" => Some(
-            json!({"kind": if cls == "Room" { "room" } else { "actionarea" }, "radius": fl_or(root, "Radius", 0.0)}),
-        ),
+        // CONFIRMED on the records: a room the game's map names carries the localisation key of its name (`@...`).
+        "Room" => Some(json!({"kind": "room", "radius": fl_or(root, "Radius", 0.0),
+            "name": find_desc(root, "EntityComponentRoom").and_then(|c| c.get("roomName")).filter(|n| n.starts_with('@'))})),
+        "ActionArea" => Some(json!({"kind": "actionarea", "radius": fl_or(root, "Radius", 0.0)})),
         "FogVolume" => {
             // EMPIRICAL: FogVolumeComponentParams/size is the FULL extent; volumeType is unknown, every fog volume is a box.
             let size =
@@ -1559,6 +1560,18 @@ pub fn merge_declared_children(ents: &mut Vec<Entity>, kids: Vec<Entity>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_room_gives_the_key_of_its_name_when_the_game_names_it() {
+        let room = |name: &str| {
+            let xml = format!(
+                r#"<Entity EntityClass="Room" Radius="4"><EntityComponentRoom roomName="{name}"/></Entity>"#
+            );
+            volume_info(&plainxml::parse(xml.as_bytes()).unwrap()).unwrap()
+        };
+        assert_eq!(room("@a_room")["name"], "@a_room");
+        assert!(room("")["name"].is_null());
+    }
 
     #[test]
     fn a_water_volume_gives_its_surface_outline_and_depth() {

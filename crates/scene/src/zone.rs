@@ -1019,10 +1019,31 @@ impl Grades {
     }
 }
 
+/// The names of rooms as the game's map writes them: where each is, and its English and Spanish text; a key without text is left out.
+fn room_labels(p4k: &P4k, named: &[(String, [Value; 3])]) -> Vec<Value> {
+    if named.is_empty() {
+        return vec![];
+    }
+    let wanted = named.iter().map(|(k, _)| k.clone()).collect();
+    let en = elevator::ini_texts(p4k, elevator::ENGLISH_INI, &wanted);
+    let es = elevator::SPANISH_INIS
+        .iter()
+        .map(|p| elevator::ini_texts(p4k, p, &wanted))
+        .find(|t| !t.is_empty())
+        .unwrap_or_default();
+    named
+        .iter()
+        .filter_map(|(k, at)| {
+            let en = en.get(k)?;
+            Some(json!({"at": at, "en": en, "es": es.get(k).unwrap_or(en)}))
+        })
+        .collect()
+}
+
 /// AreaBox boxes (12 floats each: the matrix taking the unit cube [-1, 1]^3 to the world box), Room spheres (the matrix taking the
 /// unit sphere to the entity's bounding Radius) and AreaShape prisms (world-space line segments).  See `socpak::volume_info` for what
 /// each class stores and what is guessed.
-fn compile_volumes(stats: &Stats) -> VolOut {
+fn compile_volumes(p4k: &P4k, stats: &Stats) -> VolOut {
     let (mut boxes, mut rooms, mut shapes, mut nshapes) = (vec![], vec![], vec![], 0usize);
     let mut fogp: Vec<Value> = vec![];
     let (mut fogs, mut actions, mut navs, mut markers, mut nnavs) =
@@ -1066,6 +1087,8 @@ fn compile_volumes(stats: &Stats) -> VolOut {
     };
     let mut water = vec![];
     let mut grades = Grades::default();
+    // the rooms the game names: (localisation key without its `@`, lowercase; where)
+    let mut named: Vec<(String, [Value; 3])> = vec![];
     for (vol, m) in &stats.volumes {
         grades.add(vol, m);
         match vol["kind"].as_str().unwrap_or("") {
@@ -1087,6 +1110,9 @@ fn compile_volumes(stats: &Stats) -> VolOut {
                 boxes.push(rm5(&compose(m, &compose(&m12(&vol["local"]), &unit))));
             }
             "room" => {
+                if let Some(key) = vol["name"].as_str().and_then(|n| n.strip_prefix('@')) {
+                    named.push((key.to_lowercase(), [r4(m[3]), r4(m[7]), r4(m[11])]));
+                }
                 let r = vol["radius"].as_f64().unwrap_or(0.0);
                 if r > 0.0 {
                     rooms.push(radius_row(r, m));
@@ -1240,7 +1266,8 @@ fn compile_volumes(stats: &Stats) -> VolOut {
     for x in &markers {
         mk.add(x["c"].as_str().unwrap_or(""));
     }
-    let json = serde_json::to_vec(&json!({"boxes": boxes, "rooms": rooms, "shapes": shapes, "lightboxes": lboxes, "fogs": fogs, "fogp": fogp,
+    let labels = room_labels(p4k, &named);
+    let json = serde_json::to_vec(&json!({"labels": labels, "boxes": boxes, "rooms": rooms, "shapes": shapes, "lightboxes": lboxes, "fogs": fogs, "fogp": fogp,
         "actions": actions, "navs": navs, "markers": markers, "rconns": rconns, "ledges": ledges,
         "covers": covers, "dboxes": dboxes, "splines": splines}))
     .unwrap();
@@ -2529,7 +2556,7 @@ impl<'a> Zone<'a> {
                 st.mark("instance buffer");
                 (decals, decal_table, decal_skipped) = compile_decals(&stats, &mut registry);
                 st.mark("decals");
-                let mut volumes = compile_volumes(&stats);
+                let mut volumes = compile_volumes(p4k, &stats);
                 for w in &mut volumes.water {
                     let material = w["material"].as_str().unwrap_or("").to_string();
                     if let Some(look) = registry.water_look(&material) {
