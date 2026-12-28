@@ -163,7 +163,7 @@ pub fn grips_of(data: &Value) -> Option<Vec<Grip>> {
     }
     let grips: Vec<Grip> = list
         .iter()
-        .filter(|x| matches!(s(g(x, "canBeUsedBy")), "Player" | "All" | "1" | "2"))
+        .filter(|x| player_may(x))
         .map(|x| Grip {
             hand: match s(g(x, "handMode")) {
                 "LeftHand" | "0" => "left",
@@ -174,6 +174,45 @@ pub fn grips_of(data: &Value) -> Option<Vec<Grip>> {
         })
         .collect();
     Some(grips)
+}
+
+/// How the arms hold a thing carried by hand: the parameters the game's Mannequin picks its carry animations by.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CarryAnim {
+    /// `animationParameters.motionBase`: `2h`, `1hr` or `1hl`.
+    pub base: String,
+    /// `animationParameters.handTag`, a tag of the animation tables of its own (`HelmetCarryable`); empty for most things.
+    pub tag: String,
+    /// `carryParameters.width`: the parameter `GripWidth` of the two-hand carry blend spaces.
+    pub width: f64,
+    /// `handGrip.gripShapeParameters`: the finger pose family (`gs_flat`, `gs_cylinder`, ...) and its dimension.
+    pub shape: String,
+    pub dimension: f64,
+}
+
+/// The carry animation of an item record, from its first Player-usable grip (the one the engine takes, see [`grips_of`]);
+/// None when it has no such grip or the grip names no motion base (weapons: their own grip tags say how they are held).
+pub fn anim_of(data: &Value) -> Option<CarryAnim> {
+    let list = arr(g(g(comp(data, "SEntityComponentCarryableParams"), "gripData"), "grips"));
+    let grip = list.iter().find(|x| truthy(x) && player_may(x))?;
+    let params = g(grip, "animationParameters");
+    let text = |v: &Value| if truthy(v) { s(v).to_owned() } else { String::new() };
+    let base = text(g(params, "motionBase"));
+    if base.is_empty() {
+        return None;
+    }
+    let shape = g(g(grip, "handGrip"), "gripShapeParameters");
+    Some(CarryAnim {
+        base,
+        tag: text(g(params, "handTag")),
+        width: f(g(g(grip, "carryParameters"), "width")),
+        shape: text(g(shape, "gripShape")),
+        dimension: f(g(shape, "dimension")),
+    })
+}
+
+fn player_may(grip: &Value) -> bool {
+    matches!(s(g(grip, "canBeUsedBy")), "Player" | "All" | "1" | "2")
 }
 
 /// Hands an item needs from its grips: 2 when the first Player-usable grip has an off-hand grip, else 1 (see [`grips_of`]); None without grips.
@@ -265,6 +304,16 @@ mod tests {
         assert_eq!(h["hands"], 1);
         assert_eq!(h["grips"].as_array().unwrap().len(), 1);
         assert_eq!(h["grips"][0]["hand"], "either");
+    }
+
+    #[test]
+    fn the_carry_animation_is_the_first_player_grips() {
+        let grip = |used: &str, base: &str, width: f64| json!({"canBeUsedBy": used, "animationParameters": {"motionBase": base, "handTag": ""},
+            "carryParameters": {"width": width}, "handGrip": {"gripShapeParameters": {"gripShape": "gs_flat", "dimension": 8.0}}});
+        let found = anim_of(&synth(json!([grip("AI", "1hr", 0.0), grip("All", "2h", 4.5), grip("All", "1hl", 0.0)]))).unwrap();
+        assert_eq!((found.base.as_str(), found.width, found.shape.as_str(), found.dimension), ("2h", 4.5, "gs_flat", 8.0));
+        assert!(anim_of(&synth(json!([{"canBeUsedBy": "All"}]))).is_none());
+        assert!(anim_of(&synth(json!([]))).is_none());
     }
 
     #[test]
