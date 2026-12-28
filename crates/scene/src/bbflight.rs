@@ -24,6 +24,16 @@ use serde_json::{json, Value as Json};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+/// The key of the pictures of the ship's radar: not a canvas to paint, but its art and font for a caller that draws the
+/// radar (the game's is a hologram of textured meshes).
+pub const RADAR_KEY: &str = "flight.radar";
+/// The radar's disc, its sweep and the sheet of its heading numbers and contact mark, in the order of their widgets.
+/// CONFIRMED: the textures of the `ui_r_*radarmapscreen_*` materials and of the ship's radial grid.
+const RADAR_TEXTURES: [&str; 3] = [
+    "ui/textures/ships/hud/radar_radial_grid_blur_1.tif",
+    "ui/textures/r_radarmapscreen/3d_object_textures/r_radarmapscreen_idle_animation.tif",
+    "ui/textures/r_radarmapscreen/3d_object_textures/r_radarmapscreen_coordinates_novalue.tif",
+];
 /// The start of the key of a flight display.
 pub const KEY_PREFIX: &str = "flight.";
 const LAYOUT: &str = "BuildingBlocks_Canvas.H_HUD_Vehicle_Ports";
@@ -138,7 +148,7 @@ const HEADING: (&str, &str, &str) = ("Canvas_Compass", "text_Label", "heading");
 const TEXT_SIZE: f64 = 36.0;
 /// Letters and signs the caller's texts may hold, so that their glyphs come with the picture.
 const CALLER_LETTERS: &str =
-    "0123456789 .,-+%:/?!'\"()_#&ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyzÁÉÍÓÚÑÜáéíóúñü";
+    "0123456789 .,-+%:/?!°'\"()_#&ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyzÁÉÍÓÚÑÜáéíóúñü";
 const CANVAS_PREFIX: &str = "Canvas_";
 
 /// The folder of the art of the flight display.
@@ -279,9 +289,24 @@ fn dress(widgets: &mut [Json], palette: &HashMap<&'static str, [f64; 4]>) {
     }
 }
 
+/// The radar's pictures and the font of its words, in the form of a canvas.
+fn radar_json(fonts: &[Font]) -> Json {
+    let mut widgets: Vec<Json> = RADAR_TEXTURES
+        .iter()
+        .map(|path| json!({ "image": path }))
+        .collect();
+    widgets.push(json!({"label": {"en": CALLER_LETTERS, "es": CALLER_LETTERS}}));
+    let glyphs = fonts_of(&mut widgets, fonts);
+    widgets.pop();
+    json!({ "class": RADAR_KEY, "w": 1.0, "h": 1.0, "palette": {}, "widgets": widgets, "fonts": glyphs })
+}
+
 /// The picture of the display `key` as the JSON of `bbcanvas::canvas_json`, with the glyphs of `fonts`; `None` for a key
 /// that is none or records without the layout.
 pub fn flight_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json> {
+    if key == RADAR_KEY {
+        return Some(radar_json(fonts));
+    }
     let (maker, mode) = parse_key(key)?;
     let (palette, brand) = crate::bbmfd::maker_palette(d, maker);
     let ctx = Ctx {
@@ -335,6 +360,13 @@ mod tests {
         for bad in ["flight.TEST", "flight..1", "flight.TEST.3", "flight.a/b.1", "hud.TEST.1"] {
             assert_eq!(parse_key(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn the_radar_names_its_pictures() {
+        let doc = radar_json(&[]);
+        assert_eq!(doc["widgets"].as_array().map(Vec::len), Some(RADAR_TEXTURES.len()));
+        assert_eq!(doc["widgets"][0]["image"], RADAR_TEXTURES[0]);
     }
 
     #[test]
