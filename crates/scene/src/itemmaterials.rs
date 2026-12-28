@@ -27,6 +27,34 @@ const SPILL_STEM: &str = "datacore";
 const SPILL_EXTENSION: &str = "dcb";
 const SPILL_PART_EXTENSION: &str = ".part";
 const PAL_ROOT: &str = "libs/foundry/records/tintpalettes/";
+/// How deep a palette record is decoded to give the entries of its root; every step down its tree takes one more.
+const PALETTE_DEPTH: usize = 6;
+const CHILD_SEPARATOR: char = '/';
+
+/// A lower-cased palette path as (record file below the palettes folder, child path, what is between '<' and '>').
+fn split_palette_path(low: &str) -> (&str, &str, &str) {
+    let (base, order) = low.split_once('<').unwrap_or((low, ""));
+    let base = base.trim();
+    let (key, child) = base.split_once('|').unwrap_or((base, ""));
+    let key = key.strip_prefix(PAL_ROOT).unwrap_or(key);
+    (key.strip_suffix(".xml").unwrap_or(key), child, order)
+}
+
+/// The node `path` (lower-case names from the root down, `brand/sign_a`) of a palette tree; the root itself for an empty path.
+fn child_at<'a>(root: &'a Value, path: &str) -> Option<&'a Value> {
+    path.split(CHILD_SEPARATOR)
+        .filter(|name| !name.is_empty())
+        .try_fold(root, |node, name| {
+            let Some(Value::List(children)) = node.get("children") else {
+                return None;
+            };
+            children.iter().find(|c| {
+                c.get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|n| n.eq_ignore_ascii_case(name))
+            })
+        })
+}
 
 /// Removes the DataCore files an earlier version of the game left in `dir` (hundreds of MB each). A process that still maps one
 /// keeps its pages: removing the name does not touch them.
@@ -347,15 +375,21 @@ impl ItemMaterials {
         v
     }
 
+    /// Whether there is a palette record for `path` (see `palette`; its child path is not looked up). Some objects of the
+    /// game name a palette that was never made.
+    pub fn has_palette(&self, path: &str) -> bool {
+        let low = path.replace('\\', "/").to_lowercase();
+        self.palette_files().contains_key(split_palette_path(&low).0)
+    }
+
     /// Tint palette by the path a container lists ('Libs/Foundry/Records/TintPalettes/Generic/gen_matte_dark_a', any case, optional
-    /// '<abc>' entry order) or by its name relative to the palettes folder; None when unknown.  Result: `{name, entries: [{t, s, g}]
-    /// for entryA..C (0..1, sRGB as stored: SRGB8 bytes and gloss 0..255), glass: rgb, decal}`.  A layer with PaletteTint n
-    /// (1..3) takes entry n-1; '<abc>' (digits 1..3) says which of the three entries feed the primary / secondary / tertiary tint.
+    /// '<abc>' entry order) or by its name relative to the palettes folder, with '|a/b/c' naming a node down its tree; None when
+    /// unknown.  Result: `{name, entries: [{t, s, g}] for entryA..C (0..1, sRGB as stored: SRGB8 bytes and gloss 0..255),
+    /// glass: rgb, decal}`.  A layer with PaletteTint n (1..3) takes entry n-1; '<abc>' (digits 1..3) says which of the three
+    /// entries feed the primary / secondary / tertiary tint.
     pub fn palette(&self, path: &str) -> Option<Json> {
         let low = path.replace('\\', "/").to_lowercase();
-        let (base, sw) = low.split_once('<').unwrap_or((&low, ""));
-        let base = base.trim();
-        let (key, variant) = base.split_once('|').unwrap_or((base, ""));
+        let (key, variant, sw) = split_palette_path(&low);
         let order: Vec<usize> = sw
             .trim_end_matches(['>', ' '])
             .chars()
@@ -368,26 +402,12 @@ impl ItemMaterials {
         } else {
             vec![0, 1, 2]
         };
-        let key = key.strip_prefix(PAL_ROOT).unwrap_or(key);
-        let key = key.strip_suffix(".xml").unwrap_or(key);
         let i = *self.palette_files().get(key)?;
         let d = self.dcb.as_ref()?;
-        let data = d.record_data(&d.record(i).ok()?, 6).ok()?;
-        let mut root: Option<&Value> = data.get("root").filter(|v| !matches!(v, Value::Null));
-        if !variant.is_empty() {
-            let Some(Value::List(children)) = root.and_then(|r| r.get("children")) else {
-                return None;
-            };
-            root = children.iter().find(|c| {
-                !matches!(c, Value::Null)
-                    && c.get("name")
-                        .and_then(Value::as_str)
-                        .map_or(String::new(), str::to_lowercase)
-                        == variant
-            });
-            root?;
-        }
-        let root = root;
+        let depth = PALETTE_DEPTH + variant.split(CHILD_SEPARATOR).count();
+        let data = d.record_data(&d.record(i).ok()?, depth).ok()?;
+        let root = data.get("root").filter(|v| !matches!(v, Value::Null));
+        let root = root.and_then(|r| child_at(r, variant));
         let rgb = |c: Option<&Value>| -> Json {
             let g = |k: &str| {
                 c.and_then(|c| c.get(k))
@@ -500,6 +520,32 @@ mod tests {
         );
         assert!(im.candidates("objects/b.cgf").is_empty());
         assert!(im.class_geometry("x").is_none());
+    }
+
+    #[test]
+    fn a_palette_path_names_its_record_child_and_order() {
+        let path = "libs/foundry/records/tintpalettes/brand/a.xml|ext/wall<231>";
+        assert_eq!(split_palette_path(path), ("brand/a", "ext/wall", "231>"));
+        assert_eq!(split_palette_path("generic/b"), ("generic/b", "", ""));
+    }
+
+    #[test]
+    fn a_palette_child_is_found_down_its_tree() {
+        let node = |name: &str, children: Vec<Value>| {
+            Value::Obj(Obj {
+                struct_name: String::new(),
+                fields: vec![
+                    ("name".into(), Value::Str(name.into())),
+                    ("children".into(), Value::List(children)),
+                ],
+            })
+        };
+        let leaf = node("Sign_A", vec![]);
+        let root = node("", vec![Value::Null, node("brand", vec![leaf.clone()])]);
+        assert_eq!(child_at(&root, ""), Some(&root));
+        assert_eq!(child_at(&root, "brand/sign_a"), Some(&leaf));
+        assert_eq!(child_at(&root, "sign_a"), None);
+        assert_eq!(child_at(&root, "brand/sign_a/more"), None);
     }
 
     /// Real archive (skipped without `$P4K_PATH`): the components `Dcb::record_components` decodes are the ones the whole-record read

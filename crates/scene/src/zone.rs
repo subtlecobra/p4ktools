@@ -2263,7 +2263,10 @@ impl<'a> Zone<'a> {
                 .push((i, link));
         }
         st.mark("split (overrides, door/seat groups)");
-        let (slots, pal_slots) = palette_slots(&pal_count.sorted_desc());
+        // a name the records do not hold (some objects name a palette that was never made) gets no slot: nothing to ask for
+        let mut counted = pal_count.sorted_desc();
+        counted.retain(|&(name, _)| items.is_some_and(|i| i.has_palette(name)));
+        let (slots, pal_slots) = palette_slots(&counted);
 
         // one geometry entry per (file, material override, part): sorted by (name, override or "", key text of sub): "('in', ..."
         // sorts before "None"
