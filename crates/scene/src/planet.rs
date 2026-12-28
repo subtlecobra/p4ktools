@@ -1,7 +1,8 @@
 //! Planet bodies: where a body's definition, elevation and colour live, and the readers for them.
 //!
 //! Evidence (EMPIRICAL, live archive 2026-11, nothing here is checked against the engine unless a line says CONFIRMED):
-//! * A body is the container `Data/ObjectContainers/PU/system/<system>/<id>.socpak` (`stanton2b` = Daymar).  Its `<id>.ale` member is the
+//! * A body is the container `Data/ObjectContainers/PU/system/<system>/<id>.socpak` (`stanton2b` = Daymar), or `.../<id>/<id>.socpak`
+//!   in a folder of its own (EMPIRICAL: Delamar).  Its `<id>.ale` member is the
 //!   planet definition: a `CrChF` chunk file whose payload is one JSON document `{version, GUID, data: {General, atmoParams, cloudParams,
 //!   volCloudParams, oceanParams, terrainHeightMapParams, areas, colour LUTs, splatMap ...}}` (version 21, 12 MB for Daymar).  `GUID` equals
 //!   the `EntityCryGUID` of the body's `pivot.entxml` (ProceduralEntity).
@@ -32,12 +33,30 @@ pub struct BodyFiles {
     pub id: String,
 }
 
+/// Where the system containers and the bodies are kept.
+const SYSTEM_FOLDER: &str = "Data/ObjectContainers/PU/system";
+
 impl BodyFiles {
+    /// The body's container straight under its system's folder.
     pub fn container(&self) -> String {
-        format!(
-            "Data/ObjectContainers/PU/system/{}/{}.socpak",
-            self.system, self.id
-        )
+        format!("{SYSTEM_FOLDER}/{}/{}.socpak", self.system, self.id)
+    }
+
+    /// Where the body's container may be, in the order they are looked for: [`BodyFiles::container`], then a folder of the body's own.
+    pub fn containers(&self) -> [String; 2] {
+        [
+            self.container(),
+            format!("{SYSTEM_FOLDER}/{}/{id}/{id}.socpak", self.system, id = self.id),
+        ]
+    }
+
+    /// The body's container in the archive.
+    pub(crate) fn entry<'a>(&self, p4k: &'a P4k) -> Result<&'a p4k::Entry, String> {
+        let names = self.containers();
+        names
+            .iter()
+            .find_map(|name| p4k.get(name))
+            .ok_or_else(|| format!("{} is not in the archive", names.join(" or ")))
     }
 }
 
@@ -283,13 +302,7 @@ pub fn read_parameters(p4k: &P4k, b: &BodyFiles) -> Result<Value, String> {
 }
 
 fn ale_bytes(p4k: &P4k, b: &BodyFiles) -> Result<Vec<u8>, String> {
-    let name = format!(
-        "Data/ObjectContainers/PU/system/{}/{}.socpak",
-        b.system, b.id
-    );
-    let e = p4k
-        .get(&name)
-        .ok_or_else(|| format!("{} is not in the archive", name))?;
+    let e = b.entry(p4k)?;
     let data = p4k.read(e).map_err(|e| e.to_string())?;
     let z = SocZip::open(&data).map_err(|e| e.to_string())?;
     let member = z
@@ -328,10 +341,7 @@ pub fn elevation(p4k: &P4k, path: &str) -> Result<(usize, usize, Vec<u8>), Strin
 /// (location vs. location-local) and is wrong — [`p4k_formats::socpak::read_nested_structures`] walks the tree
 /// instead.  Daymar's `.altg` is empty, so the body gets no terrain-height re-snap and the authored values are final.
 pub fn body_structures(p4k: &P4k, b: &BodyFiles) -> Result<Vec<Value>, String> {
-    let name = b.container();
-    let e = p4k
-        .get(&name)
-        .ok_or_else(|| format!("{} is not in the archive", name))?;
+    let e = b.entry(p4k)?;
     let data = p4k.read(e).map_err(|e| e.to_string())?;
     let z = SocZip::open(&data).map_err(|e| e.to_string())?;
     // the body's main metadata is the .xml whose basename matches the body id (e.g. stanton2b.xml)
@@ -354,10 +364,7 @@ pub fn body_structures(p4k: &P4k, b: &BodyFiles) -> Result<Vec<Value>, String> {
 /// The body's depth-0 locations (settlements, outposts, crash sites, orbital clusters ...) with their planet-centre-frame
 /// placements and structure counts; see [`p4k_formats::socpak::read_locations`].
 pub fn body_locations(p4k: &P4k, b: &BodyFiles) -> Result<Vec<Value>, String> {
-    let name = b.container();
-    let e = p4k
-        .get(&name)
-        .ok_or_else(|| format!("{} is not in the archive", name))?;
+    let e = b.entry(p4k)?;
     let data = p4k.read(e).map_err(|e| e.to_string())?;
     let z = SocZip::open(&data).map_err(|e| e.to_string())?;
     let main = z
@@ -425,6 +432,21 @@ mod tests {
         assert_eq!(
             v[0].container(),
             "Data/ObjectContainers/PU/system/stanton/stanton2b.socpak"
+        );
+    }
+
+    #[test]
+    fn a_body_may_be_filed_in_a_folder_of_its_own() {
+        let body = BodyFiles {
+            system: "nyx".into(),
+            id: "delamar".into(),
+        };
+        assert_eq!(
+            body.containers(),
+            [
+                "Data/ObjectContainers/PU/system/nyx/delamar.socpak",
+                "Data/ObjectContainers/PU/system/nyx/delamar/delamar.socpak",
+            ]
         );
     }
 

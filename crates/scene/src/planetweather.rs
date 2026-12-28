@@ -245,13 +245,7 @@ fn combine(known: &Behaviors, pivot: &Pivot, ground: &Ground) -> Json {
 /// `{ rain, snow, fog, lightning, wind_max_mps, wind_ground_mps }` of a body: `rain` and `snow` are the particle layers or null, `lightning` the
 /// strikes' numbers or null.
 pub fn body_weather(p4k: &P4k, known: &Behaviors, b: &BodyFiles) -> Result<Json, String> {
-    let name = b.container();
-    let data = p4k
-        .read(
-            p4k.get(&name)
-                .ok_or_else(|| format!("{name} is not in the archive"))?,
-        )
-        .map_err(|e| e.to_string())?;
+    let data = p4k.read(b.entry(p4k)?).map_err(|e| e.to_string())?;
     let z = SocZip::open(&data).map_err(|e| e.to_string())?;
     let member = z
         .namelist()
