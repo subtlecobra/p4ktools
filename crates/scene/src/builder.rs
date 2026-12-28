@@ -9,6 +9,7 @@
 //! (`MatRegistry::items`); without one that branch is skipped (the command line
 //! tools never pass one).  The DataCore-backed source is passed by the callers that have the item records.
 
+use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use p4k::{Entry, P4k};
@@ -871,6 +872,25 @@ pub fn vertex_matrices(m: &ivo::Mesh, nodes: &[Node], pos: &[V3], idx: &[u16]) -
     out
 }
 
+/// The first vertex and the one past the last that the indices of `subs` name, among the `n` of the mesh.
+fn used_vertices(m: &ivo::Mesh, idx: &[u16], subs: &PlacedSubsets, n: usize) -> (usize, usize) {
+    let (mut low, mut high) = (n, 0);
+    for (si, _) in subs {
+        let s = &m.subsets[*si];
+        let a = (s.first_index as usize).min(idx.len());
+        let seg = &idx[a..(a + s.num_indices as usize).min(idx.len())];
+        let base = ivo::subset_index_base(s, seg);
+        for &i in seg {
+            if let Ok(v) = usize::try_from(base + i64::from(i)) {
+                if v < n {
+                    (low, high) = (low.min(v), high.max(v + 1));
+                }
+            }
+        }
+    }
+    (low.min(high), high)
+}
+
 /// Render meshes grouped by (owning node, sub-material); vertices are moved into the object's space.
 /// No registry: the materials are resolved by `Prepared::finish`.  An index error ends the list with a part-less group and its message.
 fn render_groups(
@@ -902,18 +922,20 @@ fn render_groups(
             .or_default()
             .push((si, smats[si]));
     }
-    let mut parts: Vec<RenderGroup> = vec![];
-    let mut err: Option<String> = None;
-    let mut ntri = 0usize;
-    for ((ni, sub), subs) in &groups {
+    // A group is read without the others, so they are read side by side: a capital ship's hull has over a thousand of them.
+    let groups: Vec<((u32, u32), PlacedSubsets)> = groups.into_iter().collect();
+    let read = |((ni, sub), subs): &((u32, u32), PlacedSubsets)| -> (RenderGroup, Option<String>) {
         let node = nodes.get(*ni as usize);
         let name_proxy = node.is_some_and(|n| proxy_match(&n.name) || props_say_proxy(&n.props));
         let same = subs.iter().all(|(_, w)| *w == subs[0].1);
-        let mut dense: Vec<u32> = if same {
-            vec![u32::MAX; pos.len()]
+        // The table is as large as the run of vertices the group uses, not as the mesh: thousands of tables of the mesh's size
+        // took seconds to clear.
+        let (low, high) = if same {
+            used_vertices(m, &idx, subs, pos.len())
         } else {
-            vec![]
+            (0, 0)
         };
+        let mut dense: Vec<u32> = vec![u32::MAX; high - low];
         let mut sparse: HashMap<(i64, usize), u32> = HashMap::new();
         let (mut verts, mut uv, mut vc, mut tris): Geometry = (vec![], vec![], vec![], vec![]);
         let mut uv2: Vec<[f64; 2]> = vec![];
@@ -937,7 +959,7 @@ fn render_groups(
                         }
                         let vu = vi as usize;
                         let existing = if same {
-                            dense[vu]
+                            dense[vu - low]
                         } else {
                             sparse.get(&(vi, j)).copied().unwrap_or(u32::MAX)
                         };
@@ -946,7 +968,7 @@ fn render_groups(
                         } else {
                             let n = verts.len() as u32;
                             if same {
-                                dense[vu] = n;
+                                dense[vu - low] = n;
                             } else {
                                 sparse.insert((vi, j), n);
                             }
@@ -970,15 +992,13 @@ fn render_groups(
             Ok(())
         };
         if let Err(e) = fill() {
-            parts.push(RenderGroup {
+            let none = RenderGroup {
                 sub: *sub,
                 name_proxy,
                 part: None,
-            });
-            err = Some(e);
-            break;
+            };
+            return (none, Some(e));
         }
-        ntri += tris.len();
         let mut part = Part {
             name: node.map_or("mesh".to_string(), |n| n.name.clone()),
             kind: "render".to_string(), // `Prepared::finish` decides render / proxy once the material is known
@@ -994,11 +1014,25 @@ fn render_groups(
             part.nrm = nrm; // the file's own tangent frame (ivo::FrameReader), moved with the vertices
             part.tan = tan;
         }
-        parts.push(RenderGroup {
+        let group = RenderGroup {
             sub: *sub,
             name_proxy,
             part: Some(part),
-        });
+        };
+        (group, None)
+    };
+    let read: Vec<(RenderGroup, Option<String>)> = groups.par_iter().map(read).collect();
+    // the list ends with the first group that could not be read
+    let mut parts: Vec<RenderGroup> = vec![];
+    let mut err: Option<String> = None;
+    let mut ntri = 0usize;
+    for (group, failed) in read {
+        ntri += group.part.as_ref().map_or(0, |p| p.tris.len());
+        parts.push(group);
+        if failed.is_some() {
+            err = failed;
+            break;
+        }
     }
     info.render_tris = Some(ntri);
     info.render_verts = Some(m.n_verts);
@@ -1027,6 +1061,43 @@ mod tests {
         }
         assert!(!proxy_match("recoil"));
         assert!(!proxy_match("my_collar"));
+    }
+
+    #[test]
+    fn a_group_s_vertices_are_the_run_its_indices_name_within_the_mesh() {
+        let subset = |first_index, num_indices| ivo::Subset {
+            mat_id: 0,
+            first_index,
+            num_indices,
+            first_vertex: 0,
+            num_vertices: 10,
+            radius: 0.0,
+            center: [0.0; 3],
+            texel_density: 0.0,
+        };
+        let mesh = ivo::Mesh {
+            buf: &[],
+            flags: 0,
+            n_verts: 10,
+            n_indices: 6,
+            bbox_min: [0.0; 3],
+            bbox_max: [0.0; 3],
+            vbox_min: [0.0; 3],
+            vbox_max: [0.0; 3],
+            vertex_format: 2,
+            subsets: vec![subset(0, 3), subset(3, 3)],
+            zone_ids: vec![],
+            streams: HashMap::new(),
+        };
+        let idx = [4, 6, 5, 2, 3, 9];
+        let of = |subs: &[usize]| {
+            let subs: PlacedSubsets = subs.iter().map(|&s| (s, IDENT)).collect();
+            // a mesh of eight vertices: the last index names none of them
+            used_vertices(&mesh, &idx, &subs, 8)
+        };
+        assert_eq!(of(&[0]), (4, 7));
+        assert_eq!(of(&[0, 1]), (2, 7));
+        assert_eq!(of(&[]), (0, 0));
     }
 
     #[test]
