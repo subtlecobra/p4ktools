@@ -553,6 +553,34 @@ fn gauge_shares(tanks: &[Tank]) -> [Option<f64>; 2] {
     })
 }
 
+/// The share of the hydrogen and of the quantum fuel tanks' room that their recorded contents (class and hundredths of an
+/// SCU) take, as the self status page's gauges show it.
+pub fn fuel_shares(d: &Dcb, tanks: &[(String, Option<u32>)]) -> [Option<f64>; 2] {
+    let tanks: Vec<_> = tanks
+        .iter()
+        .map(|(class, held)| (tank_of(d, class), *held))
+        .collect();
+    gauge_shares(&tanks)
+}
+
+/// The palette of a maker's cockpit displays, and the style it comes from: the plain one for a maker with none.
+fn maker_palette(d: &Dcb, maker: &str) -> (HashMap<&'static str, Rgba>, String) {
+    let own = style_of(d, maker).unwrap_or_else(|| format!("S_{maker}_HUD"));
+    let pal = palette(d, &format!("{STYLE_PREFIX}{own}"));
+    if !pal.is_empty() {
+        return (pal, own);
+    }
+    let pal = palette(d, &format!("{STYLE_PREFIX}{PLAIN_STYLE}"));
+    (pal, PLAIN_STYLE.to_string())
+}
+
+/// The colours of the displays of a ship's maker, by the game's palette names (`Base`, `Critical`, `MissionObjectives`
+/// and the rest); the maker is the start of the ship's class name.
+pub fn ship_palette(d: &Dcb, ship_class: &str) -> HashMap<&'static str, Rgba> {
+    let maker = ship_class.split('_').next().unwrap_or_default();
+    maker_palette(d, maker).0
+}
+
 /// The rows of the configuration page: the settings' names, with no position for their switches.
 fn setting_vars(loc: TextOf) -> Vec<(String, Var)> {
     let mut vars = vec![];
@@ -769,7 +797,7 @@ fn annunciator_json(
     fonts: &[Font],
 ) -> Option<Json> {
     let content = d.find_records(canvas, true).first().copied()?;
-    let (brand, pal) = brand_of(d, maker);
+    let (pal, brand) = maker_palette(d, maker);
     let aspect = f64::from(aspect) / 100.0;
     let ctx = Ctx {
         d,
@@ -793,17 +821,6 @@ fn annunciator_json(
     let mut doc = doc_json(&ctx, key, canvas, &brand, size, widgets, "");
     doc["fonts"] = json!(glyphs);
     Some(doc)
-}
-
-/// The style of a maker's screens and its colours: the plain one when the maker's has none.
-fn brand_of(d: &Dcb, maker: &str) -> (String, HashMap<&'static str, Rgba>) {
-    let own = style_of(d, maker).unwrap_or_else(|| format!("S_{maker}_HUD"));
-    let pal = palette(d, &format!("{STYLE_PREFIX}{own}"));
-    if pal.is_empty() {
-        let plain = palette(d, &format!("{STYLE_PREFIX}{PLAIN_STYLE}"));
-        return (PLAIN_STYLE.to_string(), plain);
-    }
-    (own, pal)
 }
 
 /// The page bar, and its style that gives a maker's picture to the arrows of the buttons.
@@ -848,7 +865,7 @@ pub fn mfd_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json>
     }
     let (name, canvas) = view_of(d, view)?;
     let content = d.find_records(CONTENT_CANVAS, true).first().copied()?;
-    let (brand, pal) = brand_of(d, maker);
+    let (pal, brand) = maker_palette(d, maker);
     let mut vars = HashMap::from([
         (VAR_CANVAS.to_string(), Var::Str(canvas)),
         (VAR_VIEW_NAME.to_string(), Var::Str(name)),
@@ -857,12 +874,7 @@ pub fn mfd_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json>
     ]);
     vars.extend(setting_vars(loc));
     vars.extend(readout_vars(d, &readout, loc));
-    let tanks: Vec<_> = readout
-        .tanks
-        .iter()
-        .map(|(class, held)| (tank_of(d, class), *held))
-        .collect();
-    let gauges = gauge_shares(&tanks);
+    let gauges = fuel_shares(d, &readout.tanks);
     if gauges.iter().any(Option::is_some) {
         vars.insert(
             VAR_SELF_STATUS_VIEW.to_string(),
