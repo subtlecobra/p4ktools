@@ -38,6 +38,11 @@ const FIELDS: &[(&str, &str)] = &[
     ("nlpcparams.passbyoneshot", "passby"),
     ("shipwideaudioobjects.loopstart", "cabin"),
     ("startrotateaudiotrigger", "turretTurn"),
+    // a lift or transit car: what sounds while it moves, as it leaves, as it brakes and as it stands
+    ("audio.starttriggerid", "carLoop"),
+    ("audio.starttriggeridoneshot", "carStart"),
+    ("audio.stoppingtriggerid", "carStopping"),
+    ("audio.stoptriggeridoneshot", "carStop"),
 ];
 
 /// Marks the triggers of a weapon that others hear: the field is under this.
@@ -87,7 +92,9 @@ pub fn role(field: &str, trigger: &str) -> Option<&'static str> {
     }
     // a path ends at a whole part: `stopfireaudiotrigger` is not `fireaudiotrigger`
     let ends = |end: &str| field.strip_suffix(end).is_some_and(|before| before.is_empty() || before.ends_with('.'));
-    FIELDS.iter().find(|(end, _)| ends(end)).map(|f| f.1)
+    // some cars name an event that only stops another: nothing of its own to hear
+    let found = FIELDS.iter().find(|(end, _)| ends(end)).map(|f| f.1);
+    found.filter(|r| !(r.starts_with("car") && trigger.to_ascii_lowercase().starts_with("stop_")))
 }
 
 /// The sounds of the entries that have a role, each `(role, trigger, others)` once.
@@ -158,6 +165,8 @@ mod tests {
         let field = "entityEffects.soundEffects.triggerEffects[]";
         assert_eq!(role(field, "Play_QDrive_Enter"), Some("quantumEnter"));
         assert_eq!(role(field, "Play_QDrive_Interdiction_Exit"), None);
+        assert_eq!(role("audio.startTriggerID", "Play_Made_Up"), Some("carLoop"));
+        assert_eq!(role("audio.stoppingTriggerID", "Stop_Made_Up"), None);
         assert_eq!(role(field, "Play_Made_Up_Door_Open"), Some("open"));
         assert_eq!(role(field, "Play_UI_Made_Up_Open"), None);
         assert_eq!(role(field, "Stop_Made_Up_Close"), None);
