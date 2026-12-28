@@ -41,7 +41,7 @@ use crate::bbmfd;
 use crate::budget::{self, Budget, Demand};
 use crate::builder::{
     self, companion_exts, lod_base, material_path, normalise_material_name, prepare_scene,
-    resolve_material_path, GeoSource, Options,
+    resolve_material_path, GeoSource, Options, Prepared,
 };
 use crate::codec::{Reader, Writer};
 use crate::coplanar;
@@ -49,6 +49,7 @@ use crate::elevator;
 use crate::interact::{Catalog, Desc, Dg};
 use crate::itemmaterials::ItemMaterials;
 use crate::itemwear;
+use crate::keep::Keep;
 use crate::materials::{rnd, MatRegistry};
 use crate::mfd;
 use crate::overlay::Overlay;
@@ -826,6 +827,14 @@ const BUILD_MEMORY_SHARE: u64 = 8;
 /// What a build holds for each byte it reads.
 const BUILD_BYTES_PER_INPUT_BYTE: u64 = 20;
 static BUILDS: Budget = Budget::new(BUILD_INPUT_BYTES);
+/// Models that read at least this much are kept prepared for a while: the hull of a large ship is in the zone of the ship and in
+/// its outside, two zones, and reading and walking it is most of what a build of it takes.
+const KEPT_PREPARED_MIN_BYTES: u64 = 64 << 20;
+/// How long the second zone has to ask for it.
+const KEPT_PREPARED_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+/// What a preparation is told apart by: the archive, the items, the model, the material override and the triangle budget.
+type PreparedKey = (usize, usize, String, Option<String>, Option<usize>);
+static PREPARED: Keep<PreparedKey, Result<Prepared, String>> = Keep::new(KEPT_PREPARED_FOR);
 
 /// The error of a build that was left because nobody wanted it any more (see `with_demand`).
 pub const BUILD_LEFT: &str = "the build was left: nobody waits for it";
@@ -3118,12 +3127,22 @@ impl<'a> Zone<'a> {
             .items
             .map(|i| i as &dyn crate::items::ItemMaterialSource);
         let src = self.src();
-        let companion = src.companion(&name).map_or(0, |c| src.size(&c));
-        let input = src.size(&name) + companion;
+        let companion = src.companion(&name);
+        let input = src.size(&name) + companion.as_ref().map_or(0, |c| src.size(c));
         let _share = builds_for(input)
             .take(input, || budget::most_urgent(&slot.demands()))
             .ok_or(BUILD_LEFT)?;
-        let built = prepare_scene(&self.src(), &name, &opts, items).and_then(|prep| {
+        let prepare = || prepare_scene(&self.src(), &name, &opts, items);
+        // a file of this zone's own (the overlay) is no other zone's
+        let own = |file: &str| self.overlay.contains(file);
+        let prepared = if input >= KEPT_PREPARED_MIN_BYTES && !own(&name) && !companion.as_deref().is_some_and(own) {
+            let archive = std::ptr::from_ref(self.p4k) as usize;
+            let catalogue = self.items.map_or(0, |i| std::ptr::from_ref(i) as usize);
+            PREPARED.get((archive, catalogue, name.clone(), opts.mtl_override.clone(), opts.max_render_tris), prepare)
+        } else {
+            prepare()
+        };
+        let built = prepared.and_then(|prep| {
             // ... then the registry for the materials, and a copy of the material records the blob needs, so that encoding is lock free
             let t0 = std::time::Instant::now();
             let mut reg = self.reg();

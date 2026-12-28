@@ -547,6 +547,7 @@ pub fn build_scene_named(
 /// A render node's mesh before its material is known (`Prepared`).  `part` is None for the group whose vertex indices were out of
 /// range: the build fails with `Prepared::render_err`, but only after the group's material was resolved (the ids a failed build handed
 /// out stay handed out, as before the split).
+#[derive(Clone)]
 struct RenderGroup {
     sub: u32,
     /// the node's name / props say collision proxy (proxy_match / props_say_proxy); a NoDraw material makes it one too
@@ -558,6 +559,7 @@ struct RenderGroup {
 /// moving its vertices, the collision shapes.  This is the bulk of the time of a build (archive reads, decompression, the vertex
 /// loops), so the zone server does it on the request's own thread and only `finish` takes the registry (materials resolved in the
 /// same order as the single-step build, so the ids handed out are the same).
+#[derive(Clone)]
 pub struct Prepared {
     info: Info,
     mtl_path: Option<String>,

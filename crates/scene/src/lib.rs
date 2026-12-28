@@ -42,6 +42,7 @@ pub mod itempages;
 pub mod items;
 pub mod itemstats;
 pub mod itemwear;
+mod keep;
 pub mod liftpath;
 pub mod lochier;
 pub mod loot;
