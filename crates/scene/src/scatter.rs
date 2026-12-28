@@ -11,7 +11,11 @@
 //!
 //! NOT the game's: the candidate lattice is a jittered square grid on a cube face (the engine uses its own point patterns and
 //! per-point seeds, which were not recovered, so no object is where the game has that very one); an item of spawn level `L` is taken
-//! from the lattice of spacing `4.5 * 2^L` m (the engine gates levels by the spawn cell's level of detail; this spacing is INFERRED);
+//! from the lattice of spacing `4.5 * 2^L` m (the engine gates levels by the spawn cell's level of detail; this spacing is INFERRED),
+//! level `WIDE_LEVEL` from one of `WIDE_SPACING_M` (MEASURED from the models, see there). No file of the archive gives the size of a
+//! level's cell: the presets hold only the level of each item, a planet's definition only `fSpawnAreaLengthMultiplier` and
+//! `bUseVertexDerivedSpawnPointDensity` (both other than 1 and false only on ArcCorp, and not applied here), and the CVar group of
+//! the planet scatter only memory bins and LOD and screen size ratios;
 //! the order of the climate axes of the tables (as the ground layers: row G, column R; INFERRED); the slope measured as
 //! `1 - normal . up`.
 //!
@@ -40,8 +44,16 @@ pub const SPACING_M: f64 = 4.5;
 pub const COVER_SPACING_M: f64 = 2.5;
 /// What sets the ground cover's points apart from the brushes' own.
 const COVER_SEED: u64 = 0x6772_6173_7300_0001;
-/// The highest spawn level looked for.
-pub const MAX_LEVEL: u32 = 4;
+/// The spawn level of the widest pieces: ArcCorp's city blocks and plates, forest clumps, rock arches.
+pub const WIDE_LEVEL: u32 = 10;
+/// The spacing of that level's points, metres. Doubling as the levels below would set them 4.6 km apart and leave ArcCorp's city
+/// bare, so it is MEASURED instead, from the models and in pictures of the ground between the city tiles: at this spacing the
+/// pieces ArcCorp's presets pick (their probabilities, model footprints and scales, each preset weighted by the climate cells that
+/// take it) cover the ground about four times over, and little is left bare. At 560 m, once over on average, most of the ground
+/// between the tiles stayed empty. The presets taken one by one would ask for 40 m to 1.2 km to cover theirs once.
+pub const WIDE_SPACING_M: f64 = 280.0;
+/// The spawn levels that the object presets use.
+pub const LEVELS: [u32; 10] = [0, 1, 2, 3, 4, 5, 6, 7, 8, WIDE_LEVEL];
 const MASK_FOLDER: &str = "Data/Textures/planets/terrain/";
 const MASK_KEY: &str = "ObjectPresetSpawnMask";
 const PRESET_SUFFIX: &str = ".opr";
@@ -405,14 +417,16 @@ pub fn lattice(
     reach: f64,
     level: u32,
 ) -> Vec<([f64; 3], u64)> {
-    jittered(
-        seed,
-        radius,
-        centre,
-        reach,
-        level,
-        SPACING_M * f64::from(1u32 << level),
-    )
+    jittered(seed, radius, centre, reach, level, spacing_of(level))
+}
+
+/// The spacing of the candidate points of a spawn level, metres.
+fn spacing_of(level: u32) -> f64 {
+    if level == WIDE_LEVEL {
+        WIDE_SPACING_M
+    } else {
+        SPACING_M * f64::from(1u32 << level)
+    }
 }
 
 fn jittered(
@@ -879,6 +893,13 @@ mod tests {
             large.len()
         );
         assert!(lattice(7, 300_000.0, c, 90.0, 1).len() < large.len() / 2);
+    }
+
+    #[test]
+    fn a_levels_spacing_doubles_but_for_the_widest_pieces() {
+        assert_eq!((spacing_of(0), spacing_of(5)), (SPACING_M, 32.0 * SPACING_M));
+        assert_eq!(spacing_of(WIDE_LEVEL), WIDE_SPACING_M);
+        assert!(LEVELS.is_sorted() && LEVELS.contains(&WIDE_LEVEL));
     }
 
     #[test]
