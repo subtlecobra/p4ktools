@@ -591,7 +591,11 @@ pub fn look(
     }
     let geo = geo.filter(|x| truthy(x))?;
     let nodes = worn_nodes(geo);
-    let (mut path, mut mat, pal, _t) = worn_model(&nodes, sex);
+    let (mut path, mut mat, pal, tag) = worn_model(&nodes, sex);
+    // whether the node worn, or the main node of the same model, names a material itself (and not only a sibling's)
+    let mut named = nodes.iter().any(|(k, n)| {
+        (*k == tag || k == MAIN_TAG) && !n.material.is_empty() && n.path.eq_ignore_ascii_case(&path)
+    });
     if mat.is_empty() && convention {
         mat = convention_material(p4k, &path, cls);
         // EMPIRICAL: a female armour `.skin` often has no material file of its own, and the one next to the male
@@ -612,8 +616,25 @@ pub fn look(
             path = own.to_owned();
         }
         let (material, palette) = nodes.tagged(&[]);
+        named |= material.is_some();
         mat = material.unwrap_or(mat);
         pal = palette.or(pal);
+    }
+    if !named && convention {
+        let exists = |file: &str| p4k.find_path(file, MATERIAL_SUFFIX).is_some();
+        if let Some(own) = own_material(&path, cls, exists) {
+            // the same file written otherwise keeps the record's way of writing it
+            if !own.eq_ignore_ascii_case(&mat) {
+                mat = own;
+            }
+        } else if let Some((base_cls, colour)) = first_colour_of(cls) {
+            // the record says no material: it may also have been left with the first colour's palette
+            let base = look(items, stats, weapons, p4k, &base_cls, sex, convention);
+            let base = base.as_ref().and_then(|b| b["palette"].as_str());
+            if let Some(numbered) = pal.as_deref().filter(|p| base == Some(*p)).and_then(|p| colour_palette(p, colour, |c| items.has_palette(c))) {
+                pal = Some(numbered);
+            }
+        }
     }
     Some(
         json!({"model": path, "material": if mat.is_empty() { Value::Null } else { json!(mat) }, "palette": pal}),
@@ -647,8 +668,74 @@ pub fn look_loose(
     Some(json!({"model": main.path, "material": material, "palette": palette.or_else(|| weapons.palette_key(&main.palette_ref))}))
 }
 
-/// The colour number a set of one model counts from.
+/// The colour number a set of one model counts from, and the variant number.
 const FIRST_COLOUR: &str = "01";
+const FIRST_VARIANT: &str = "01";
+
+/// The tag [`worn_nodes`] gives the main node.
+const MAIN_TAG: &str = "main";
+const MATERIAL_SUFFIX: &str = ".mtl";
+const SKIN_SUFFIX: &str = ".skin";
+/// The folder beside a model that holds the materials of its other colours.
+const COLOUR_FOLDER: &str = "mtl_var";
+/// The starts of a model's file name that say whose body it is for; the files named after a class start the same way.
+const BODY_PREFIXES: [&str; 2] = ["m_", "f_"];
+
+/// `(folder, file name without extension)` of a model path.
+fn split_model(path: &str) -> (&str, &str) {
+    let (folder, file) = path.rsplit_once('/').unwrap_or(("", path));
+    (folder, file.rsplit_once('.').map_or(file, |(stem, _)| stem))
+}
+
+/// The last two parts of a class name that are its variant and colour numbers, lower case: `(variant, colour)`.
+fn variant_and_colour(cls: &str) -> Option<(&str, &str)> {
+    let number = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    let (rest, colour) = cls.rsplit_once('_')?;
+    let (_, variant) = rest.rsplit_once('_')?;
+    (number(variant) && number(colour)).then_some((variant, colour))
+}
+
+/// The material file of the worn model `path` that is this class's own, for a record that names none: the file named after the
+/// class, beside the model or in its colour folder; for a model that carries its material itself (`.cga`, `.cdf`), also the
+/// file named after the model and the variant number.
+///
+/// INFERRED from the naming of the archive: records that name their material name these files, and some colours have such a
+/// file that no record names. Without it they are drawn as the model's first colour, or as what a sibling node borrows.
+fn own_material(path: &str, cls: &str, exists: impl Fn(&str) -> bool) -> Option<String> {
+    if path.is_empty() {
+        return None;
+    }
+    let (folder, stem) = split_model(path);
+    let class = cls.to_lowercase();
+    let lower = stem.to_ascii_lowercase();
+    let body = BODY_PREFIXES.iter().find(|p| lower.starts_with(**p));
+    let names = body.map(|p| format!("{p}{class}")).into_iter().chain([class.clone()]);
+    let files = names.flat_map(|n| {
+        [format!("{folder}/{n}{MATERIAL_SUFFIX}"), format!("{folder}/{COLOUR_FOLDER}/{n}{MATERIAL_SUFFIX}")]
+    });
+    let carries_material = !path.to_ascii_lowercase().ends_with(SKIN_SUFFIX);
+    let variant = variant_and_colour(&class)
+        .filter(|(v, _)| carries_material && *v != FIRST_VARIANT)
+        .map(|(v, _)| format!("{folder}/{stem}_{v}{MATERIAL_SUFFIX}"));
+    files.chain(variant).find(|f| exists(f))
+}
+
+/// `(class of the first colour, this colour's number)` of a class that is another colour of a set.
+fn first_colour_of(cls: &str) -> Option<(String, &str)> {
+    let (_, colour) = variant_and_colour(cls)?;
+    let stem = &cls[..cls.len() - colour.len()];
+    (colour != FIRST_COLOUR).then(|| (format!("{stem}{FIRST_COLOUR}"), colour))
+}
+
+/// The palette of colour number `colour` beside the first colour's palette `first`, when there is one.
+///
+/// INFERRED from the palettes of the archive: the pieces of a set name the palette numbered as their colour, and a few records
+/// (backpacks) repeat the first colour's although the numbered palette exists and their set's other pieces name it. The
+/// record is not what the game is known to draw in that case.
+fn colour_palette(first: &str, colour: &str, exists: impl Fn(&str) -> bool) -> Option<String> {
+    let numbered = format!("{}{colour}", first.strip_suffix(FIRST_COLOUR).filter(|s| s.ends_with('_'))?);
+    exists(&numbered).then_some(numbered)
+}
 
 /// Material file (path with extension, "" = none) of a `.skin` whose record names no material, by the naming of the archive.
 ///
@@ -777,6 +864,30 @@ fn unused(_: Map<String, Value>) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_class_takes_the_material_file_named_after_it() {
+        let among = |files: &'static [&str]| move |f: &str| files.contains(&f);
+        let own = own_material("a/m_shirt.skin", "Xx_shirt_01_01_01", among(&["a/m_xx_shirt_01_01_01.mtl"]));
+        assert_eq!(own.as_deref(), Some("a/m_xx_shirt_01_01_01.mtl"));
+        let own = own_material("a/pack_01.cga", "pack_01_02_01", among(&["a/mtl_var/pack_01_02_01.mtl", "a/pack_01_02.mtl"]));
+        assert_eq!(own.as_deref(), Some("a/mtl_var/pack_01_02_01.mtl"), "the class's own name goes first");
+        let own = own_material("a/pack_01.cga", "pack_01_02_01", among(&["a/pack_01_02.mtl"]));
+        assert_eq!(own.as_deref(), Some("a/pack_01_02.mtl"));
+        assert_eq!(own_material("a/pack_01.cga", "pack_01_01_02", among(&["a/pack_01_01.mtl"])), None, "the model's own variant");
+        assert_eq!(own_material("a/m_hat_01.skin", "hat_01_02_01", among(&["a/m_hat_01_02.mtl"])), None, "a skin has its own rule");
+        assert_eq!(own_material("", "pack_01_02_01", |_| true), None);
+    }
+
+    #[test]
+    fn another_colour_takes_the_palette_of_its_number() {
+        assert_eq!(first_colour_of("set_pack_01_01_04"), Some(("set_pack_01_01_01".to_string(), "04")));
+        assert_eq!(first_colour_of("set_pack_01_01_01"), None);
+        assert_eq!(first_colour_of("set_pack_01_01_event"), None);
+        assert_eq!(colour_palette("brand/x/x_03_01_01", "04", |_| true).as_deref(), Some("brand/x/x_03_01_04"));
+        assert_eq!(colour_palette("brand/x/x_03_01_01", "04", |_| false), None);
+        assert_eq!(colour_palette("brand/x/x_default", "04", |_| true), None);
+    }
 
     #[test]
     fn a_model_with_its_own_material_takes_none_from_its_colour_nodes() {
