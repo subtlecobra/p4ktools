@@ -11,7 +11,7 @@
 //!   (`Brightness*`, `BrightDistance`).
 //! * CONFIRMED (the DDS headers) a heat gradient is BC6H, its light far past white, and a sheet's picture may be linear or sRGB:
 //!   see `picture` for how a viewer is given both.
-//! * NOT READ: specular maps, sound, blur, wind, collision and decal materials.
+//! * NOT READ: `HeatMin` (some emitters give it above `HeatMax`; how the two map onto the gradient is not known), specular maps, sound, blur, wind, collision and decal materials, and the older system's own turbulence.
 
 use std::collections::BTreeMap;
 
@@ -123,6 +123,32 @@ fn vector(text: Option<&str>, default: [f64; 3]) -> [f64; 3] {
     ["x", "y", "z"].iter().enumerate().map(|(i, a)| item(&head, a).and_then(number).map_or(default[i], round)).collect::<Vec<_>>().try_into().unwrap_or(default)
 }
 
+/// The vector `key` of a setting's list, a component left out taken as `default`.
+fn named_vector(text: &str, key: &str, default: f64) -> [f64; 3] {
+    vector(item(text, key), [default; 3])
+}
+
+/// A spiral the game turns each particle in about its way (`VortexTurbulence`): three circles of `amp` metres, run through at `freq`, the pattern
+/// travelling by `anim` of the effect's time and each particle's own start and pace off by at most `randPhase` and `randFreq`. CONFIRMED (the
+/// particle vertex shader); INFERRED that a part left out is 1 and what is not said is 0.
+fn vortex(text: &str) -> Option<Value> {
+    let strength = value(Some(text), 1.0);
+    let part = |k: &str| item(text, k).and_then(bare).and_then(number).unwrap_or(0.0);
+    (text != "false" && strength["v"] != json!(0.0)).then(|| json!({ "strength": strength, "freq": named_vector(text, "Frequency", 1.0), "amp": named_vector(text, "Amplitude", 1.0),
+        "anim": part("PhaseAnimation"), "phase": part("PhaseOffset"), "randPhase": part("RandomPhase"), "randFreq": part("RandomFrequency") }))
+}
+
+/// Noise whose swirls push the particles (`CurlNoise`): `amp` m/s² over waves `freq` to the metre that change `time` times a second, each particle
+/// reading them off by at most `seed`; of the `Wind` type it is the air moving at `amp` m/s. CONFIRMED (the particle update shader); INFERRED
+/// that what is not said of the noise is 1 and of its seeds 0.
+fn curl_noise(text: &str) -> Option<Value> {
+    let strength = value(Some(text), 1.0);
+    let time = item(text, "TemporalFrequency").and_then(bare).and_then(number).unwrap_or(1.0);
+    let seed_time = item(text, "TemporalSeedRange").and_then(bare).and_then(number).unwrap_or(0.0);
+    (text != "false" && strength["v"] != json!(0.0)).then(|| json!({ "strength": strength, "amp": named_vector(text, "Amplitude", 1.0), "freq": named_vector(text, "SpatialFrequency", 1.0),
+        "time": time, "seed": named_vector(text, "SpatialSeedRange", 0.0), "timeSeed": seed_time, "wind": item(text, "Type") == Some("Wind") }))
+}
+
 /// `Scale=(Min=..,Max=..)` of an `AlphaClip`.
 fn range(text: &str, key: &str, default: [f64; 2]) -> [f64; 2] {
     let Some(r) = item(text, key) else { return default };
@@ -197,13 +223,20 @@ fn drawn(p: &Params, textures: &mut Textures) -> Map<String, Value> {
     }
     put("size", val("Size", 1.0));
     put("aspect", val("Aspect", 1.0));
-    put("stretch", val("VelocityStretch", 0.0));
+    // how long a particle is drawn along its way, in seconds of it: the older system calls it `Stretch`
+    put("stretch", value(get("VelocityStretch").or_else(|| get("Stretch")), 0.0));
     put("alpha", val("Alpha", 1.0));
     put("speed", val("Speed", 0.0));
     let drag = get("Drag").or_else(|| get("AirResistance"));
     put("drag", value(drag, 0.0));
     put("gravity", val("GravityScale", 0.0));
     put("inherit", val("InheritVelocity", 0.0));
+    if let Some(v) = get("VortexTurbulence").and_then(vortex) {
+        put("vortex", v);
+    }
+    if let Some(c) = get("CurlNoise").and_then(curl_noise) {
+        put("curl", c);
+    }
     put("accel", json!(vector(get("Acceleration"), [0.0; 3])));
     put("offset", json!(vector(get("PositionOffset"), [0.0; 3])));
     put("emission", json!(vector(get("EmissionSize"), [0.0; 3])));
@@ -340,6 +373,8 @@ fn drawn(p: &Params, textures: &mut Textures) -> Map<String, Value> {
             "far": far, "farFade": plain("CameraMaxDistanceFraction", 0.0), "curve": plain("CameraFadeController", 1.0) }));
         put("gpu", json!({
             "fade": fade,
+            // what the drag is taken against (CONFIRMED, the particle update shader: its rate is the drag over the mass)
+            "mass": val("Mass", 1.0),
             "thickness": if soft { part("SoftParticleV2", "FadeThickness", 1.0) } else { 0.0 },
             "offset": part("SoftParticleV2", "DepthOffset", 0.0),
             "reflect": val("Reflectiveness", 0.5),
@@ -624,6 +659,22 @@ mod tests {
         assert_eq!(out[..16], [2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0]);
         assert_eq!(out[16..20], 0.5f32.to_le_bytes());
         assert_eq!(out[52..56], 1.0f32.to_le_bytes());
+    }
+
+    #[test]
+    fn what_moves_a_particle_about_is_read() {
+        let p: Params = [("ParticleSystem", "RParticleGPU"), ("Mass", "2"), ("Stretch", "0.5"), ("VortexTurbulence", "2,Frequency=(x=1,y=4,z=2),Amplitude=(x=45,y=50),PhaseAnimation=0.8,RandomPhase=0.25"), ("CurlNoise", "true,Type=Wind,Amplitude=(x=150),SpatialFrequency=(y=0,z=0),TemporalFrequency=0")]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect();
+        let e = drawn(&p, &mut Textures::default());
+        assert_eq!((&e["gpu"]["mass"]["v"], &e["stretch"]["v"]), (&json!(2.0), &json!(0.5)));
+        let v = &e["vortex"];
+        assert_eq!((&v["strength"]["v"], &v["freq"], &v["amp"], &v["anim"], &v["randPhase"], &v["randFreq"]), (&json!(2.0), &json!([1.0, 4.0, 2.0]), &json!([45.0, 50.0, 1.0]), &json!(0.8), &json!(0.25), &json!(0.0)));
+        let c = &e["curl"];
+        assert_eq!((&c["amp"], &c["freq"], &c["time"], &c["wind"]), (&json!([150.0, 1.0, 1.0]), &json!([1.0, 0.0, 0.0]), &json!(0.0), &json!(true)));
+        let none = drawn(&[("VortexTurbulence".to_owned(), "false".to_owned())].into_iter().collect(), &mut Textures::default());
+        assert!(!none.contains_key("vortex") && !none.contains_key("curl"));
     }
 
     #[test]
