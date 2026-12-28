@@ -710,7 +710,15 @@ pub fn volume_info(root: &Element) -> Option<Value> {
                 .filter(|e| e.tag == "Light" || e.tag == "EnvironmentProbe")
                 .filter_map(|e| get_t(e, "EntityCryGUID"))
                 .collect();
-            Some(json!({"kind": "marker", "cls": cls, "members": members}))
+            let mut marker = json!({"kind": "marker", "cls": cls, "members": members});
+            // the colour chart the game grades the picture with around this entity, and how it ranks against others
+            if let Some(c) = find_desc(root, "EntityComponentColorGradient") {
+                if let Some(path) = get_t(c, "texturePath") {
+                    marker["chart"] = json!(path.replace('\\', "/").to_lowercase());
+                    marker["priority"] = json!(fl_or(c, "priority", 0.0));
+                }
+            }
+            Some(marker)
         }
         _ => None,
     }

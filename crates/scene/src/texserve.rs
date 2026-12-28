@@ -282,6 +282,38 @@ pub fn build_texture(p4k: &P4k, e: &TexRef, accept: &[&str], size: usize) -> Opt
     None
 }
 
+/// The side of a colour chart's cube, and the format its texels are stored in (D3DFMT_A16B16G16R16F).
+const CHART_SIDE: usize = 32;
+const CHART_FORMAT: u32 = 113;
+const CHART_TEXEL_BYTES: usize = 8;
+const DDS_HEADER_BYTES: usize = 128;
+
+/// A colour chart of the game (a `ColorGradient` entity's texture) as served bytes: u32 side, then side^3 RGBA half floats, x fastest, then y, then z.
+/// The file is a strip of `side` slices of side x side texels (blue picks the slice).  None for any other kind of file.
+pub fn color_chart(p4k: &P4k, path: &str) -> Option<Vec<u8>> {
+    let entry = p4k.find_path(path, ".dds")?;
+    chart_bytes(&p4k.read(entry).ok()?)
+}
+
+fn chart_bytes(d: &[u8]) -> Option<Vec<u8>> {
+    let u = |o: usize| d.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let side = CHART_SIDE;
+    if d.get(..4)? != b"DDS " || u(12)? as usize != side || u(16)? as usize != side * side || u(84)? != CHART_FORMAT {
+        return None;
+    }
+    let row = side * CHART_TEXEL_BYTES;
+    let pix = d.get(DDS_HEADER_BYTES..DDS_HEADER_BYTES + side * side * row)?;
+    let mut out = Vec::with_capacity(4 + pix.len());
+    out.extend_from_slice(&(side as u32).to_le_bytes());
+    for z in 0..side {
+        for y in 0..side {
+            let at = (y * side + z) * row;
+            out.extend_from_slice(&pix[at..at + row]);
+        }
+    }
+    Some(out)
+}
+
 /// The layered shader's hue table as served bytes: u32 width, height, depth, then RGB bytes (z, y, x order).
 ///
 /// EMPIRICAL, and CONFIRMED against the LayerBlend pixel shader: an 8 x 8 x 16 volume, 24-bit BGR in the file.  The shader samples it at (r',
@@ -401,6 +433,11 @@ impl<'a> TextureHost<'a> {
         Some(got)
     }
 
+    /// A colour chart by its archive path (see [`color_chart`]).
+    pub fn color_chart(&self, path: &str) -> Option<Vec<u8>> {
+        color_chart(self.p4k, path)
+    }
+
     /// The layered shader's hue table (cached), or None.
     pub fn lut(&self) -> Option<Vec<u8>> {
         let mut l = self.lut.lock().unwrap();
@@ -413,6 +450,32 @@ impl<'a> TextureHost<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_colour_chart_strip_becomes_a_cube() {
+        let side = CHART_SIDE;
+        let mut d = vec![0u8; DDS_HEADER_BYTES];
+        d[..4].copy_from_slice(b"DDS ");
+        d[12..16].copy_from_slice(&(side as u32).to_le_bytes());
+        d[16..20].copy_from_slice(&((side * side) as u32).to_le_bytes());
+        d[84..88].copy_from_slice(&CHART_FORMAT.to_le_bytes());
+        for y in 0..side {
+            for x in 0..side * side {
+                // red: the place in the slice, green: the row, blue: the slice
+                for v in [(x % side) as u16, y as u16, (x / side) as u16, 0] {
+                    d.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+        }
+        let out = chart_bytes(&d).unwrap();
+        assert_eq!(out.len(), 4 + side * side * side * CHART_TEXEL_BYTES);
+        let (r, g, b) = (3usize, 5usize, 7usize);
+        let at = 4 + ((b * side + g) * side + r) * CHART_TEXEL_BYTES;
+        assert_eq!(&out[at..at + 6], [3, 0, 5, 0, 7, 0]);
+        d[84] = 0;
+        assert!(chart_bytes(&d).is_none(), "another format");
+        assert!(chart_bytes(&d[..40]).is_none(), "a cut file");
+    }
 
     #[test]
     fn sizes_snap_to_the_nearest_known_one() {

@@ -864,7 +864,7 @@ fn builds_for(bytes: u64) -> &'static Budget {
     }
 }
 
-const SNAP_MAGIC: &[u8; 4] = b"ZSN4";
+const SNAP_MAGIC: &[u8; 4] = b"ZSN5";
 
 pub struct Zone<'a> {
     p4k: &'a P4k,
@@ -961,6 +961,7 @@ impl Counts {
 }
 
 struct VolOut {
+    grades: Grades,
     json: Vec<u8>,
     counts: Value,
     boxes: usize,
@@ -991,6 +992,31 @@ fn water_surface(vol: &Value, m: &Mat) -> Value {
         .map(|p| json!([r4(p[0]), r4(p[1]), r4(p[2])]))
         .collect();
     json!({"pts": pts, "depth": vol["depth"], "fog": vol["fog"], "density": vol["density"], "uv": vol["uv"], "material": vol["material"]})
+}
+
+/// The colour charts of a place (`ColorGradient` entities): each file once, and where each entity that names one stands, with its rank.
+#[derive(Default)]
+struct Grades {
+    charts: Vec<String>,
+    /// [x, y, z, index into `charts`, priority]
+    at: Vec<Value>,
+}
+
+impl Grades {
+    fn add(&mut self, vol: &Value, m: &Mat) {
+        let Some(chart) = vol["chart"].as_str() else {
+            return;
+        };
+        let i = self.charts.iter().position(|c| c == chart).unwrap_or_else(|| {
+            self.charts.push(chart.to_owned());
+            self.charts.len() - 1
+        });
+        self.at.push(json!([rnd(m[3], 3), rnd(m[7], 3), rnd(m[11], 3), i, vol["priority"]]));
+    }
+
+    fn to_json(&self) -> Value {
+        json!({"charts": self.charts, "at": self.at})
+    }
 }
 
 /// AreaBox boxes (12 floats each: the matrix taking the unit cube [-1, 1]^3 to the world box), Room spheres (the matrix taking the
@@ -1039,7 +1065,9 @@ fn compile_volumes(stats: &Stats) -> VolOut {
         ])
     };
     let mut water = vec![];
+    let mut grades = Grades::default();
     for (vol, m) in &stats.volumes {
+        grades.add(vol, m);
         match vol["kind"].as_str().unwrap_or("") {
             "areabox" => {
                 let (lo, hi) = (v3(&vol["box"][0]), v3(&vol["box"][1]));
@@ -1220,6 +1248,7 @@ fn compile_volumes(stats: &Stats) -> VolOut {
         "fogs": fogs.len(), "actions": actions.len(), "navs": nnavs, "markers": mk.to_json(), "rconns": rconns.len(),
         "ledges": nledges, "covers": ncovers, "dboxes": dboxes.len(), "splines": nsplines});
     VolOut {
+        grades,
         water,
         json,
         counts,
@@ -2728,7 +2757,7 @@ impl<'a> Zone<'a> {
             "geoms": geoms.iter().map(Geom::to_json).collect::<Vec<_>>(),
             "bbox": [mn, mx],
             "frames": ZONE_FRAMES, // geo blobs carry the file's own tangent frame after the indices when their header has "tn"
-            "decals": decal_table, "volumes": vol.counts, "water": vol.water, "lights": light_counts.to_json(),
+            "decals": decal_table, "volumes": vol.counts, "water": vol.water, "grades": vol.grades.to_json(), "lights": light_counts.to_json(),
             "palettes": palettes.iter().map(|(p, n)| json!({"path": p, "n": n})).collect::<Vec<_>>(),
             "palslots": pal_slots,
             "livgids": livery_gids, "livshared": hull_shared,
@@ -2899,6 +2928,12 @@ impl<'a> Zone<'a> {
 
     pub fn palette_names(&self) -> Vec<u8> {
         serde_json::to_vec(&self.items.map_or(vec![], |i| i.palette_names())).unwrap()
+    }
+
+    /// Colour chart `i` of the info document's `grades` as served bytes (see `texserve::color_chart`).
+    pub fn color_chart(&self, i: usize) -> Option<Vec<u8>> {
+        let info: Value = serde_json::from_slice(&self.info).ok()?;
+        self.texhost.color_chart(info["grades"]["charts"][i].as_str()?)
     }
 
     /// The layered shader's hue table as served bytes (see `texserve::hue_lut`).
@@ -4028,6 +4063,10 @@ impl ZoneJob {
                 None => Reply::new(404, "text/plain", "no such palette", false),
             },
             ("palettes", _) => json(&z.palette_names()),
+            ("chart", _) => match usize::try_from(ident).ok().and_then(|i| z.color_chart(i)) {
+                Some(b) => bin(&b),
+                None => Reply::new(404, "text/plain", "no such chart", false),
+            },
             ("huelut", _) => match z.hue_lut() {
                 Some(b) => bin(&b),
                 None => Reply::new(404, "text/plain", "no hue table", false),
