@@ -133,6 +133,14 @@ pub fn resolve_maps(p4k: &P4k, def: &Value, b: &BodyFiles) -> Value {
             .find(|(k, _)| k == slot)
             .and_then(|(_, f)| full(f))
     };
+    // a definition of the older form has no elevation map in its material: it names a raw one itself (EMPIRICAL: Delamar)
+    let raw_height = || {
+        let name = def["data"]["General"]["tSphere"]["sHMWorld"]
+            .as_str()
+            .filter(|n| !n.is_empty())?;
+        p4k.find_path(&name.replace('\\', "/"), RAW_HEIGHT)
+            .map(|e| e.name.to_string())
+    };
     let star_mtl = mtl_path
         .strip_suffix(".mtl")
         .map(|s| format!("{}_starmap.mtl", s))
@@ -146,7 +154,7 @@ pub fn resolve_maps(p4k: &P4k, def: &Value, b: &BodyFiles) -> Value {
     let mut out = serde_json::Map::new();
     let mut borrowed = serde_json::Map::new();
     for (k, v) in [
-        ("elev", get("TexSlot8")),
+        ("elev", get("TexSlot8").or_else(raw_height)),
         ("clim", get("TexSlot4")),
         ("splat", get("TexSlot3")),
         ("starmap", star),
@@ -313,9 +321,30 @@ fn ale_bytes(p4k: &P4k, b: &BodyFiles) -> Result<Vec<u8>, String> {
     z.read(&member).map_err(|e| e.to_string())
 }
 
+/// The extension of a height map without a header.
+const RAW_HEIGHT: &str = ".r16";
+
+/// A square raw height map, big-endian u16 (EMPIRICAL: read so, Delamar's placed wrecks and station lie on its ground), as
+/// `(width, height, little-endian bytes)`.
+fn raw_heights(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>), String> {
+    let side = (bytes.len() / 2).isqrt();
+    if side == 0 || side * side * 2 != bytes.len() {
+        return Err("the raw elevation map is not a square of u16".into());
+    }
+    Ok((
+        side,
+        side,
+        bytes.as_chunks::<2>().0.iter().flat_map(|&[a, b]| [b, a]).collect(),
+    ))
+}
+
 /// The elevation map as little-endian u16 bytes: `(width, height, bytes)`.
 pub fn elevation(p4k: &P4k, path: &str) -> Result<(usize, usize, Vec<u8>), String> {
-    let tex = DdsTexture::new(p4k, p4k.get(path).ok_or("no elevation map")?, false)?;
+    let entry = p4k.get(path).ok_or("no elevation map")?;
+    if path.to_ascii_lowercase().ends_with(RAW_HEIGHT) {
+        return raw_heights(&p4k.read(entry).map_err(|e| e.to_string())?);
+    }
+    let tex = DdsTexture::new(p4k, entry, false)?;
     if tex.format.name != "r16" {
         return Err(format!("elevation map is {}, not r16", tex.format.name));
     }
@@ -448,6 +477,16 @@ mod tests {
                 "Data/ObjectContainers/PU/system/nyx/delamar/delamar.socpak",
             ]
         );
+    }
+
+    #[test]
+    fn a_raw_elevation_map_is_a_square_of_big_endian_values() {
+        assert_eq!(
+            raw_heights(&[1, 2, 3, 4, 5, 6, 7, 8]),
+            Ok((2, 2, vec![2, 1, 4, 3, 6, 5, 8, 7]))
+        );
+        assert!(raw_heights(&[1, 2, 3, 4]).is_err());
+        assert!(raw_heights(&[]).is_err());
     }
 
     fn chunk_file(json: &str) -> Vec<u8> {

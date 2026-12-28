@@ -51,12 +51,26 @@ pub fn splat_rgba(def: &Value) -> Option<(usize, usize, Vec<u8>)> {
 
 /// The width and height of the splat map (`data.globalSplatXY`), neither of them 0.
 pub fn splat_size(def: &Value) -> Option<(usize, usize)> {
-    let xy = def["data"]["globalSplatXY"].as_array()?;
-    let (w, h) = (
-        xy.first()?.as_u64()? as usize,
-        xy.get(1)?.as_u64()? as usize,
-    );
-    (w > 0 && h > 0).then_some((w, h))
+    grid_size(def, "globalSplatXY", "globalSplatWidth")
+}
+
+/// The width and height of the random offsets (`data.randomOffsetXY`), neither of them 0.
+pub fn offset_size(def: &Value) -> Option<(usize, usize)> {
+    grid_size(def, "randomOffsetXY", "randomOffsetWidth")
+}
+
+/// A grid's size from `data`: `[width, height]` under `xy`, else the side of a square one under `side` (EMPIRICAL: Delamar's
+/// definition is of this older form).
+fn grid_size(def: &Value, xy: &str, side: &str) -> Option<(usize, usize)> {
+    let data = &def["data"];
+    let (w, h) = match data[xy].as_array() {
+        Some(pair) => (pair.first()?.as_u64()?, pair.get(1)?.as_u64()?),
+        None => {
+            let side = data[side].as_u64()?;
+            (side, side)
+        }
+    };
+    (w > 0 && h > 0).then_some((w as usize, h as usize))
 }
 
 /// Mip 0 of `nearColorGlossLUT` (`which = "nearColorGlossLUT"`) or `bedrockColorGlossLUT`, as 128 x 128 RGBA.
@@ -710,6 +724,16 @@ mod tests {
         assert_eq!(g[2], 100.0);
         assert!((g[3] - 200.0 / 3.0).abs() < 1e-3 && (g[1] - 200.0 / 3.0).abs() < 1e-3);
         assert!(g.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn a_grid_is_given_by_two_sides_or_by_one() {
+        let both = json!({"data": {"globalSplatXY": [4, 2], "randomOffsetXY": [2, 1]}});
+        assert_eq!((splat_size(&both), offset_size(&both)), (Some((4, 2)), Some((2, 1))));
+        let square = json!({"data": {"globalSplatWidth": 8, "randomOffsetWidth": 4}});
+        assert_eq!((splat_size(&square), offset_size(&square)), (Some((8, 8)), Some((4, 4))));
+        assert_eq!(splat_size(&json!({"data": {"globalSplatWidth": 0}})), None);
+        assert_eq!(offset_size(&json!({})), None);
     }
 
     #[test]
