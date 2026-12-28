@@ -9,6 +9,15 @@
 //! colour while its value is inside the threshold range of a condition of the component, the injury levels from the wear
 //! thresholds, and the range of the body temperature scale (the temperatures at which cold and heat start to hurt).
 //!
+//! INFERRED from screenshots of the game (its code raises the flag each status box is drawn by): a box shows only while its
+//! statistic is away from rest, that is health below full, a body temperature that hurts, starved, dehydrated, any drug in the
+//! blood, or an injury.
+//!
+//! MEASURED on screenshots, not read from the records: the three thin lines under the heading tape.  Both screenshots show
+//! them, and no canvas of the layout names their art.  Also measured there, where the records as flattened here differ: the
+//! place and size of the heading tape's numbers and marks, that the tape has none of the small brackets its canvas names, and
+//! that the status boxes fill their row from the left.
+//!
 //! A display is named by a key `hud.<health>.<temp>.<hunger>.<thirst>.<drug>.<wear>.<change>.<throwables>.<consumables>.<held>` (see
 //! [`Readout`], with `.lens` after it for a bare head), so that it can be asked for and kept like any other screen.  A value that is `x` was not given: its widget is not
 //! drawn.
@@ -53,6 +62,31 @@ const COMPASS_WIDGET: &str = "BuildingBlocks_Canvas.H_HUD_Widget_V_Compass";
 const COMPASS_PART: &str = "compass.";
 const COMPASS_YAW: &str = "compassstrip/yawangle";
 const FULL_TURN: u16 = 360;
+/// The three lines under the heading tape, on the canvas of [`CANVAS_SIZE`]: their heights, thickness and colour, the half
+/// width of the straight middle part, and from where to where the side parts run, how far they drop by their ends, in how
+/// many pieces they are drawn and how much of their strength they lose.
+const LINE_Y: [f64; 3] = [39.5, 43.0, 46.5];
+const LINE_THICKNESS: f64 = 1.5;
+const LINE_COLOUR: [f64; 3] = [70.0, 150.0, 215.0];
+const LINE_STRENGTH: f64 = 0.7;
+const LINE_MIDDLE: f64 = 68.0;
+const LINE_SIDE: [f64; 2] = [72.0, 305.0];
+const LINE_DROP: f64 = 5.5;
+const LINE_PIECES: u32 = 8;
+const LINE_FADE: f64 = 0.85;
+/// The heading tape as the screenshots have it: its brackets (not shown), the box of its marks and numbers (turned a quarter,
+/// so a number's `x` is its height) moved down, the marks' length and strength, the numbers' height and size.
+const TAPE_BRACKETS: &str = "HeadingTapeGreeble";
+const TAPE_BOX: &str = "TapeContainer";
+const TAPE_DOWN: f64 = 3.5;
+const TAPE_MARK: &str = "Tick";
+const TAPE_MARK_LENGTH: f64 = 12.0;
+const TAPE_MARK_STRENGTH: f64 = 0.7;
+const TAPE_NUMBER_AT: f64 = 16.0;
+const TAPE_NUMBER_SIZE: f64 = 17.0;
+/// The row of status boxes: its items are in reverse order, and `End` of a reversed row is its left.
+const STATUS_ROW: &str = "StatusWidgetContainer";
+const ROW_END: &str = "End";
 /// The variable the name of the held item is given under (see `bbflat`).
 const HELD_NAME: &str = "helditem/name";
 const ITEM_PREFIX: &str = "EntityClassDefinition.";
@@ -114,7 +148,9 @@ const CONSUMABLES: (&str, &str, usize) = ("consumables", "", 0);
 const KIND_SEPARATOR: char = '+';
 const COUNT_SEPARATOR: char = '~';
 const NOTHING: &str = "0";
-/// Body temperatures in the key are tenths of a degree.
+/// Health in its own units when nothing is wrong with it.
+const FULL_HEALTH: u16 = 100;
+/// Body temperatures and drug levels in the key are in tenths.
 const TENTHS: f64 = 10.0;
 
 /// The grenades and consumables on a person, by class name with their number (in the order of the names).
@@ -157,12 +193,13 @@ fn is_class(s: &str) -> bool {
 /// What a person's head-up display shows.  `None` is a value nobody recorded.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Readout {
-    /// Health, hunger, thirst and drug level in their own units (0 to 100), and the body temperature in degrees Celsius.
+    /// Health, hunger and thirst in their own units (0 to 100), the drug level in per cent and the body temperature in degrees
+    /// Celsius.
     pub health: Option<u16>,
     pub temperature: Option<f64>,
     pub hunger: Option<u16>,
     pub thirst: Option<u16>,
-    pub drug: Option<u16>,
+    pub drug: Option<f64>,
     /// The wear of head, torso, left and right arm, left and right leg.
     pub wear: Option<[u16; 6]>,
     /// Whether health, temperature, hunger and thirst were going up (1), down (-1) or neither.
@@ -178,9 +215,12 @@ pub struct Readout {
 impl Readout {
     pub fn key(&self) -> String {
         let n = |v: Option<u16>| v.map_or(UNKNOWN.to_string(), |v| v.to_string());
-        let temperature = self.temperature.map_or(UNKNOWN.to_string(), |t| {
-            format!("{}", (t * TENTHS).round() as i64)
-        });
+        let tenths = |v: Option<f64>| {
+            v.map_or(UNKNOWN.to_string(), |v| {
+                format!("{}", (v * TENTHS).round() as i64)
+            })
+        };
+        let temperature = tenths(self.temperature);
         let wear = self
             .wear
             .map_or(UNKNOWN.to_string(), |w| w.map(|v| v.to_string()).join("-"));
@@ -205,7 +245,7 @@ impl Readout {
             String::new()
         };
         let held = self.held.as_deref().unwrap_or(UNKNOWN);
-        format!("{KEY_PREFIX}{}.{temperature}.{}.{}.{}.{wear}.{change}.{throwables}.{consumables}.{held}{lens}", n(self.health), n(self.hunger), n(self.thirst), n(self.drug))
+        format!("{KEY_PREFIX}{}.{temperature}.{}.{}.{}.{wear}.{change}.{throwables}.{consumables}.{held}{lens}", n(self.health), n(self.hunger), n(self.thirst), tenths(self.drug))
     }
 
     pub fn parse(key: &str) -> Option<Readout> {
@@ -233,6 +273,7 @@ impl Readout {
                 s.parse().ok().map(Some)
             }
         }
+        let tenths = |s| value::<i16>(s).map(|v| v.map(|v| f64::from(v) / TENTHS));
         let wear = if wear == UNKNOWN {
             None
         } else {
@@ -253,10 +294,10 @@ impl Readout {
             .collect::<Option<_>>()?;
         Some(Readout {
             health: value(health)?,
-            temperature: value::<i16>(temperature)?.map(|t| f64::from(t) / TENTHS),
+            temperature: tenths(temperature)?,
             hunger: value(hunger)?,
             thirst: value(thirst)?,
-            drug: value(drug)?,
+            drug: tenths(drug)?,
             wear,
             change: directions.try_into().ok()?,
             items,
@@ -358,29 +399,25 @@ fn variables(r: &Readout, all: &[Condition]) -> HashMap<String, Var> {
         }
         set(at("statevaluechange"), f64::from(change));
     };
-    if let Some(h) = r.health {
+    if let Some(h) = r.health.filter(|&h| h < FULL_HEALTH) {
         status(NS_HEALTH, f64::from(h), alarm(h == 0), r.change[0]);
     }
-    if let Some(t) = r.temperature {
-        let hurts = holds(all, "BodyTemperature", "Hypothermia", t)
-            || holds(all, "BodyTemperature", "Hyperthermia", t);
-        status(NS_TEMPERATURE, t, alarm(hurts), r.change[1]);
+    let hurts = |t: f64| {
+        holds(all, "BodyTemperature", "Hypothermia", t)
+            || holds(all, "BodyTemperature", "Hyperthermia", t)
+    };
+    if let Some(t) = r.temperature.filter(|&t| hurts(t)) {
+        status(NS_TEMPERATURE, t, MAIN_ALARM, r.change[1]);
     }
     for (ns, v, stat, name, change) in [
         (NS_HUNGER, r.hunger, "Hunger", "Starved", r.change[2]),
         (NS_THIRST, r.thirst, "Thirst", "Dehydrated", r.change[3]),
     ] {
-        if let Some(v) = v {
-            status(
-                ns,
-                f64::from(v),
-                alarm(holds(all, stat, name, f64::from(v))),
-                change,
-            );
+        if let Some(v) = v.map(f64::from).filter(|&v| holds(all, stat, name, v)) {
+            status(ns, v, MAIN_ALARM, change);
         }
     }
-    if let Some(v) = r.drug.filter(|&v| v > 0) {
-        let x = f64::from(v);
+    if let Some(x) = r.drug.filter(|&x| x > 0.0) {
         let drunk = holds(all, "BloodDrugLevel", "Intoxicated", x)
             || holds(all, "BloodDrugLevel", "MildlyIntoxicated", x);
         let main = if holds(all, "BloodDrugLevel", "Overdosed", x) {
@@ -411,8 +448,7 @@ fn variables(r: &Readout, all: &[Condition]) -> HashMap<String, Var> {
         set("static.maxbodytemp".into(), hot);
     }
     if let Some(wear) = r.wear {
-        set(format!("stateattributes/[{NS_DAMAGE:04}]/active"), 1.0);
-        for ((part, stat), worn) in PARTS.iter().zip(wear) {
+        let levels = PARTS.iter().zip(wear).map(|((part, stat), worn)| {
             let level = INJURIES
                 .iter()
                 .enumerate()
@@ -422,6 +458,13 @@ fn variables(r: &Readout, all: &[Condition]) -> HashMap<String, Var> {
                 .map(|(i, _)| i + 1)
                 .max()
                 .unwrap_or(0);
+            (part, level)
+        });
+        let levels: Vec<(&&str, usize)> = levels.collect();
+        if levels.iter().any(|&(_, level)| level > 0) {
+            set(format!("stateattributes/[{NS_DAMAGE:04}]/active"), 1.0);
+        }
+        for (part, level) in levels {
             set(
                 format!("stateattributes/[{NS_DAMAGE:04}]/injuryinfo/{part}/severity"),
                 level as f64,
@@ -633,6 +676,55 @@ fn lay_out(ctx: &Ctx, layout: &str, drawn: &[&str]) -> Option<Vec<Json>> {
     Some(out)
 }
 
+/// Sets the heading tape and the status row where the screenshots have them.
+fn fit_measured(widgets: &mut [Json]) {
+    for w in widgets {
+        let name = w["name"].as_str().unwrap_or("").to_string();
+        if name.starts_with(TAPE_BRACKETS) {
+            w["active"] = json!(false);
+        } else if name == TAPE_BOX {
+            w["pos"][1] = json!(TAPE_DOWN);
+        } else if name == STATUS_ROW {
+            w["flex"]["main"] = json!(ROW_END);
+        } else if name.starts_with(TAPE_MARK) && w["label"].is_null() {
+            w["w"]["v"] = json!(TAPE_MARK_LENGTH);
+            if !w["bg"].is_null() {
+                w["bg"][3] = json!(TAPE_MARK_STRENGTH);
+            }
+        } else if name.starts_with(TAPE_MARK) {
+            w["pos"][0] = json!(TAPE_NUMBER_AT);
+            w["size"] = json!(TAPE_NUMBER_SIZE);
+        }
+    }
+}
+
+/// The lines under the heading tape, as boxes of their own on the canvas.
+fn header_lines() -> Vec<Json> {
+    let centre = CANVAS_SIZE[0] / 2.0;
+    let length = (LINE_SIDE[1] - LINE_SIDE[0]) / f64::from(LINE_PIECES);
+    let mut parts = vec![(centre - LINE_MIDDLE, 2.0 * LINE_MIDDLE, 0.0, LINE_STRENGTH)];
+    for piece in 0..LINE_PIECES {
+        let from = LINE_SIDE[0] + f64::from(piece) * length;
+        // how far along the side part the middle of the piece is
+        let t = (f64::from(piece) + 0.5) / f64::from(LINE_PIECES);
+        let (drop, strength) = (LINE_DROP * t * t, LINE_STRENGTH * (1.0 - LINE_FADE * t));
+        parts.push((centre + from, length, drop, strength));
+        parts.push((centre - from - length, length, drop, strength));
+    }
+    let mut out = vec![];
+    for y in LINE_Y {
+        for &(x, width, drop, strength) in &parts {
+            let size = [width, LINE_THICKNESS];
+            let mut line = holder("", -1, size, [[0.0; 2]; 2], Json::Null);
+            line["pos"] = json!([x, y + drop - LINE_THICKNESS / 2.0]);
+            let [r, g, b] = LINE_COLOUR;
+            line["bg"] = json!([r, g, b, strength]);
+            out.push(line);
+        }
+    }
+    out
+}
+
 /// The picture of the display `key` as the JSON of `bbcanvas::canvas_json`, with the glyphs of `fonts` its texts need; `None` for a
 /// key that is none or records without it.
 pub fn hud_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json> {
@@ -673,6 +765,10 @@ pub fn hud_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json>
     };
     let mut widgets = lay_out(&ctx, look.layout, drawn)?;
     fit_held_panel(&mut widgets);
+    fit_measured(&mut widgets);
+    if drawn.contains(&COMPASS_WIDGET) {
+        widgets.extend(header_lines());
+    }
     let glyphs = fonts_of(&mut widgets, fonts);
     let mut doc = doc_json(
         &ctx,
@@ -698,14 +794,14 @@ mod tests {
             temperature: Some(36.5),
             hunger: None,
             thirst: Some(5),
-            drug: Some(0),
+            drug: Some(0.3),
             wear: Some([0, 14, 250, 0, 0, 0]),
             change: [-1, 0, 0, 1],
             items: None,
             held: None,
             lens: false,
         };
-        assert_eq!(r.key(), "hud.73.365.x.5.0.0-14-250-0-0-0.dnnu.x.x.x");
+        assert_eq!(r.key(), "hud.73.365.x.5.3.0-14-250-0-0-0.dnnu.x.x.x");
         assert_eq!(Readout::parse(&r.key()), Some(r));
         assert_eq!(
             Readout::parse(&Readout::default().key()),
@@ -830,5 +926,75 @@ mod tests {
             !v.contains_key("stateattributes/[0000]/active")
                 && !v.contains_key("stateattributes/[0006]/active")
         );
+    }
+
+    #[test]
+    fn the_header_lines_mirror_each_other_and_fade_outwards() {
+        let lines = header_lines();
+        assert_eq!(lines.len(), 3 * (1 + 2 * LINE_PIECES as usize));
+        let span = |w: &Json| {
+            let x = w["pos"][0].as_f64().unwrap() - CANVAS_SIZE[0] / 2.0;
+            (x, x + w["w"]["v"].as_f64().unwrap())
+        };
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        for w in &lines {
+            let (from, to) = span(w);
+            assert!(lines.iter().any(|m| {
+                let other = span(m);
+                m["pos"][1] == w["pos"][1] && near(other.0, -to) && near(other.1, -from)
+            }));
+        }
+        let strength = |w: &Json| w["bg"][3].as_f64().unwrap();
+        assert!(strength(&lines[1]) > strength(&lines[1 + 2 * (LINE_PIECES as usize - 1)]));
+    }
+
+    #[test]
+    fn the_tape_and_the_status_row_take_their_measured_places() {
+        let mut widgets = vec![
+            json!({"name": "HeadingTapeGreeble2", "active": true}),
+            json!({"name": "Tick4", "w": {"v": 9.0}, "bg": [1.0, 2.0, 3.0, 0.3]}),
+            json!({"name": "TickText5", "pos": [7.0, 42.0], "size": 14.0, "label": {"en": "330"}}),
+            json!({"name": "StatusWidgetContainer", "flex": {"main": "Start"}}),
+        ];
+        fit_measured(&mut widgets);
+        assert_eq!(widgets[0]["active"], false);
+        assert_eq!(widgets[1]["w"]["v"], TAPE_MARK_LENGTH);
+        assert_eq!(widgets[1]["bg"], json!([1.0, 2.0, 3.0, TAPE_MARK_STRENGTH]));
+        assert_eq!(widgets[2]["pos"], json!([TAPE_NUMBER_AT, 42.0]));
+        assert_eq!(widgets[3]["flex"]["main"], ROW_END);
+    }
+
+    #[test]
+    fn a_status_at_rest_has_no_box() {
+        let v = variables(
+            &Readout {
+                health: Some(100),
+                temperature: Some(36.5),
+                hunger: Some(80),
+                thirst: Some(80),
+                drug: Some(0.0),
+                wear: Some([0; 6]),
+                ..Readout::default()
+            },
+            &[],
+        );
+        let boxed = |v: &HashMap<String, Var>| {
+            let mut on: Vec<String> = v
+                .keys()
+                .filter(|k| k.starts_with("stateattributes/") && k.ends_with("/active"))
+                .cloned()
+                .collect();
+            on.sort();
+            on
+        };
+        assert_eq!(boxed(&v), Vec::<String>::new());
+        let drugged = variables(
+            &Readout {
+                drug: Some(0.3),
+                ..Readout::default()
+            },
+            &[],
+        );
+        assert_eq!(boxed(&drugged), ["stateattributes/[0009]/active"]);
     }
 }
