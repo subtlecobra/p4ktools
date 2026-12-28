@@ -3,7 +3,8 @@
 //!
 //! A screen is named by a key `mfd.<maker>.<view>.<aspect>`: the maker code of the seat's dashboard, the view of the records
 //! (`SelfStatus`) and the screen's width over height in hundredths.  The page of each screen comes from the dashboard's
-//! `SMFDModeConfig` (`mfd::screen_defaults`).
+//! `SMFDModeConfig` (`mfd::screen_defaults`).  The annunciator panels over the displays take the same key, with the side of the
+//! panel (`AnnL`, `AnnR`, `AnnC`) as the view: the game's annunciator canvas of that side.
 //!
 //! A key can end in `~` and the values of a ship (see [`Readout`]): the pages then list and count them.  INFERRED: how the
 //! values map on the variables the canvases read (the list of part types in the order given, one entry per generator face).
@@ -651,6 +652,160 @@ fn readout_vars(d: &Dcb, r: &Readout, loc: TextOf) -> HashMap<String, Var> {
     vars
 }
 
+/// The annunciator panels, by the page `mfd::canvas_kind` gives them, each with its canvas.  INFERRED: a dashboard that names a
+/// canvas of its own for a side is drawn with the common one of that side, in the maker's style.
+const ANNUNCIATORS: [(&str, &str); 3] = [
+    (
+        "AnnL",
+        "BuildingBlocks_Canvas.H_Eng_Annunciator_Master_Left",
+    ),
+    (
+        "AnnR",
+        "BuildingBlocks_Canvas.H_Eng_Annunciator_Master_Right",
+    ),
+    (
+        "AnnC",
+        "BuildingBlocks_Canvas.H_Eng_Annunciator_Master_Combined",
+    ),
+];
+/// The width the annunciator canvases are made for; a panel's height follows its screen.
+const ANNUNCIATOR_WIDTH: f64 = 1920.0;
+/// The lights of the panels that a readout says something of, by the localization key of their label, each with the system
+/// whose pips light it (`None`: any system's).  INFERRED: the game's code lights them; no capture records the lights.
+const LIGHTS: [(&str, Option<&str>); 5] = [
+    ("@hud_Pwr", None),
+    ("@flightHUD_Label_WPN", Some("weapons")),
+    ("@hud_Thr", Some("engines")),
+    ("@hud_Shld", Some("shields")),
+    ("@hud_Radar", Some("radar")),
+];
+/// The pictures of a light, as a maker's style names them: the lit one, and what an unlit one has instead.
+const LIGHT_ON: &str = "_Annunciator_On.";
+const LIGHT_OFF: &str = "_Annunciator_Off.";
+const LIT_TEXT: Rgba = [255.0, 255.0, 255.0, 1.0];
+
+/// The view of the display key of a seat's screen of `kind` showing `page` (`mfd::screen_kinds`), `None` for a screen
+/// that no display canvas draws.
+pub fn screen_view(kind: &str, page: &str) -> Option<&'static str> {
+    match kind {
+        "mfd" => crate::mfd::page_view(page),
+        "annunciator" => ANNUNCIATORS
+            .iter()
+            .find(|(side, _)| *side == page)
+            .map(|(side, _)| *side),
+        _ => None,
+    }
+}
+
+/// Whether a light is on by what a readout says; `None` when it says nothing of it.
+fn lit_by(label: &str, pips: &[(String, u8)]) -> Option<bool> {
+    let (_, system) = LIGHTS.iter().find(|(key, _)| *key == label)?;
+    let mut said = pips
+        .iter()
+        .filter(|(s, _)| system.is_none_or(|wanted| s == wanted))
+        .peekable();
+    said.peek()?;
+    Some(said.any(|(_, n)| *n > 0))
+}
+
+/// Whether the widget `i` is `around` or inside it.
+fn inside(widgets: &[Json], mut i: usize, around: usize) -> bool {
+    loop {
+        if i == around {
+            return true;
+        }
+        match widgets[i]["parent"].as_u64() {
+            Some(p) if (p as usize) < i => i = p as usize,
+            _ => return false,
+        }
+    }
+}
+
+/// Shows each light of an annunciator panel as the readout has it: on, off, or (nothing recorded) as its name alone.
+fn light_annunciators(widgets: &mut [Json], pips: &[(String, u8)]) {
+    // each light is one box, which holds its label and its picture
+    let lights: Vec<(usize, Option<bool>)> = widgets
+        .iter()
+        .filter_map(|w| {
+            let label = w["label"]["key"].as_str()?;
+            Some((w["parent"].as_u64()? as usize, lit_by(label, pips)))
+        })
+        .collect();
+    for i in 0..widgets.len() {
+        let Some(&(_, lit)) = lights
+            .iter()
+            .find(|(around, _)| inside(widgets, i, *around))
+        else {
+            continue;
+        };
+        let art = widgets[i]["image"]
+            .as_str()
+            .filter(|p| p.contains(LIGHT_ON));
+        if let Some(path) = art.map(str::to_string) {
+            match lit {
+                Some(true) => {}
+                Some(false) => widgets[i]["image"] = json!(path.replace(LIGHT_ON, LIGHT_OFF)),
+                None => widgets[i]["active"] = json!(false),
+            }
+            // the maker's picture draws the light's outline: the plain box around it is not shown
+            if let Some(frame) = widgets[i]["parent"].as_u64() {
+                widgets[frame as usize]["border"] = Json::Null;
+            }
+        }
+        if lit == Some(true) && widgets[i].get("label").is_some() {
+            widgets[i]["color"] = json!(LIT_TEXT);
+        }
+    }
+}
+
+/// The picture of an annunciator panel as `mfd_json` gives a display.
+fn annunciator_json(
+    d: &Dcb,
+    key: &str,
+    (maker, aspect): (&str, u32),
+    canvas: &str,
+    pips: &[(String, u8)],
+    loc: TextOf,
+    fonts: &[Font],
+) -> Option<Json> {
+    let content = d.find_records(canvas, true).first().copied()?;
+    let (brand, pal) = brand_of(d, maker);
+    let aspect = f64::from(aspect) / 100.0;
+    let ctx = Ctx {
+        d,
+        loc,
+        brand: brand.clone(),
+        palette: pal,
+        vars: HashMap::from([
+            (VAR_BACKGROUND.to_string(), Var::Bool(true)),
+            (VAR_POWER.to_string(), Var::Num(POWERED)),
+        ]),
+        deep_styles: false,
+        looks: true,
+        aspect,
+        library_rows: false,
+        inventory: false,
+    };
+    let mut widgets = flatten(&ctx, content);
+    light_annunciators(&mut widgets, pips);
+    let glyphs = fonts_of(&mut widgets, fonts);
+    let size = [ANNUNCIATOR_WIDTH, (ANNUNCIATOR_WIDTH / aspect).round()];
+    let mut doc = doc_json(&ctx, key, canvas, &brand, size, widgets, "");
+    doc["fonts"] = json!(glyphs);
+    Some(doc)
+}
+
+/// The style of a maker's screens and its colours: the plain one when the maker's has none.
+fn brand_of(d: &Dcb, maker: &str) -> (String, HashMap<&'static str, Rgba>) {
+    let own = style_of(d, maker).unwrap_or_else(|| format!("S_{maker}_HUD"));
+    let pal = palette(d, &format!("{STYLE_PREFIX}{own}"));
+    if pal.is_empty() {
+        let plain = palette(d, &format!("{STYLE_PREFIX}{PLAIN_STYLE}"));
+        return (PLAIN_STYLE.to_string(), plain);
+    }
+    (own, pal)
+}
+
 /// The picture of the display `key` as the JSON of `bbcanvas::canvas_json`, `None` for a key or a view the records do not have.
 pub fn mfd_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json> {
     let (maker, view, aspect) = parse_key(key)?;
@@ -658,16 +813,13 @@ pub fn mfd_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json>
         Some((_, sections)) => Readout::parse(sections)?,
         None => Readout::default(),
     };
+    if let Some((_, canvas)) = ANNUNCIATORS.iter().find(|(side, _)| *side == view) {
+        let screen = (maker, aspect);
+        return annunciator_json(d, key, screen, canvas, &readout.pips, loc, fonts);
+    }
     let (name, canvas) = view_of(d, view)?;
     let content = d.find_records(CONTENT_CANVAS, true).first().copied()?;
-    let own = style_of(d, maker).unwrap_or_else(|| format!("S_{maker}_HUD"));
-    let mut pal = palette(d, &format!("{STYLE_PREFIX}{own}"));
-    let brand = if pal.is_empty() {
-        pal = palette(d, &format!("{STYLE_PREFIX}{PLAIN_STYLE}"));
-        PLAIN_STYLE.to_string()
-    } else {
-        own
-    };
+    let (brand, pal) = brand_of(d, maker);
     let mut vars = HashMap::from([
         (VAR_CANVAS.to_string(), Var::Str(canvas)),
         (VAR_VIEW_NAME.to_string(), Var::Str(name)),
@@ -841,6 +993,42 @@ mod tests {
         assert_eq!(widgets[1]["active"], json!(false));
         assert_eq!(widgets[2]["label"]["es"], NOT_RECORDED);
         assert_eq!(widgets[3]["active"], json!(false));
+    }
+
+    #[test]
+    fn an_annunciator_screen_has_the_side_as_its_view() {
+        assert_eq!(screen_view("annunciator", "AnnL"), Some("AnnL"));
+        assert_eq!(screen_view("annunciator", "Weapons"), None);
+        assert_eq!(screen_view("instrument", ""), None);
+        let k = key("MRAI", "AnnR", 5.0);
+        assert_eq!(parse_key(&k), Some(("MRAI", "AnnR", 500)));
+    }
+
+    #[test]
+    fn a_light_is_on_off_or_unknown_by_the_pips() {
+        let light = |label: &str, at: usize| {
+            vec![
+                json!({"parent": -1}),
+                json!({"parent": at, "border": {}}),
+                json!({"parent": at + 1, "image": "UI/X_Annunciator_On.tif"}),
+                json!({"parent": at, "label": {"key": label}}),
+            ]
+        };
+        let pips = [("weapons".to_string(), 4), ("shields".to_string(), 0)];
+        let mut on = light("@flightHUD_Label_WPN", 0);
+        light_annunciators(&mut on, &pips);
+        assert_eq!(on[2]["image"], "UI/X_Annunciator_On.tif");
+        assert_eq!(on[1]["border"], Json::Null);
+        assert_eq!(on[3]["color"], json!(LIT_TEXT));
+        let mut off = light("@hud_Shld", 0);
+        light_annunciators(&mut off, &pips);
+        assert_eq!(off[2]["image"], "UI/X_Annunciator_Off.tif");
+        assert!(off[3].get("color").is_none());
+        let mut unknown = light("@hud_Thr", 0);
+        light_annunciators(&mut unknown, &pips);
+        assert_eq!(unknown[2]["active"], json!(false));
+        assert_eq!(lit_by("@hud_Pwr", &pips), Some(true));
+        assert_eq!(lit_by("@hud_Pwr", &[]), None);
     }
 
     #[test]

@@ -3275,7 +3275,7 @@ impl<'a> Zone<'a> {
             for (node, pts) in &groups {
                 let screen = painted || (holographic && node.is_some_and(is_mfd));
                 let first = idx.len();
-                // a seat's screen with a page of its own shows the game's display canvas (see bbmfd): the screen's rectangle of the
+                // a seat's screen with a page of its own, or an annunciator panel, shows the game's display canvas (see bbmfd): the screen's rectangle of the
                 // texture is stretched over the whole picture
                 let display = node
                     .filter(|_| screen && dash_role.as_deref() != Some("panel"))
@@ -3283,8 +3283,7 @@ impl<'a> Zone<'a> {
                         dash.as_ref()
                             .and_then(|d| mfd::node_kind(d["screens"].as_object()?, nd))
                     })
-                    .filter(|k| k["kind"] == "mfd")
-                    .and_then(|k| mfd::page_view(k["page"].as_str()?))
+                    .and_then(|k| bbmfd::screen_view(k["kind"].as_str()?, k["page"].as_str()?))
                     .and_then(|view| {
                         let uvs = || pts.iter().flat_map(|p| p.uv.iter());
                         let low =
