@@ -228,6 +228,9 @@ fn drawn(p: &Params, textures: &mut Textures) -> Map<String, Value> {
     }
     put("emissive", val("EmissiveLighting", 0.0));
     put("diffuse", val("DiffuseLighting", 1.0));
+    if yes("ReceiveShadows") {
+        put("receive", json!(true));
+    }
 
     let facing = match get("Facing") {
         Some("Free") => "free",
@@ -646,6 +649,12 @@ mod tests {
         assert_eq!(vector(Some("y=-0.1"), [0.0; 3]), [0.0, -0.1, 0.0]);
         assert_eq!(vector(Some("(x=0.4,y=0.4,z=0.4),ExternalTinting=(0.3,Random=0.2)"), [1.0; 3]), [0.4; 3]);
         assert_eq!(vector(Some("ParticleAge=(t=0.1,v=(x=0.2,y=1,z=1))"), [1.0; 3]), [1.0; 3]);
+    }
+
+    #[test]
+    fn an_emitter_says_whether_it_takes_shadows() {
+        let says = |v: &str| drawn(&[("ReceiveShadows".to_owned(), v.to_owned())].into_iter().collect(), &mut Textures::default()).get("receive").cloned();
+        assert_eq!((says("true"), says("false")), (Some(json!(true)), None));
     }
 
     #[test]
