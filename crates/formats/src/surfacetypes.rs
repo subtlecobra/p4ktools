@@ -134,6 +134,17 @@ pub fn parse_surface_types(data: &[u8]) -> Result<HashMap<String, Surface>> {
     Ok(out)
 }
 
+/// {surface name (lower case): its `fxGroup` (lower case)}: the name a `MaterialEffects` entry lists the effects of this
+/// surface under (`metal_hollow` -> `metal_thin`, `ceramic` -> `rock`). Those without one are left out.
+pub fn fx_groups(root: &cryxml::Element) -> HashMap<String, String> {
+    let mut found = vec![];
+    root.iter("SurfaceType", &mut found);
+    found
+        .into_iter()
+        .filter_map(|s| Some((s.get("name")?.to_lowercase(), s.get("fxGroup").filter(|g| !g.is_empty())?.to_lowercase())))
+        .collect()
+}
+
 /// False when faces of this surface type do not stop the player: no_collide, vehicle-only, or a coll_types mask without the
 /// player bit.  An unknown surface (None) or one without coll_types keeps the geometry's flags -> true.
 pub fn player_collides(entry: Option<&Surface>) -> bool {
@@ -171,5 +182,17 @@ mod tests {
         let mut a = HashMap::new();
         a.insert("no_collide".to_string(), "1".to_string());
         assert!(!player_collides(Some(&surface_entry("mat_no_collide", &a))));
+    }
+
+    #[test]
+    fn a_surface_is_grouped_by_its_fx_group() {
+        let element = |tag: &str, attrs: &[(&str, &str)], children| cryxml::Element {
+            tag: tag.into(),
+            attrs: attrs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            text: String::new(),
+            children,
+        };
+        let types = vec![element("SurfaceType", &[("name", "Metal_Hollow"), ("fxGroup", "metal_thin")], vec![]), element("SurfaceType", &[("name", "bare")], vec![])];
+        assert_eq!(fx_groups(&element("SurfaceTypes", &[], types)), HashMap::from([("metal_hollow".to_string(), "metal_thin".to_string())]));
     }
 }

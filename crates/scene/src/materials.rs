@@ -40,6 +40,18 @@ pub fn surface_table(p4k: &P4k) -> HashMap<String, Surface> {
         .unwrap_or_default()
 }
 
+/// `{surface name (lower case): its effect group}` of the archive's SurfaceTypes.xml ({} if missing or unreadable).
+pub fn surface_fx_groups(p4k: &P4k) -> HashMap<String, String> {
+    p4k.find_path(SURFACE_TYPES_FILE, ".xml")
+        .and_then(|e| p4k.read(e).ok())
+        .and_then(|d| p4k_formats::cryxml::parse(&d).ok())
+        .map(|root| surfacetypes::fx_groups(&root))
+        .unwrap_or_default()
+}
+
+/// The effect group that is taken where a material says nothing.
+const DEFAULT_SURFACE_GROUP: &str = "default";
+
 pub use crate::items::ItemMaterialSource;
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -1026,6 +1038,7 @@ pub struct MatRegistry<'a> {
     decoded: HashMap<(String, String), Option<Value>>,
     pub notes: BTreeSet<String>,
     surfaces: Option<HashMap<String, Surface>>,
+    surface_groups: Option<HashMap<String, String>>,
 }
 
 /// The picture a sub-material is coloured by.  Organic (planet rock / cave shells / asteroids, 2,506 sub-materials): TexSlot1 is the BlendMap (a `_blend` data map: red / green /
@@ -1100,6 +1113,7 @@ impl<'a> MatRegistry<'a> {
             decoded: HashMap::new(),
             notes: BTreeSet::new(),
             surfaces: None,
+            surface_groups: None,
         }
     }
 
@@ -1446,12 +1460,25 @@ impl<'a> MatRegistry<'a> {
             if let Some(sub) = mtl::sub_material(&subs, sub_idx) {
                 let mut mat = self.describe(sub);
                 self.outdoors(sub, &mut mat);
+                if let Some(group) = self.surface_group(&sub.surface) {
+                    mat["surf"] = json!(group);
+                }
                 self.materials.push(mat);
                 gi = self.materials.len() as i64 - 1;
             }
         }
         self.mat_idx.insert(key, gi);
         gi
+    }
+
+    /// The effect group of a surface type, for what is shown where a shot lands; None for the default one.
+    fn surface_group(&mut self, surface: &str) -> Option<String> {
+        if surface.is_empty() {
+            return None;
+        }
+        let p4k = self.p4k;
+        let groups = self.surface_groups.get_or_insert_with(|| surface_fx_groups(p4k));
+        groups.get(&surface.to_lowercase()).filter(|g| *g != DEFAULT_SURFACE_GROUP).cloned()
     }
 
     /// What a water volume's material says of its surface: how often the waves repeat per metre (`Tilling`), how steep they are

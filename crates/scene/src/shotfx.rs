@@ -36,8 +36,8 @@ const HEAT_SOURCE: &str = "Heat";
 /// The helpers of effects that are no muzzle flash hold one of these.
 const NOT_MUZZLE: [&str; 3] = ["shell", "vent", "hole"];
 const SHELL_HELPER: &str = "shell";
-/// The surfaces whose impacts are sent: what a shot most often ends on, and a body.
-const SURFACES: [&str; 4] = ["default", "metal", "concrete", "flesh_human"];
+/// The surface a hit takes where nothing says another; the other surfaces that play the same name it.
+const DEFAULT_SURFACE: &str = "default";
 /// The surfaces a blast's material effect is read for, the first it names: a built one (ships, stations) and the ground.
 const HARD: [&str; 3] = ["metal", "default", "concrete"];
 const GROUND: [&str; 6] = ["soil", "rock", "sand", "gravel", "default", "metal"];
@@ -197,6 +197,13 @@ impl Gather<'_, '_> {
     fn material(&mut self, name: &str, surfaces: &[&str]) -> Vec<Value> {
         let Some(root) = self.xml(MATERIAL_EFFECTS).filter(|_| !name.is_empty()) else { return vec![] };
         let Some(found) = surfaces.iter().find_map(|s| self.surface_effect(&root, name, s)) else { return vec![] };
+        self.parts(&found, false)
+    }
+
+    /// The particle parts of one effect of a library. With `blanks` an entry of a random choice that names nothing is kept,
+    /// as an effect of no emitters: the pick may fall on it (INFERRED from the lists, which hold such entries beside the
+    /// named ones).
+    fn parts(&mut self, found: &Element, blanks: bool) -> Vec<Value> {
         let mut out = vec![];
         for child in &found.children {
             let among: Vec<&Element> = match child.tag.as_str() {
@@ -217,10 +224,13 @@ impl Gather<'_, '_> {
                         size.insert("far".into(), json!([min, max, number("maxscaledist").unwrap_or(0.0)]));
                     }
                     let path = named.text.trim();
+                    if blanks && path.is_empty() {
+                        return Some(json!({ "fx": [] }));
+                    }
                     self.part(path, &size).filter(|_| path.contains('|'))
                 })
                 .collect();
-            if !choice.is_empty() {
+            if choice.iter().any(|c| c["fx"].as_array().is_some_and(|a| !a.is_empty())) {
                 out.push(Value::Array(choice));
             }
         }
@@ -276,20 +286,22 @@ impl Gather<'_, '_> {
         Some(json!({ "radius": radius, "death": true, "hard": part, "ground": part }))
     }
 
-    /// The effects of a hit, per surface: the `MaterialEffects` entry of the ammunition's `hitEffect`.
+    /// The effects of a hit, per surface: the `MaterialEffects` entry of the ammunition's `hitEffect`. Each surface has the
+    /// parts that play together, each a list of emitter lists to pick one of; one that plays the same as another is that
+    /// one's name instead.
     fn impacts(&mut self, name: &str) -> Map<String, Value> {
         let mut out = Map::new();
         let Some(root) = self.xml(MATERIAL_EFFECTS).filter(|_| !name.is_empty()) else { return out };
-        for surface in SURFACES {
-            let Some(found) = self.surface_effect(&root, name, surface) else { continue };
-            fn named(el: &Element) -> Option<String> {
-                Some(el.find("Name")?.text.trim().to_owned()).filter(|t| t.contains('|'))
+        let mut sent: BTreeMap<String, String> = BTreeMap::new();
+        for (surface, fx) in impact_surfaces(&root, name) {
+            if let Some(first) = sent.get(&fx) {
+                out.insert(surface, json!(first));
+                continue;
             }
-            let mut paths: Vec<String> = found.children.iter().filter(|c| c.tag == "Particle").filter_map(named).collect();
-            // one of a random choice
-            paths.extend(found.children.iter().filter(|c| c.tag == "RandEffect").filter_map(|r| r.children.iter().filter(|c| c.tag == "Particle").find_map(named)));
-            paths.dedup();
-            out.insert(surface.to_owned(), Value::Array(self.joined(&paths)));
+            let Some(found) = self.surface_effect(&root, name, &surface) else { continue };
+            let parts: Vec<Value> = self.parts(&found, true).iter().map(|choice| choice.as_array().into_iter().flatten().map(|c| c["fx"].clone()).collect()).collect();
+            out.insert(surface.clone(), Value::Array(parts));
+            sent.insert(fx, surface);
         }
         out
     }
@@ -344,6 +356,16 @@ impl Gather<'_, '_> {
         }
         muzzle_points(&frames)
     }
+}
+
+/// The surfaces a `MaterialEffects` entry names effects for, with the effect of each, the default one first.
+fn impact_surfaces(root: &Element, name: &str) -> Vec<(String, String)> {
+    let mut customs = vec![];
+    root.iter("CustomEffect", &mut customs);
+    let Some(entry) = customs.into_iter().find(|c| c.get("name") == Some(name)) else { return vec![] };
+    let mut out: Vec<(String, String)> = entry.children.iter().filter_map(|g| Some((g.get("name")?.to_owned(), g.get("fx")?.to_owned()))).collect();
+    out.sort_by_key(|(surface, _)| surface != DEFAULT_SURFACE);
+    out
 }
 
 /// The parameters of a bolt material as the page draws them. `points` are `[y, radius]` of the spheres along the bolt, the head first,
@@ -467,6 +489,15 @@ mod tests {
         let mut found = vec![];
         explosion_params(&record, false, &mut found);
         assert_eq!(found.iter().map(|(_, death)| *death).collect::<Vec<_>>(), [false, true]);
+    }
+
+    #[test]
+    fn the_surfaces_of_an_impact_are_listed_the_default_first() {
+        let element = |tag: &str, attrs: &[(&str, &str)], children| Element { tag: tag.into(), attrs: attrs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(), children, text: String::new() };
+        let ground = vec![element("g", &[("name", "wood"), ("fx", "lib:wood")], vec![]), element("g", &[("name", "default"), ("fx", "lib:metal")], vec![])];
+        let root = element("MaterialEffects", &[], vec![element("CustomEffect", &[("name", "ammo_a")], ground)]);
+        assert_eq!(impact_surfaces(&root, "ammo_a"), [("default".to_owned(), "lib:metal".to_owned()), ("wood".to_owned(), "lib:wood".to_owned())]);
+        assert!(impact_surfaces(&root, "ammo_b").is_empty());
     }
 
     #[test]
