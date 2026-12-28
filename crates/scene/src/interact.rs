@@ -40,6 +40,67 @@ const DASH_CLIPS: [(&str, &str); 2] = [
     ("dashboard_deploy", "dashboard_retract"),
     ("cockpit_dashboard_enter", "cockpit_dashboard_exit"),
 ];
+/// What a part of a ship's hull is, as the `part` of its feed item.
+pub const PART_CANOPY: &str = "canopy";
+pub const PART_VTOL: &str = "vtol";
+pub const PART_WINGS: &str = "wings";
+/// A part the game moves with the landing gear.
+pub const PART_GEAR: &str = "gear";
+/// A clip of one of these words is none of a hull's parts: the ladder of a cockpit, the canopy blown off by an ejection, the
+/// second pose of a canopy opened while docked.
+const PART_SKIPPED: [&str; 3] = ["ladder", "eject", "docked"];
+/// The words of the clips that move a part out, each with the word of the clip that moves it back.
+const PART_WAYS: [(&str, &str); 3] = [("open", "close"), ("deploy", "retract"), ("rotate_up", "rotate_down")];
+/// The ships whose `.adb` plays the VTOL clip as part of the landing gear (the Fury's and the San'tok.yai's).
+const GEAR_VTOL_SHIPS: [&str; 2] = ["misc_fury", "xnaa_santokyai"];
+/// The ships whose `canopy_open` is the ejection: their `.adb` opens the canopy with `canopy_close` played backwards (the
+/// Gladius's).
+const EJECT_OPEN_SHIPS: [&str; 1] = ["aegs_gladius"];
+/// The clips of wings the `.adb` plays with the landing gear: the Guardians' and the Constellations' name the gear, the
+/// San'tok.yai's say they transform.
+const GEAR_WING_WORDS: [&str; 2] = ["landing_gear", "transform"];
+
+/// Which part of a ship the clip `anim` of the hull `stem` moves out, with the name of the clip that moves it back.
+fn part_of_clip(stem: &str, anim: &str) -> Option<(&'static str, String)> {
+    if PART_SKIPPED.iter().any(|w| anim.contains(w)) {
+        return None;
+    }
+    let back = PART_WAYS.iter().find(|(out, _)| anim.contains(out)).map(|(out, back)| anim.replace(out, back));
+    let with_gear = GEAR_VTOL_SHIPS.iter().any(|s| stem.starts_with(s));
+    let kind = if anim.contains("wing") && GEAR_WING_WORDS.iter().any(|w| anim.contains(w)) {
+        PART_GEAR
+    } else if anim.contains("vtol") {
+        // the Auroras name theirs `vtol` alone
+        if back.is_none() && anim != "vtol" {
+            return None;
+        }
+        if with_gear { PART_GEAR } else { PART_VTOL }
+    } else if anim.contains("wing") {
+        back.as_ref()?;
+        PART_WINGS
+    } else if anim.contains("canopy") || anim.contains("cockpit_open") {
+        back.as_ref()?;
+        PART_CANOPY
+    } else {
+        return None;
+    };
+    // the clip that moves back is never the one that moves out
+    if PART_WAYS.iter().any(|(_, b)| anim.contains(b)) {
+        return None;
+    }
+    Some((kind, back.unwrap_or_default()))
+}
+
+/// A split made of a closing clip alone, turned into one that opens with that clip backwards and closes with it.
+fn opened_backwards(mut dg: Dg) -> Dg {
+    dg.seconds_close = dg.seconds;
+    for joint in &mut dg.joints {
+        joint.c = joint.o.take();
+        joint.o = joint.c.as_ref().map(|keys| keys.backwards(dg.seconds));
+    }
+    dg
+}
+
 /// What the names end in of a dashboard that calls its pair after its own model (the Idris copilot's).
 const OWN_CLIPS: (&str, &str) = ("_deploy", "_retract");
 pub const EXIT_BACK: f64 = 0.9;
@@ -73,7 +134,8 @@ struct Regexes {
 /// What an entity class is, as `Catalog::describe` answers (a `kind` and kind-specific fields).
 #[derive(Debug, Clone, Default)]
 pub struct Desc {
-    /// door | seat | turret | aim | ladder | panel | dash (a cockpit dashboard that moves, found by its model, not its class)
+    /// door | seat | turret | aim | ladder | panel | dash (a cockpit dashboard that moves, found by its model, not its class) |
+    /// part (of a ship's hull: canopy, VTOL, wings)
     pub kind: &'static str,
     pub radius: f64,
     // door
@@ -457,6 +519,16 @@ pub struct Keys {
 }
 
 impl Keys {
+    /// The same movement played backwards over a clip `seconds` long.
+    fn backwards(&self, seconds: f64) -> Keys {
+        let turned = |values: &Vec<f64>| values.chunks(values.len() / self.t.len().max(1)).rev().flatten().copied().collect();
+        Keys {
+            t: self.t.iter().rev().map(|t| round_n((seconds - t).max(0.0), 4)).collect(),
+            q: self.q.as_ref().map(turned),
+            p: self.p.as_ref().map(turned),
+        }
+    }
+
     pub fn to_json(&self) -> Value {
         json!({"t": self.t, "q": self.q, "p": self.p})
     }
@@ -1819,6 +1891,49 @@ impl<'a> Catalog<'a> {
             .map_or([None, None], |cg| hand_nodes(&cg.nodes, None))
     }
 
+    /// The parts of a ship's hull that move by clips of its own `.chrparams` (canopies, VTOL engines, wings), each with what it
+    /// is (`PART_*`).  A node two clips move belongs to the first of them by name.
+    pub fn part_groups(&self, src: &GeoSource, geo_name: &str) -> Vec<(&'static str, Arc<Dg>)> {
+        let path = geo_name.to_lowercase().replace('\\', "/");
+        let stem = &geo_name[..geo_name.rfind('.').unwrap_or(geo_name.len())];
+        let file = path.rsplit('/').next().unwrap_or(&path);
+        let info = self
+            .archive_name(&format!("{}.chrparams", stem))
+            .and_then(|cp| self.read_name(&cp))
+            .and_then(|b| dba::parse_chrparams(&b).ok());
+        let (Some(info), Some(cg)) = (info, self.cgf(src, geo_name)) else {
+            return Vec::new();
+        };
+        let mut wanted: Vec<(&str, &'static str, String)> = info
+            .anims
+            .iter()
+            .filter_map(|(name, _)| {
+                part_of_clip(file, &name.to_lowercase()).map(|(kind, back)| (name.as_str(), kind, back))
+            })
+            .collect();
+        wanted.sort();
+        let dbs = self.chr_dbs(&info);
+        let look = |a: &str| dba::clip_for(&info, &dbs, a).or_else(|| self.clip_named(src, geo_name, a, ""));
+        let mut claimed: HashSet<usize> = HashSet::new();
+        let mut out = Vec::new();
+        for (name, kind, back) in wanted {
+            let Some(open) = look(name) else { continue };
+            let close = Some(back).filter(|b| !b.is_empty()).and_then(|b| look(&b));
+            let backwards = kind == PART_CANOPY && EJECT_OPEN_SHIPS.iter().any(|s| file.starts_with(s));
+            let dg = match close.as_deref().filter(|_| backwards) {
+                Some(close) => split_door(&cg.nodes, Some(close), None, false, None).map(opened_backwards),
+                None => split_door(&cg.nodes, Some(&open), close.as_deref(), false, None),
+            };
+            let Some(dg) = dg else { continue };
+            if dg.moving.iter().any(|n| claimed.contains(n)) {
+                continue;
+            }
+            claimed.extend(dg.moving.iter().copied());
+            out.push((kind, Arc::new(dg)));
+        }
+        out
+    }
+
     /// How to split a cockpit dashboard into the parts that move when a pilot takes the controls (`DASH_CLIPS` of its
     /// .chrparams: flight sticks and throttle come to the hands, monitors to the eyes), the rest pose being the stowed one; None
     /// for any other model.  "Open" is deployed.
@@ -2622,5 +2737,33 @@ mod tests {
         let r = mat_to_quat(&m);
         let dot: f64 = q.iter().zip(r.iter()).map(|(a, b)| a * b).sum();
         assert!(dot.abs() > 0.999999);
+    }
+}
+
+#[cfg(test)]
+mod part_tests {
+    use super::*;
+
+    #[test]
+    fn keys_played_backwards_end_where_they_began() {
+        let keys = Keys { t: vec![0.0, 1.0, 4.0], q: None, p: Some(vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 3.0, 4.0]) };
+        let back = keys.backwards(4.0);
+        assert_eq!(back.t, vec![0.0, 3.0, 4.0]);
+        assert_eq!(back.p, Some(vec![2.0, 3.0, 4.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn a_clip_says_which_part_it_moves_and_its_way_back() {
+        let part = |stem, anim| part_of_clip(stem, anim);
+        assert_eq!(part("aegs_x", "canopy_open"), Some((PART_CANOPY, "canopy_close".to_owned())));
+        assert_eq!(part("aegs_x", "canopy_close"), None);
+        assert_eq!(part("aegs_x", "canopy_eject"), None);
+        assert_eq!(part("orig_x", "canopy_ladder_deploy"), None);
+        assert_eq!(part("x", "wings_deploy"), Some((PART_WINGS, "wings_retract".to_owned())));
+        assert_eq!(part("x", "vtol"), Some((PART_VTOL, String::new())));
+        assert_eq!(part("x", "vtol_retract"), None);
+        assert_eq!(part("x", "landing_gear_wings_deploy"), Some((PART_GEAR, "landing_gear_wings_retract".to_owned())));
+        assert_eq!(part("misc_fury", "vtol_deploy"), Some((PART_GEAR, "vtol_retract".to_owned())));
+        assert_eq!(part("x", "landing_gear_extend"), None);
     }
 }

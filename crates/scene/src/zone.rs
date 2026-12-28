@@ -2104,6 +2104,46 @@ impl<'a> Zone<'a> {
             if let Some(p) = r.pal.as_deref().filter(|p| !p.is_empty()) {
                 pal_count.add(p);
             }
+            // a ship's hull has parts that move by clips of its own (canopy, VTOL engines, wings): each a piece of its own
+            let parts_of_hull: Vec<(&str, Arc<Dg>)> = match cat {
+                Some(c)
+                    if spec.parts.is_some()
+                        && spec.hull.as_deref().and_then(|h| gidx_get(p4k, h)).is_some_and(|h| h.name.as_ref() == r.name)
+                        && r.ride.is_none()
+                        && r.part.is_none()
+                        && tag.is_none()
+                        && r.m == IDENT =>
+                {
+                    c.part_groups(&src, &r.name)
+                }
+                _ => Vec::new(),
+            };
+            let mut apart: Vec<usize> = Vec::new();
+            for (kind, dg) in parts_of_hull {
+                let ei = tagged.len();
+                for (gi, grp) in dg.groups.iter().enumerate() {
+                    let sub = Some(SubSpec {
+                        inside: true,
+                        nodes: grp.nodes.clone(),
+                        part: None,
+                    });
+                    by_key
+                        .entry((r.name.clone(), ov.clone(), sub, ui.clone()))
+                        .or_default()
+                        .push((i, Some(Link { to: LinkTo::Leaves(ei), gi: Some(gi) })));
+                }
+                apart.extend(dg.moving.iter().copied());
+                tagged.push(Tagged {
+                    tag: inter::part_tag(spec.title.as_deref().unwrap_or_default(), kind),
+                    m: r.m,
+                    geo: r.name.clone(),
+                    dg: Some(dg),
+                    leaves: vec![],
+                    car: None,
+                    riders: vec![],
+                });
+            }
+            apart.sort_unstable();
             if let Some((_, split)) = cut.as_ref().filter(|(name, _)| {
                 *name == r.name
                     && r.part.is_none()
@@ -2123,9 +2163,25 @@ impl<'a> Zone<'a> {
                         .or_default()
                         .push((i, clink));
                 }
+                let mut grouped = split.grouped();
+                grouped.extend(apart);
+                grouped.sort_unstable();
+                grouped.dedup();
                 let rest = Some(SubSpec {
                     inside: false,
-                    nodes: split.grouped(),
+                    nodes: grouped,
+                    part: None,
+                });
+                by_key
+                    .entry((r.name.clone(), ov.clone(), rest, ui.clone()))
+                    .or_default()
+                    .push((i, clink));
+                continue;
+            }
+            if !apart.is_empty() {
+                let rest = Some(SubSpec {
+                    inside: false,
+                    nodes: apart,
                     part: None,
                 });
                 by_key
@@ -2396,6 +2452,15 @@ impl<'a> Zone<'a> {
                                     .chain(geoms[g].lods.iter().copied())
                                     .collect();
                                 hull_shared = by_key[&hkey].len() > 1;
+                            } else {
+                                // a hull in pieces: every piece takes the livery
+                                let mut pieces: Vec<usize> = gid_of
+                                    .iter()
+                                    .filter(|(k, _)| k.0 == hkey.0 && k.1 == hkey.1 && k.3.is_none())
+                                    .flat_map(|(_, &g)| std::iter::once(g).chain(geoms[g].lods.iter().copied()))
+                                    .collect();
+                                pieces.sort_unstable();
+                                livery_gids = pieces;
                             }
                         }
                     }

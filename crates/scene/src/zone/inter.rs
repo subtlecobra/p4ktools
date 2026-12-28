@@ -192,6 +192,24 @@ pub(super) fn dash_tag(geo: &str) -> Tag {
     }
 }
 
+/// The tag of a part of a ship's hull that moves (`Catalog::part_groups`): a `part` item of the feed, with the ship's title
+/// as its class and what the part is as its name.
+pub(super) fn part_tag(title: &str, part: &str) -> Tag {
+    Tag {
+        cls: title.to_string(),
+        name: Some(part.to_string()),
+        d: Arc::new(Desc {
+            kind: "part",
+            ..Default::default()
+        }),
+        scope: None,
+        guid: None,
+        links: vec![],
+        uid: None,
+        parent: None,
+    }
+}
+
 /// The `models[]` entry (joints and groups, shared by every instance of a door / seat / turret model) of a split model.
 /// A placement as [x, y, z, qx, qy, qz, qw], its scale left out.
 fn pose_json(m: &Mat) -> Value {
@@ -488,6 +506,16 @@ pub(super) fn compile_interactables(
             let hands = hand_poses(m, &dg.hands);
             items.push(json!({"id": items.len(), "k": "dash", "cls": tag.cls, "label": nice, "p": rv(&ivo::xform(m, dg.centre), 3), "t": r(dg.seconds, 3),
                 "tc": r(dg.seconds_close, 3), "m": mi, "hands": hands, "leaves": ent.leaves.iter().map(Leaf::json).collect::<Vec<_>>()}));
+            continue;
+        }
+        if d.kind == "part" {
+            let Some(dg) = ent.dg.as_ref() else { continue };
+            // the parts of one hull share its file: each split is a model of its own
+            let mi = models.len();
+            models.push(model_of_dg(dg));
+            *counts.entry("part").or_insert(0) += 1;
+            items.push(json!({"id": items.len(), "k": "part", "part": tag.name, "cls": tag.cls, "label": nice, "p": rv(&ivo::xform(m, dg.centre), 3),
+                "t": r(dg.seconds, 3), "tc": r(dg.seconds_close, 3), "m": mi, "leaves": ent.leaves.iter().map(Leaf::json).collect::<Vec<_>>()}));
             continue;
         }
         if d.kind == "panel" {
