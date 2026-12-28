@@ -13,6 +13,8 @@
 use std::f64::consts::{FRAC_PI_2, PI};
 use std::sync::Arc;
 
+use crate::texels::Texels;
+
 /// The scale of a detail tile: `(t / 65535 - 0.5) * TILE_SPAN_M`.
 const TILE_SPAN_M: f64 = 2000.0;
 const R16_MAX: f64 = 65535.0;
@@ -40,7 +42,7 @@ const MIP_BIAS: f64 = -1.0;
 pub struct R16 {
     pub w: usize,
     pub h: usize,
-    pub v: Vec<u16>,
+    pub v: Texels<u16>,
     mips: Vec<R16>,
 }
 
@@ -51,13 +53,19 @@ impl R16 {
         loop {
             let last = mips
                 .last()
-                .map_or((w, h, v.as_slice()), |m| (m.w, m.h, m.v.as_slice()));
+                .map_or((w, h, v.as_slice()), |m| (m.w, m.h, &m.v));
             match halve(last.0, last.1, last.2) {
                 Some(next) => mips.push(next),
                 None => break,
             }
         }
-        R16 { w, h, v, mips }
+        R16 { w, h, v: v.into(), mips }
+    }
+
+    /// Has the image and its mip chain kept where `keep` puts them.
+    pub fn keep_in(&mut self, keep: &impl Fn(&[u16]) -> Texels<u16>) {
+        self.v = keep(&self.v);
+        self.mips.iter_mut().for_each(|m| m.keep_in(keep));
     }
 
     pub fn from_le(w: usize, h: usize, bytes: &[u8]) -> Option<R16> {
@@ -131,9 +139,9 @@ pub struct HeightField {
     pub fractal_scale: f64,
     /// The splat size and the class (0 to 15) of each texel.
     pub splat: (usize, usize),
-    pub classes: Vec<u8>,
+    pub classes: Texels<u8>,
     /// `randomOffset`, a byte per splat texel; empty when the engine would not use it.
-    pub offsets: Vec<u8>,
+    pub offsets: Texels<u8>,
     pub offsets_2d: bool,
     pub eco_blending: bool,
     /// The tile of each class (16 entries).
@@ -159,7 +167,7 @@ fn halve(w: usize, h: usize, v: &[u16]) -> Option<R16> {
     Some(R16 {
         w: hw,
         h: hh,
-        v: out,
+        v: out.into(),
         mips: vec![],
     })
 }
@@ -318,6 +326,28 @@ mod tests {
         R16::new(4, 4, vec![v; 16])
     }
 
+    /// The image with one texel changed.
+    fn set(t: &mut R16, at: usize, v: u16) {
+        let mut own = t.v.to_vec();
+        own[at] = v;
+        t.v = own.into();
+    }
+
+    #[test]
+    fn an_image_and_its_mips_kept_elsewhere_read_the_same() {
+        let mut image = flat(20000);
+        set(&mut image, 0, 0);
+        image = R16::new(4, 4, image.v.to_vec());
+        let before = (image.sample_lod(0.3, 0.6, 0.5), image.mips.len());
+        let moved = std::cell::Cell::new(0);
+        image.keep_in(&|texels| {
+            moved.set(moved.get() + 1);
+            Texels::kept_in(texels.to_vec().into_boxed_slice())
+        });
+        assert_eq!(moved.get(), 1 + before.1);
+        assert_eq!((image.sample_lod(0.3, 0.6, 0.5), image.mips.len()), before);
+    }
+
     fn field() -> HeightField {
         HeightField {
             elev: flat(49151),
@@ -326,8 +356,8 @@ mod tests {
             g_scale: 1.0,
             fractal_scale: 2.0,
             splat: (4, 4),
-            classes: vec![0; 16],
-            offsets: vec![0; 16],
+            classes: vec![0; 16].into(),
+            offsets: vec![0; 16].into(),
             offsets_2d: true,
             eco_blending: true,
             tiles: vec![None; 16],
@@ -363,7 +393,7 @@ mod tests {
     #[test]
     fn bilinear_wraps_in_both_axes() {
         let mut t = flat(0);
-        t.v[3] = 65535;
+        set(&mut t, 3, 65535);
         assert!((t.bilinear(3.5, 0.0) - 0.5).abs() < 1e-9);
         assert!((t.bilinear(-0.5, 0.0) - 0.5).abs() < 1e-9);
         assert!((t.bilinear(3.0, 3.5) - 0.5).abs() < 1e-9);
@@ -379,7 +409,7 @@ mod tests {
                 .collect(),
         );
         assert_eq!(t.mips.len(), 2);
-        assert_eq!(t.mips[0].v, vec![20000; 4]);
+        assert_eq!(t.mips[0].v[..], [20000; 4]);
         assert!((t.sample_lod(0.3, 0.6, 1.0) - 20000.0 / R16_MAX).abs() < 1e-9);
         // past the chain the last level answers
         assert!((t.sample_lod(0.3, 0.6, 9.0) - 20000.0 / R16_MAX).abs() < 1e-9);
@@ -397,7 +427,7 @@ mod tests {
                 .map(|i| if (i % 64) % 2 == 0 { 0 } else { 65535 })
                 .collect(),
         );
-        t.v[0] = 0;
+        set(&mut t, 0, 0);
         f.tiles[0] = Some(Arc::new(t));
         f.fractal_scale = 1.0;
         let (d, u, v) = ([1.0, 0.0, 0.0], 0.1003, 0.5);

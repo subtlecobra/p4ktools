@@ -1142,7 +1142,7 @@ pub fn resolve_container(p4k: &P4k, path: &str) -> Option<String> {
     }
     let idx = p4k.lower_index(".socpak");
     idx.map
-        .get(&cand.to_lowercase())
+        .get(cand.to_lowercase().as_str())
         .map(|&i| p4k.entries[i].name.to_string())
 }
 

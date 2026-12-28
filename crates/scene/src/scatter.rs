@@ -26,6 +26,7 @@ use std::collections::HashMap;
 
 use p4k::P4k;
 use p4k_formats::planetheight::{planet_uv, tangent_frame, HeightField};
+use p4k_formats::texels::Texels;
 use serde_json::Value;
 
 use crate::objectpreset::{self, Brush, ObjectPreset, ObjectPresetGroup};
@@ -101,7 +102,7 @@ pub struct Spawn {
 pub type Wanted<'a> = dyn Fn(&str, f64, [f64; 3]) -> bool + 'a;
 
 /// A square picture of two bytes a texel and its halves: each level's side and texels.
-type MipChain = Vec<(usize, Vec<u8>)>;
+type MipChain = Vec<(usize, Texels<u8>)>;
 
 /// The entries of one brush's `blendedObjectPresets`: the preset indices with their weights.
 type Blend = Vec<Vec<(u8, f64)>>;
@@ -122,7 +123,7 @@ pub struct GroundAt {
 /// Everything the scatter of one body needs.
 pub struct Scatter {
     /// The climate map: width, height, two bytes (R, G) a texel.
-    climate: (usize, usize, Vec<u8>),
+    climate: (usize, usize, Texels<u8>),
     preset_lut: Vec<u8>,
     brush_lut: Vec<u8>,
     brushes: Vec<Blend>,
@@ -132,7 +133,7 @@ pub struct Scatter {
     /// Each with its mip chain (the full texture first, each next half the side), for samples that stand for a wide footprint.
     shifts: Vec<Option<MipChain>>,
     /// The spawn mask of each class: its side and bytes.
-    masks: Vec<Option<(usize, Vec<u8>)>>,
+    masks: Vec<Option<(usize, Texels<u8>)>>,
     /// The ground tint of each table cell, mixed over its brush's blend: linear RGB times its weight, and the weight.
     tint: Vec<[f64; 4]>,
     /// The body's soil and rock colour tables, when it has them.
@@ -179,18 +180,18 @@ fn blends(def: &Value) -> Vec<Blend> {
 }
 
 /// The mask of a class: its `.r8` file, square.
-fn mask_of(p4k: &P4k, eco: &ps::Eco) -> Option<(usize, Vec<u8>)> {
+fn mask_of(p4k: &P4k, eco: &ps::Eco) -> Option<(usize, Texels<u8>)> {
     let (_, file) = eco.textures.iter().find(|(k, _)| k == MASK_KEY)?;
     let path = format!("{MASK_FOLDER}{}", file.replace('\\', "/"));
     let suffix = &path[path.rfind('.')?..];
     let bytes = p4k.read(p4k.find_path(&path, suffix)?).ok()?;
     let side = (bytes.len() as f64).sqrt().round() as usize;
-    (side > 0 && side * side == bytes.len()).then_some((side, bytes))
+    (side > 0 && side * side == bytes.len()).then(|| (side, bytes.into()))
 }
 
 /// A square picture of two bytes a texel and its box-filtered halves, down to one texel (or an odd side).
 fn mip_chain(side: usize, texels: Vec<u8>) -> MipChain {
-    let mut chain = vec![(side, texels)];
+    let mut chain = vec![(side, Texels::from(texels))];
     while let Some((side, last)) = chain.last().filter(|(s, _)| *s > 1 && s.is_multiple_of(2)) {
         let half = side / 2;
         let mut next = Vec::with_capacity(half * half * 2);
@@ -203,7 +204,7 @@ fn mip_chain(side: usize, texels: Vec<u8>) -> MipChain {
                 }
             }
         }
-        chain.push((half, next));
+        chain.push((half, next.into()));
     }
     chain
 }
@@ -262,7 +263,8 @@ pub fn load(
         .0
         .iter()
         .flat_map(|c| [c[0], c[1]])
-        .collect();
+        .collect::<Vec<u8>>()
+        .into();
     let by_guid: HashMap<String, ObjectPreset> = objectpreset::index_bytes(
         p4k.find(PRESET_SUFFIX, &[PRESET_SUFFIX])
             .filter_map(|e| p4k.read(e).ok().map(|d| (e.name.to_string(), d))),
@@ -521,6 +523,14 @@ fn axes(up: [f64; 3], normal: [f64; 3], k: f64, yaw: f64, scale: f64) -> [[f64; 
 }
 
 impl Scatter {
+    /// Has the maps (the climate map and each class's mask and climate texture) kept where `keep` puts them.
+    pub fn keep_in(&mut self, keep: &impl Fn(&[u8]) -> Texels<u8>) {
+        self.climate.2 = keep(&self.climate.2);
+        let masks = self.masks.iter_mut().flatten().map(|m| &mut m.1);
+        let shifts = self.shifts.iter_mut().flatten().flatten().map(|level| &mut level.1);
+        masks.chain(shifts).for_each(|texels| *texels = keep(texels));
+    }
+
     /// How the ecosystems about `d` move the two climate values there (texel values minus their middle), blended and tiled as
     /// their heights are. It is what mixes neighbouring presets into patches. A sample that stands for `footprint` radians of
     /// the body reads the mip whose texels are as wide (0 reads the texture in full).
@@ -831,7 +841,7 @@ mod tests {
     fn a_climate_textures_mips_hold_the_means_and_are_read_between_texels() {
         let chain = mip_chain(2, vec![0, 10, 40, 10, 80, 10, 120, 10]);
         assert_eq!(chain.len(), 2);
-        assert_eq!(chain[1], (1, vec![60, 10]));
+        assert_eq!(chain[1], (1, vec![60, 10].into()));
         assert_eq!(bilinear(2, &chain[0].1, 0, 0.25, 0.25), 0.0);
         assert_eq!(bilinear(2, &chain[0].1, 0, 0.5, 0.25), 20.0);
         assert_eq!(bilinear(2, &chain[0].1, 0, 1.25, -0.75), 0.0);

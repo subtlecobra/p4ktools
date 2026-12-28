@@ -685,7 +685,7 @@ impl<'a> ShipSounds<'a> {
                     } else {
                         format!("data/{}", container)
                     };
-                    if let Some(&i) = cidx.map.get(&key) {
+                    if let Some(&i) = cidx.map.get(key.as_str()) {
                         let child = p4k.entries[i].name.to_string();
                         walk(me, p4k, cidx, &child, &m, depth + 1, seen, done, out);
                     }
@@ -708,7 +708,7 @@ impl<'a> ShipSounds<'a> {
             }
         }
         for c in conts {
-            if let Some(&i) = cidx.map.get(&data_key(&c.file)) {
+            if let Some(&i) = cidx.map.get(data_key(&c.file).as_str()) {
                 let name = p4k.entries[i].name.to_string();
                 walk(
                     self,

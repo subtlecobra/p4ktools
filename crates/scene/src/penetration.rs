@@ -606,7 +606,7 @@ fn model_tris(p4k: &P4k, path: &str, m: &Mat, reg: &mut MatRegistry, solid: bool
     } else {
         ".cgf"
     };
-    let Some(&i) = p4k.lower_index(ext).map.get(&key) else {
+    let Some(&i) = p4k.lower_index(ext).map.get(key.as_str()) else {
         return vec![];
     };
     let opts = Options {

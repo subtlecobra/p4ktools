@@ -28,6 +28,7 @@ pub mod socpak;
 pub mod spirv;
 pub mod surfacetypes;
 pub mod swffont;
+pub mod texels;
 pub mod transit;
 pub mod wwise;
 pub mod xmlq;

@@ -110,9 +110,9 @@ fn simple_ext(ext: &str) -> bool {
 
 /// `{lowercase path: entry index}` for the entries ending with one extension, plus the lowercase paths in archive order.
 pub struct LowerIndex {
-    pub map: HashMap<String, usize>,
-    /// Lowercase paths in the order of first appearance (insertion order).
-    pub order: Vec<String>,
+    pub map: HashMap<Arc<str>, usize>,
+    /// Lowercase paths in the order of first appearance (insertion order), each the same string as its key in `map`.
+    pub order: Vec<Arc<str>>,
 }
 
 pub struct P4k {
@@ -596,7 +596,7 @@ impl P4k {
                 Vec::with_capacity(ids.len()),
             );
             for &i in ids {
-                let l = lower(&self.entries[i as usize].name);
+                let l: Arc<str> = lower(&self.entries[i as usize].name).into();
                 if map.insert(l.clone(), i as usize).is_none() {
                     order.push(l);
                 }
@@ -621,7 +621,7 @@ impl P4k {
         for path in &li.order {
             idx.entry(path.rsplit('/').next().unwrap().to_string())
                 .or_default()
-                .push(path.clone());
+                .push(path.to_string());
         }
         let idx = Arc::new(idx);
         self.by_base
@@ -649,7 +649,7 @@ impl P4k {
             return self.lookup(named, &rel, |is| ends_with_ci(is, ext) && lower(is) == rel);
         }
         let li = self.lower_index(ext);
-        li.map.get(&rel).map(|&i| &self.entries[i])
+        li.map.get(rel.as_str()).map(|&i| &self.entries[i])
     }
 
     // ---------------------------------------------------------------- reading
@@ -787,6 +787,8 @@ mod tests {
                     }
                 }
             }
+            let order: Vec<Arc<str>> = order.into_iter().map(Arc::from).collect();
+            let map: HashMap<Arc<str>, usize> = map.into_iter().map(|(path, at)| (path.into(), at)).collect();
             let li = p.lower_index(ext);
             assert_eq!(li.order, order, "{}", ext);
             // the entries themselves, case variants of one path included

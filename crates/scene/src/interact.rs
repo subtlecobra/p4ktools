@@ -1698,7 +1698,7 @@ impl<'a> Catalog<'a> {
         let ext = p.rfind('.').map(|i| p[i..].to_string())?;
         let idx = self.p4k.lower_index(&ext);
         for k in [p.clone(), format!("data/{}", p)] {
-            if let Some(&i) = idx.map.get(&k) {
+            if let Some(&i) = idx.map.get(k.as_str()) {
                 return Some(self.p4k.entries[i].name.to_string());
             }
         }

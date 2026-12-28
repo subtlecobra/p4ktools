@@ -788,7 +788,7 @@ fn gidx_get<'a>(p4k: &'a P4k, path: &str) -> Option<&'a p4k::Entry> {
     let key = key.trim_start_matches('/').to_string();
     for k in [key.clone(), format!("data/{}", key)] {
         for ext in [".cgf", ".cga", ".skin"] {
-            if let Some(&i) = p4k.lower_index(ext).map.get(&k) {
+            if let Some(&i) = p4k.lower_index(ext).map.get(k.as_str()) {
                 return Some(&p4k.entries[i]);
             }
         }

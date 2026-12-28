@@ -77,7 +77,7 @@ pub struct GearDef {
 
 /// The `.cdf` (lower-case path of `paths`) of the landing gear at `place` for the ship class `cls` (`MAKER_Ship_Variant`): the file name is
 /// `<class prefix>_landing_gear_<place>`, the longest prefix of the class that matches winning (`drak_cutlass_red` before `drak_cutlass`).
-pub fn gear_cdf(paths: &[String], cls: &str, place: &str) -> Option<String> {
+pub fn gear_cdf(paths: &[Arc<str>], cls: &str, place: &str) -> Option<String> {
     let tokens: Vec<String> = cls.to_lowercase().split('_').map(str::to_string).collect();
     let tail = format!("{}{}.cdf", GEAR_FILE_WORDS, place);
     for n in (2..=tokens.len()).rev() {
@@ -86,7 +86,7 @@ pub fn gear_cdf(paths: &[String], cls: &str, place: &str) -> Option<String> {
             .iter()
             .find(|p| p.rsplit('/').next() == Some(want.as_str()))
         {
-            return Some(p.clone());
+            return Some(p.to_string());
         }
     }
     None
@@ -336,7 +336,7 @@ impl<'a> Ships<'a> {
         st.mark("container index");
         let (mut parts, mut missing) = (vec![], vec![]);
         for c in &rec.containers {
-            match cidx.map.get(&data_key(&c.file)) {
+            match cidx.map.get(data_key(&c.file).as_str()) {
                 Some(&i) => parts.push((
                     self.p4k.entries[i].name.to_string(),
                     offset_matrix(c.pos, c.rot),
@@ -368,7 +368,7 @@ impl<'a> Ships<'a> {
             walk(self, &tree, &mut files);
             files.dedup();
             for f in files {
-                match cidx.map.get(&data_key(&f)) {
+                match cidx.map.get(data_key(&f).as_str()) {
                     Some(&i) => parts.push((self.p4k.entries[i].name.to_string(), IDENT)),
                     None => {
                         missing.push(f.replace('\\', "/").rsplit('/').next().unwrap().to_string())
@@ -575,7 +575,7 @@ impl<'a> Ships<'a> {
         for ext in [".cgf", ".cga"] {
             if key.ends_with(ext) {
                 let idx = self.p4k.lower_index(ext);
-                if let Some(&i) = idx.map.get(&key) {
+                if let Some(&i) = idx.map.get(key.as_str()) {
                     let e = &self.p4k.entries[i];
                     if let Some(cg) = self
                         .p4k
@@ -1128,13 +1128,13 @@ mod gear_tests {
 
     #[test]
     fn gear_files_are_found_by_the_longest_class_prefix() {
-        let paths: Vec<String> = [
+        let paths: Vec<std::sync::Arc<str>> = [
             "data/o/x/a_ship_landing_gear_front.cdf",
             "data/o/y/a_ship_red_landing_gear_front.cdf",
             "data/o/y/a_ship_red_landing_gear_left.cdf",
         ]
-        .iter()
-        .map(|s| s.to_string())
+        .into_iter()
+        .map(std::sync::Arc::from)
         .collect();
         assert_eq!(
             super::gear_cdf(&paths, "A_Ship_Red", "front").as_deref(),
