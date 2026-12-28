@@ -1,23 +1,26 @@
-//! The picture of a person's head-up display as data: the game's own visor canvas (`H_HUD_Visor_A`: the visor's frame and the
-//! player status panel) in the visor's style, or without a helmet its contact lens canvas (`H_HUD_Lens_A`), with the values of a person given and everything else left out.
+//! The picture of a person's head-up display as data: the widgets of the game's visor layout (`VisorLens_Layout.H_HUD_Layout_V`) in
+//! the visor's style, or without a helmet those of its contact lens layout (`H_HUD_Layout_L`), each canvas placed by its
+//! `VisorLens_Region`, with the values of a person given and everything else left out.  Drawn: the player status panel, the panel of
+//! the thing held and the grenades and consumables, and the visor's heading tape, which is a picture of its own (`hud.compass.<degrees>`).
 //!
-//! CONFIRMED on the records: the canvas, its nested canvases, the variables their bindings read (`stateattributes/[n]/...`, one
+//! CONFIRMED on the records: the layouts, their regions and widgets, the canvases, its nested canvases, the variables their bindings read (`stateattributes/[n]/...`, one
 //! namespace per status widget), the statistic list `ActorStatType` and the thresholds of `ActorStatusComponent.PlayerStatusPU`.
 //! INFERRED: which namespace index is which widget (by the widget canvases' order), that a status is shown in the game's alarm
 //! colour while its value is inside the threshold range of a condition of the component, the injury levels from the wear
 //! thresholds, and the range of the body temperature scale (the temperatures at which cold and heat start to hurt).
 //!
-//! A display is named by a key `hud.<health>.<temp>.<hunger>.<thirst>.<drug>.<wear>.<change>.<throwables>.<consumables>` (see
+//! A display is named by a key `hud.<health>.<temp>.<hunger>.<thirst>.<drug>.<wear>.<change>.<throwables>.<consumables>.<held>` (see
 //! [`Readout`], with `.lens` after it for a bare head), so that it can be asked for and kept like any other screen.  A value that is `x` was not given: its widget is not
 //! drawn.
 //!
-//! The grenades and consumables panel is the game's own (`HC_HUD_WeaponsAndHeldItems_A`), which its bindings show only with the
-//! visor on and a weapon in the hand.  INFERRED: its variables are filled by
-//! game code, so which kind it shows as the one in hand is not known (one of them is shown) and no key binding is
-//! written; the list variables are the ones the canvases name (`/throwables`, `/consumables`).
+//! The panel of held things is the game's own (`HC_HUD_WeaponMain`), which its bindings show only with a weapon in the hand.
+//! INFERRED: its variables are filled by game code, so which grenade and consumable it shows as the ones in hand is not known (one
+//! of each is shown) and no key binding is written; the list variables are the ones the canvases name (`/throwables`,
+//! `/consumables`); the name over it is the localised name of the held item.  Its ammunition and fire modes are not drawn: a capture
+//! says how many rounds a magazine had when it was spawned, not how many it has.
 
 use crate::bbcanvas::TextOf;
-use crate::bbflat::{doc_json, flatten, palette, Ctx, Var};
+use crate::bbflat::{both, doc_json, flatten, palette, Ctx, Var};
 use p4k_formats::dcb::{Dcb, Value};
 use p4k_formats::swffont::{Font, EM};
 use serde_json::{json, Map, Value as Json};
@@ -27,30 +30,43 @@ use std::collections::HashMap;
 pub const KEY_PREFIX: &str = "hud.";
 /// The display of a helmet's visor, and the one the contact lens shows a bare head.
 const VISOR: Look = Look {
-    canvas: "BuildingBlocks_Canvas.H_HUD_Visor_A",
+    layout: "VisorLens_Layout.H_HUD_Layout_V",
     brand: "SC_VISOR",
     brands: "SC_VISOR,S_VISR_A",
 };
 const LENS: Look = Look {
-    canvas: "BuildingBlocks_Canvas.H_HUD_Lens_A",
+    layout: "VisorLens_Layout.H_HUD_Layout_L",
     brand: "SC_LENS",
     brands: "SC_LENS",
 };
 const STYLE_PREFIX: &str = "BuildingBlocks_Style.";
 /// The last part of the key of a lens display.
 const LENS_PART: &str = "lens";
-/// The number under each status widget of the lens, and the size that fits its box (the widgets are 85 units high, of which the
-/// body takes four fifths and the number three tenths of that).  The records give no size: at the heading style's the number
-/// ran into the icon above it.
-const LENS_VALUE: &str = "Value";
-const LENS_VALUE_PX: f64 = 20.0;
-/// How far below its place the number is written: the thermometer and the ring still reach it there.  INFERRED: the game's
-/// letters are not as tall as the page's.
-const LENS_VALUE_DROP: f64 = 4.0;
+/// The widgets of a layout that are drawn (the game's layouts hold more, which nothing recorded fills), by their canvas.
+const PERSON_WIDGETS: [&str; 3] = [
+    "BuildingBlocks_Canvas.H_HUD_Widget_V_PlayerStatus",
+    "BuildingBlocks_Canvas.H_HUD_Widget_L_PlayerStatus",
+    "BuildingBlocks_Canvas.H_HUD_Widget_V_Weapons",
+];
+/// The heading tape, its key after [`KEY_PREFIX`] (before the whole degrees) and the variable its canvas reads them from.
+const COMPASS_WIDGET: &str = "BuildingBlocks_Canvas.H_HUD_Widget_V_Compass";
+const COMPASS_PART: &str = "compass.";
+const COMPASS_YAW: &str = "compassstrip/yawangle";
+const FULL_TURN: u16 = 360;
+/// The variable the name of the held item is given under (see `bbflat`).
+const HELD_NAME: &str = "helditem/name";
+const ITEM_PREFIX: &str = "EntityClassDefinition.";
+const ITEM_DEPTH: usize = 8;
+const LAYOUT_DEPTH: usize = 6;
+/// The column of the held item's panel that game code fills with its ammunition, and the panel's hint for the key of the fire mode.
+const WEAPON_CONTENTS: &str = "Weapon Contents";
+const FIRE_MODE_HINT: &str = "Keybinding Base";
+/// A size that stands for itself, not for a share of what is around.
+const FIXED: &str = "Fixed";
 
-/// The canvas of a display, the style its palette is in and the brand styles, later ones over earlier ones.
+/// The layout of a display, the style its palette is in and the brand styles, later ones over earlier ones.
 struct Look {
-    canvas: &'static str,
+    layout: &'static str,
     brand: &'static str,
     brands: &'static str,
 }
@@ -126,13 +142,16 @@ fn list_of(s: &str) -> Option<Vec<(String, u16)>> {
     s.split(KIND_SEPARATOR)
         .map(|kind| {
             let (class, n) = kind.split_once(COUNT_SEPARATOR)?;
-            (!class.is_empty()
-                && class
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
-            .then(|| Some((class.to_string(), n.parse().ok()?)))?
+            is_class(class).then(|| Some((class.to_string(), n.parse().ok()?)))?
         })
         .collect()
+}
+
+/// Whether a part of a key can be a class name.
+fn is_class(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 /// What a person's head-up display shows.  `None` is a value nobody recorded.
@@ -150,6 +169,8 @@ pub struct Readout {
     pub change: [i8; 4],
     /// The items panel, which the game shows while a weapon is in the hand: `None` when it is not shown or not known.
     pub items: Option<Items>,
+    /// The class of the item in the hand, a weapon or tool: the game shows its panel while there is one.
+    pub held: Option<String>,
     /// Seen through the contact lens, without a helmet.
     pub lens: bool,
 }
@@ -183,7 +204,8 @@ impl Readout {
         } else {
             String::new()
         };
-        format!("{KEY_PREFIX}{}.{temperature}.{}.{}.{}.{wear}.{change}.{throwables}.{consumables}{lens}", n(self.health), n(self.hunger), n(self.thirst), n(self.drug))
+        let held = self.held.as_deref().unwrap_or(UNKNOWN);
+        format!("{KEY_PREFIX}{}.{temperature}.{}.{}.{}.{wear}.{change}.{throwables}.{consumables}.{held}{lens}", n(self.health), n(self.hunger), n(self.thirst), n(self.drug))
     }
 
     pub fn parse(key: &str) -> Option<Readout> {
@@ -192,7 +214,7 @@ impl Readout {
         if lens {
             parts.pop();
         }
-        let [health, temperature, hunger, thirst, drug, wear, change, throwables, consumables] =
+        let [health, temperature, hunger, thirst, drug, wear, change, throwables, consumables, held] =
             parts[..]
         else {
             return None;
@@ -238,6 +260,10 @@ impl Readout {
             wear,
             change: directions.try_into().ok()?,
             items,
+            held: match held {
+                UNKNOWN => None,
+                class => Some(is_class(class).then(|| class.to_string())?),
+            },
             lens,
         })
     }
@@ -309,9 +335,11 @@ fn threshold(all: &[Condition], stat: &str, status: &str) -> Option<(f64, f64)> 
 /// The variables the canvases read for a readout.
 fn variables(r: &Readout, all: &[Condition]) -> HashMap<String, Var> {
     let mut vars = HashMap::new();
-    if let Some(held) = &r.items {
-        // the canvas shows the panel only while a weapon is in the hand
+    // the canvas shows the panel only while a weapon is in the hand
+    if r.items.is_some() || r.held.is_some() {
         vars.insert(WEAPON_IN_HAND.to_string(), Var::Num(1.0));
+    }
+    if let Some(held) = &r.items {
         items(&mut vars, THROWABLES, &held.throwables);
         items(&mut vars, CONSUMABLES, &held.consumables);
     }
@@ -481,42 +509,175 @@ pub(crate) fn fonts_of(widgets: &mut [Json], fonts: &[Font]) -> Map<String, Json
         .collect()
 }
 
-/// Writes the lens's numbers at the size of their boxes, a little below them.
-fn fit_values(widgets: &mut [Json]) {
-    for w in widgets.iter_mut().filter(|w| w["name"] == LENS_VALUE) {
-        w["size"] = json!(LENS_VALUE_PX);
-        w["pos"] = json!([0.0, LENS_VALUE_DROP]);
+/// The localised name of an item: what its attach definition names.
+fn item_name(d: &Dcb, class: &str, loc: TextOf) -> Option<[String; 2]> {
+    fn key(v: &Value) -> Option<&str> {
+        match v {
+            Value::Obj(o) => v
+                .get("Localization")
+                .and_then(|l| l.get("Name"))
+                .and_then(Value::as_str)
+                .or_else(|| o.fields.iter().find_map(|(_, f)| key(f))),
+            Value::List(l) => l.iter().find_map(key),
+            _ => None,
+        }
     }
+    let record = *d
+        .find_records(&format!("{ITEM_PREFIX}{class}"), true)
+        .first()?;
+    let data = d.record_data(&d.record(record).ok()?, ITEM_DEPTH).ok()?;
+    loc(key(&data)?).filter(|[en, _]| !en.is_empty())
+}
+
+/// A box of the layout: a region, or the place of one widget in it.
+fn holder(name: &str, parent: i64, size: [f64; 2], at: [[f64; 2]; 2], flex: Json) -> Json {
+    let fixed = |v: f64| json!({"v": v, "m": FIXED});
+    json!({"kind": "DisplayWidget", "name": name, "parent": parent, "active": true, "w": fixed(size[0]), "h": fixed(size[1]),
+        "pad": [0.0, 0.0, 0.0, 0.0], "anchor": at[0], "pivot": at[1], "pos": [0.0, 0.0], "layer": 0, "alpha": 1.0, "inLayout": true,
+        "grow": 0.0, "shrink": 0.0, "flex": flex, "bg": null})
+}
+
+/// The size of a flattened widget canvas: the largest of the sizes its own boxes give, and where none gives one the region's.
+fn footprint(widgets: &[Json], region: [f64; 2]) -> [f64; 2] {
+    let along = |key: &str, or: f64| {
+        widgets
+            .iter()
+            .filter(|w| w["parent"] == -1 && w[key]["m"] == FIXED)
+            .filter_map(|w| w[key]["v"].as_f64())
+            .fold(None, |most: Option<f64>, v| {
+                Some(most.map_or(v, |m| m.max(v)))
+            })
+            .unwrap_or(or)
+    };
+    [along("w", region[0]), along("h", region[1])]
+}
+
+/// Puts the widgets of a canvas under the box `parent` of `out`.
+fn put_under(out: &mut Vec<Json>, parent: usize, mut widgets: Vec<Json>) {
+    let base = out.len() as i64;
+    for w in widgets.iter_mut() {
+        w["parent"] = json!(match w["parent"].as_i64() {
+            Some(p) if p >= 0 => base + p,
+            _ => parent as i64,
+        });
+    }
+    out.append(&mut widgets);
+}
+
+/// Makes the panel of the held item fit without what is not known of it.  Its empty ammunition column and the column of grenades
+/// and consumables are together wider than the panel: the empty one gives up the difference (INFERRED: as a CSS flex item would).
+/// The fire mode's key hint is left out: neither the mode nor the key is recorded, and it would lie over the grenade's key.
+fn fit_held_panel(widgets: &mut [Json]) {
+    for w in widgets {
+        if w["name"] == WEAPON_CONTENTS {
+            w["shrink"] = json!(1.0);
+        } else if w["name"] == FIRE_MODE_HINT {
+            w["active"] = json!(false);
+        }
+    }
+}
+
+/// The widgets of a layout whose canvas is among `drawn`, each in its region of the screen.
+fn lay_out(ctx: &Ctx, layout: &str, drawn: &[&str]) -> Option<Vec<Json>> {
+    let d = ctx.d;
+    let data = |i: usize, depth: usize| d.record_data(&d.record(i).ok()?, depth).ok();
+    let root = data(*d.find_records(layout, true).first()?, 1)?;
+    let mut out = vec![];
+    for region in root.get("regions")?.as_list()? {
+        let region = data(ctx.record(region)?, LAYOUT_DEPTH)?;
+        let text = |k: &str| region.get(k).and_then(Value::as_str).unwrap_or("");
+        let pair = |k: &str| {
+            ["x", "y"].map(|axis| {
+                region
+                    .get(k)
+                    .and_then(|v| v.get(axis))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0)
+            })
+        };
+        let canvases: Vec<usize> = region
+            .get("widgets")
+            .and_then(Value::as_list)
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(|w| ctx.record(w.get("canvas")?))
+            .filter(|&r| d.record_name(r).is_ok_and(|n| drawn.contains(&n.as_ref())))
+            .collect();
+        if canvases.is_empty() {
+            continue;
+        }
+        let size = pair("size");
+        let region_at = out.len();
+        let flex = json!({"dir": text("flexDirection"), "main": text("flexAxisJustification"), "cross": text("flexCrossAxisJustification"),
+            "item": text("flexItemAlignment"), "col": 0.0, "row": 0.0, "wrap": ""});
+        out.push(holder(
+            text("name"),
+            -1,
+            size,
+            [pair("anchor"), pair("pivot")],
+            flex,
+        ));
+        for canvas in canvases {
+            let widgets = flatten(ctx, canvas);
+            let place = out.len();
+            out.push(holder(
+                "",
+                region_at as i64,
+                footprint(&widgets, size),
+                [[0.0; 2]; 2],
+                Json::Null,
+            ));
+            put_under(&mut out, place, widgets);
+        }
+    }
+    Some(out)
 }
 
 /// The picture of the display `key` as the JSON of `bbcanvas::canvas_json`, with the glyphs of `fonts` its texts need; `None` for a
 /// key that is none or records without it.
 pub fn hud_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json> {
-    let readout = Readout::parse(key)?;
-    let look = if readout.lens { &LENS } else { &VISOR };
-    let root = d.find_records(look.canvas, true).first().copied()?;
-    let pal = palette(d, &format!("{STYLE_PREFIX}{}", look.brand));
+    let (look, drawn, vars): (&Look, &[&str], HashMap<String, Var>) =
+        match key.strip_prefix(KEY_PREFIX)?.strip_prefix(COMPASS_PART) {
+            Some(degrees) => {
+                let degrees: u16 = degrees.parse().ok().filter(|&y| y < FULL_TURN)?;
+                let yaw = (COMPASS_YAW.to_string(), Var::Num(f64::from(degrees)));
+                (&VISOR, &[COMPASS_WIDGET], HashMap::from([yaw]))
+            }
+            None => {
+                let readout = Readout::parse(key)?;
+                let mut vars = variables(&readout, &conditions(d));
+                if let Some(name) = readout
+                    .held
+                    .as_deref()
+                    .and_then(|class| item_name(d, class, loc))
+                {
+                    let [en, es] = name;
+                    vars.insert(HELD_NAME.to_string(), Var::Lit(both(&en, &es)));
+                }
+                let look = if readout.lens { &LENS } else { &VISOR };
+                (look, &PERSON_WIDGETS, vars)
+            }
+        };
     let ctx = Ctx {
         d,
         loc,
         brand: look.brands.to_string(),
-        palette: pal,
-        vars: variables(&readout, &conditions(d)),
+        palette: palette(d, &format!("{STYLE_PREFIX}{}", look.brand)),
+        vars,
         deep_styles: true,
         looks: false,
         aspect: 1.0,
-        library_rows: false,
+        // the heading tape places its marks by `PosY`
+        library_rows: true,
         inventory: false,
     };
-    let mut widgets = flatten(&ctx, root);
-    if readout.lens {
-        fit_values(&mut widgets);
-    }
+    let mut widgets = lay_out(&ctx, look.layout, drawn)?;
+    fit_held_panel(&mut widgets);
     let glyphs = fonts_of(&mut widgets, fonts);
     let mut doc = doc_json(
         &ctx,
         key,
-        look.canvas,
+        look.layout,
         look.brand,
         CANVAS_SIZE,
         widgets,
@@ -541,9 +702,10 @@ mod tests {
             wear: Some([0, 14, 250, 0, 0, 0]),
             change: [-1, 0, 0, 1],
             items: None,
+            held: None,
             lens: false,
         };
-        assert_eq!(r.key(), "hud.73.365.x.5.0.0-14-250-0-0-0.dnnu.x.x");
+        assert_eq!(r.key(), "hud.73.365.x.5.0.0-14-250-0-0-0.dnnu.x.x.x");
         assert_eq!(Readout::parse(&r.key()), Some(r));
         assert_eq!(
             Readout::parse(&Readout::default().key()),
@@ -555,47 +717,53 @@ mod tests {
         };
         let items = Readout {
             items: Some(held),
+            held: Some("test_rifle-01".into()),
             ..Readout::default()
         };
-        assert_eq!(items.key(), "hud.x.x.x.x.x.x.nnnn.test_frag~4.0");
+        assert_eq!(
+            items.key(),
+            "hud.x.x.x.x.x.x.nnnn.test_frag~4.0.test_rifle-01"
+        );
         assert_eq!(Readout::parse(&items.key()).as_ref(), Some(&items));
         let bare = Readout {
             lens: true,
             ..items
         };
-        assert_eq!(bare.key(), "hud.x.x.x.x.x.x.nnnn.test_frag~4.0.lens");
+        assert_eq!(
+            bare.key(),
+            "hud.x.x.x.x.x.x.nnnn.test_frag~4.0.test_rifle-01.lens"
+        );
         assert_eq!(Readout::parse(&bare.key()), Some(bare));
         for bad in [
             "hud.lens",
-            "hud.x.x.x.x.x.x.nnnn.x.x.visor",
+            "hud.x.x.x.x.x.x.nnnn.x.x.x.visor",
             "hud.",
             "mfd.DRAK.Shields.100",
             "hud.1.2.3.4.5.6.nnnn",
-            "hud.a.x.x.x.x.x.nnnn.x.x",
-            "hud.x.x.x.x.x.x.nnn.x.x",
-            "hud.x.x.x.x.x.x.nnnn.x.0",
-            "hud.x.x.x.x.x.x.nnnn.a.0",
-            "hud.x.x.x.x.x.x.nnnn.a/~1.0",
+            "hud.x.x.x.x.x.x.nnnn.x.x",
+            "hud.a.x.x.x.x.x.nnnn.x.x.x",
+            "hud.x.x.x.x.x.x.nnn.x.x.x",
+            "hud.x.x.x.x.x.x.nnnn.x.0.x",
+            "hud.x.x.x.x.x.x.nnnn.a.0.x",
+            "hud.x.x.x.x.x.x.nnnn.a/~1.0.x",
+            "hud.x.x.x.x.x.x.nnnn.x.x.a/b",
         ] {
             assert_eq!(Readout::parse(bad), None, "{bad}");
         }
     }
 
     #[test]
-    fn the_numbers_of_the_lens_are_written_at_the_size_of_their_boxes() {
-        let mut widgets = vec![
-            json!({"name": "Value", "size": 32.0}),
-            json!({"name": "Icon", "size": 32.0}),
+    fn a_widget_takes_the_largest_size_its_boxes_give_and_hangs_under_its_place() {
+        let widgets = vec![
+            json!({"parent": -1, "w": {"v": 400.0, "m": "Fixed"}, "h": {"v": 1.0, "m": "Auto"}}),
+            json!({"parent": -1, "w": {"v": 500.0, "m": "Fixed"}, "h": {"v": 1.0, "m": "Percent"}}),
+            json!({"parent": 1, "w": {"v": 900.0, "m": "Fixed"}, "h": {"v": 900.0, "m": "Fixed"}}),
         ];
-        fit_values(&mut widgets);
-        assert_eq!(
-            [&widgets[0]["size"], &widgets[1]["size"]],
-            [&json!(LENS_VALUE_PX), &json!(32.0)]
-        );
-        assert_eq!(
-            [&widgets[0]["pos"], &widgets[1]["pos"]],
-            [&json!([0.0, LENS_VALUE_DROP]), &Json::Null]
-        );
+        assert_eq!(footprint(&widgets, [700.0, 300.0]), [500.0, 300.0]);
+        let mut out = vec![json!({"parent": -1})];
+        put_under(&mut out, 0, widgets);
+        let parents: Vec<i64> = out.iter().filter_map(|w| w["parent"].as_i64()).collect();
+        assert_eq!(parents, [-1, 0, 0, 2]);
     }
 
     #[test]

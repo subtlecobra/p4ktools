@@ -29,6 +29,9 @@ const DECODE_DEPTH: usize = 16;
 const MAX_DEPTH: usize = 8;
 const NULL_INDEX: u32 = u32::MAX;
 const EMPTY_KEY: &str = "@LOC_EMPTY";
+/// The text fields game code writes (their canvas holds a placeholder), by widget name, and the variable that gives the text here
+/// (as [`both`] makes it). INFERRED: the names say what the game writes there.
+const GAME_TEXTS: [(&str, &str); 1] = [("HeldItemName", "helditem/name")];
 /// Marks a bound value as a ready text, and parts its English from its Spanish.
 const LIT_MARK: char = '\u{1}';
 const LANGUAGE_SEPARATOR: char = '\u{2}';
@@ -320,7 +323,7 @@ impl Ctx<'_> {
     }
 
     /// The record a value names: a reference, or a record name.
-    fn record(&self, v: &Value) -> Option<usize> {
+    pub(crate) fn record(&self, v: &Value) -> Option<usize> {
         match v {
             Value::Ref(i, guid) if *i != NULL_INDEX => (0..self.d.n_rec).find(|&r| {
                 self.d
@@ -474,10 +477,16 @@ impl Ctx<'_> {
                     "Mul" => l * r,
                     "Div" if r != 0.0 => l / r,
                     "Div" => 0.0,
+                    // INFERRED: the remainder never goes below zero, as a heading does not
+                    "Mod" if self.deep_styles && r != 0.0 => l.rem_euclid(r),
                     "Min" => l.min(r),
                     "Max" => l.max(r),
                     _ => return None,
                 })
+            }
+            // the heading tape of the compass rounds its headings down
+            "NumberFunction" if self.deep_styles && text(node.get("type")) == "Floor" => {
+                Var::Num(self.input(node, "input", sc, depth)?.num().floor())
             }
             // the case a binding puts a text in: the chat window names a channel in capitals
             "LocalizedModifyCase" if self.library_rows => {
@@ -1165,6 +1174,25 @@ fn looks_of(ctx: &Ctx, w: &Value, fields: &Fields, o: &mut Map<String, Json>) {
     }
 }
 
+/// A widget leaned away from the screen (the rings under the contact lens's statuses) is drawn as short as it is seen.  INFERRED:
+/// without perspective, about its pivot.
+fn foreshorten(w: &Value, o: &mut Map<String, Json>) {
+    let turn = |axis: &str| -> f64 {
+        ["orientation", "orientationOffset"]
+            .iter()
+            .map(|field| num(w.get(field).and_then(|v| v.get(axis))))
+            .sum()
+    };
+    // a turn about the x axis takes from the height, one about the y axis from the width
+    let [across, down] = [turn("y"), turn("x")].map(|degrees| degrees.to_radians().cos().abs());
+    if across == 1.0 && down == 1.0 {
+        return;
+    }
+    let of = |i: usize| o.get("scale").and_then(|s| s[i].as_f64()).unwrap_or(1.0);
+    let scale = [of(0) * across, of(1) * down];
+    o.insert("scale".into(), json!(scale));
+}
+
 /// The text of a text field: the key a binding wrote (or the canvas gives), in both languages.
 fn label_json(ctx: &Ctx, w: &Value, fields: &Fields) -> Json {
     let p = w.get("labelProperties");
@@ -1182,8 +1210,14 @@ fn label_json(ctx: &Ctx, w: &Value, fields: &Fields) -> Json {
             == "Upper"
     };
     let style = || json!({"style": heading(), "upper": upper()});
-    let bound = fields
-        .get("ParamInput0")
+    let written = GAME_TEXTS
+        .iter()
+        .find(|(name, _)| *name == text(w.get("name")))
+        .and_then(|(_, variable)| ctx.vars.get(*variable))
+        .map(|v| Value::Str(format!("{LIT_MARK}{}", v.text())));
+    let bound = written
+        .as_ref()
+        .or_else(|| fields.get("ParamInput0"))
         .or_else(|| fields.get("Text"))
         .and_then(Value::as_str);
     if let Some(ready) = bound.and_then(|b| b.strip_prefix(LIT_MARK)) {
@@ -1701,6 +1735,9 @@ fn widget(
     }
     if ctx.looks {
         looks_of(ctx, w, &fields, &mut o);
+    }
+    if ctx.deep_styles {
+        foreshorten(w, &mut o);
     }
     let fill = || colour_field(ctx, &fields, "FillColor", w.get("colorStyleOverride"));
     // a plain text keeps its colour, size and string as its own properties, a text field in its component's
@@ -2611,5 +2648,26 @@ mod tests {
             variable_name(&node("/Visor.IsActive", true), &ns),
             "visor.isactive"
         );
+    }
+
+    #[test]
+    fn a_leaned_widget_is_foreshortened() {
+        let fields = |pairs: &[(&str, f64)]| {
+            Value::Obj(p4k_formats::dcb::Obj {
+                struct_name: String::new(),
+                fields: pairs
+                    .iter()
+                    .map(|&(k, v)| (k.into(), Value::Float(v)))
+                    .collect(),
+            })
+        };
+        let widget = Value::Obj(p4k_formats::dcb::Obj {
+            struct_name: String::new(),
+            fields: vec![("orientationOffset".into(), fields(&[("x", -60.0)]))],
+        });
+        let mut o = Map::new();
+        foreshorten(&widget, &mut o);
+        assert_eq!(o["scale"][0], json!(1.0));
+        assert!((o["scale"][1].as_f64().unwrap() - 0.5).abs() < 1e-9);
     }
 }
