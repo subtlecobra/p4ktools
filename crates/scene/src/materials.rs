@@ -129,6 +129,25 @@ const WATER_SCUM_SLOT: &str = "TexSlot3";
 const WATER_SCUM_FLAG: &str = "%DECAL_MAP";
 /// The wave map that stands in for the engine's simulated one.
 const WATER_WAVES_PICTURE: &str = "EngineAssets/Textures/oceanwaves_ddn.tif";
+/// The flag of a water volume's material whose surface foams.
+const WATER_FOAM_FLAG: &str = "%FOAM";
+/// The pictures the engine hands the foam: the noise that breaks it up, the foam and its bubbles (INFERRED from their names: the shader's
+/// `PerlinNoiseTex`, `FoamMap` and `FoamBubblesTex`).
+const WATER_FOAM_PICTURES: [(&str, &str); 3] = [
+    ("noise", "EngineAssets/Textures/perlinNoise2d.tif"),
+    ("map", "EngineAssets/Textures/water_foam.tif"),
+    ("bubble_map", "EngineAssets/Textures/foam_bubbles.tif"),
+];
+
+/// The numbers of a water volume's foam, with `%FOAM` (CONFIRMED: WaterVolume WaterPS).
+fn water_foam_numbers(s: &Sub) -> Option<Value> {
+    if s.shader != WATER_VOLUME_SHADER || !s.gen_mask.contains(WATER_FOAM_FLAG) {
+        return None;
+    }
+    let n = |k: &str, d: f64| num_param(&s.params, k, d);
+    Some(json!({"amount": n("FoamAmount", 1.0), "contact": n("ContactFoamAmount", 0.0), "ambient": n("foamAmbientAmount", 0.0),
+        "tiling": n("FoamTiling", 1.0), "bubbles": n("FoamBubbleTiling", 1.0), "whiteness": n("FoamWhiteness", 0.0)}))
+}
 
 /// The numbers `water_look` gives of a water volume's material, and with scum its picture's path and numbers.
 #[allow(clippy::type_complexity)]
@@ -1490,6 +1509,17 @@ impl<'a> MatRegistry<'a> {
         let s = subs.first()?;
         let (mut look, scum) = water_numbers(s)?;
         if self.lazy_textures {
+            if let Some(mut foam) = water_foam_numbers(s) {
+                let mut held = true;
+                for (key, picture) in WATER_FOAM_PICTURES {
+                    let tex = self.texture(picture, "");
+                    held &= tex >= 0;
+                    foam[key] = json!(tex);
+                }
+                if held {
+                    look["foam"] = foam;
+                }
+            }
             let map = self.texture(WATER_WAVES_PICTURE, "");
             if map >= 0 {
                 look["map"] = json!(map);
@@ -3220,8 +3250,14 @@ mod tests {
         s.gen_mask = format!("%SSREFL{WATER_SCUM_FLAG}");
         let (_, scum) = water_numbers(&s).unwrap();
         assert_eq!(scum.unwrap(), ("a/scum.tif", json!({"tiling": 1.0, "strength": 0.8, "falloff": 1.0})));
+        assert!(water_foam_numbers(&s).is_none(), "without the flag no foam");
+        s.gen_mask = format!("%SSREFL{WATER_FOAM_FLAG}");
+        s.params.push(param("ContactFoamAmount", "0.25"));
+        let foam = water_foam_numbers(&s).unwrap();
+        assert_eq!((&foam["contact"], &foam["amount"]), (&json!(0.25), &json!(1.0)));
         s.shader = "Illum".into();
         assert!(water_numbers(&s).is_none());
+        assert!(water_foam_numbers(&s).is_none());
     }
 
     #[test]
