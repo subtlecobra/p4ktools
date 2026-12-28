@@ -12,6 +12,10 @@ pub const STAND_STATES: [&str; 4] = ["Deselect", "Deploy", "Exit", "Retract"];
 
 #[derive(Debug, Clone)]
 pub struct AdbOption {
+    /// The fragment's name (`FragmentID`): the element its fragments are listed under.
+    pub id: String,
+    /// Which of the fragment's animation layers names the clip, from 0; the clips of one layer play one after another.
+    pub layer: usize,
     pub tags: Vec<String>,
     pub frag: String,
     pub anim: String,
@@ -34,10 +38,14 @@ pub fn parse_adb(data: &[u8]) -> Result<Vec<AdbOption>> {
     } else {
         plainxml::parse(data).map_err(|e| Error::msg(format!("bad adb: {}", e)))?
     };
-    let mut frags = vec![];
-    root.iter("Fragment", &mut frags);
+    let mut lists = vec![];
+    root.iter("FragmentList", &mut lists);
+    let frags = lists
+        .iter()
+        .flat_map(|list| &list.children)
+        .flat_map(|id| id.children.iter().filter(|f| f.tag == "Fragment").map(move |f| (id.tag.as_str(), f)));
     let mut out = vec![];
-    for frag in frags {
+    for (id, frag) in frags {
         let tags: Vec<String> = frag
             .get("Tags")
             .unwrap_or("")
@@ -45,9 +53,10 @@ pub fn parse_adb(data: &[u8]) -> Result<Vec<AdbOption>> {
             .filter(|t| !t.is_empty())
             .map(str::to_owned)
             .collect();
-        let mut ans = vec![];
-        frag.iter("Animation", &mut ans);
-        for an in ans {
+        let mut layers = vec![];
+        frag.iter("AnimLayer", &mut layers);
+        let ans = layers.iter().enumerate().flat_map(|(n, layer)| layer.children.iter().filter(|c| c.tag == "Animation").map(move |a| (n, a)));
+        for (layer, an) in ans {
             if let Some(name) = an.get("name") {
                 if name.is_empty() {
                     continue;
@@ -57,6 +66,8 @@ pub fn parse_adb(data: &[u8]) -> Result<Vec<AdbOption>> {
                     Some(s) => s.trim().parse::<f64>().unwrap_or(1.0),
                 };
                 out.push(AdbOption {
+                    id: id.to_owned(),
+                    layer,
                     tags: tags.clone(),
                     frag: frag.get("FragTags").unwrap_or("").to_string(),
                     anim: name.to_lowercase(),
@@ -215,4 +226,20 @@ pub fn seat_sequences(
         return (alt(&["Open"]), alt(&["Close"]));
     }
     (sit, stand)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clip_is_named_with_its_fragment_and_layer() {
+        let xml = br#"<AnimDB><FragmentList><reload><Fragment Tags="gun+stocked" FragTags="ammo_empty">
+            <AnimLayer><Blend/><Animation name="a_add" speed="1.2"/><Blend/><Animation name="b_add"/></AnimLayer>
+            <AnimLayer><Blend/><Animation name="c"/></AnimLayer>
+            </Fragment></reload><fire><Fragment Tags=""><AnimLayer><Animation name="d"/></AnimLayer></Fragment></fire></FragmentList></AnimDB>"#;
+        let got: Vec<(String, usize, String, f64)> = parse_adb(xml).unwrap().into_iter().map(|o| (o.id, o.layer, o.anim, o.speed)).collect();
+        let row = |id: &str, layer, anim: &str, speed| (id.to_owned(), layer, anim.to_owned(), speed);
+        assert_eq!(got, [row("reload", 0, "a_add", 1.2), row("reload", 0, "b_add", 1.0), row("reload", 1, "c", 1.0), row("fire", 0, "d", 1.0)]);
+    }
 }
