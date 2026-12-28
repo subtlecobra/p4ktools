@@ -72,6 +72,7 @@ pub mod ships;
 pub mod shipsounds;
 pub mod shipsys;
 pub mod soundcues;
+pub mod soundroles;
 pub mod shipwheels;
 pub mod shops;
 pub mod shotfx;
