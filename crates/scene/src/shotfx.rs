@@ -293,21 +293,29 @@ impl Gather<'_, '_> {
     /// The effects of a hit, per surface: the `MaterialEffects` entry of the ammunition's `hitEffect`. Each surface has the
     /// parts that play together, each a list of emitter lists to pick one of; one that plays the same as another is that
     /// one's name instead.
-    fn impacts(&mut self, name: &str) -> Map<String, Value> {
+    /// With them, the audio trigger each surface's effect names, under the same surface names.
+    fn impacts(&mut self, name: &str) -> (Map<String, Value>, Map<String, Value>) {
         let mut out = Map::new();
-        let Some(root) = self.xml(MATERIAL_EFFECTS).filter(|_| !name.is_empty()) else { return out };
+        let mut sounds = Map::new();
+        let Some(root) = self.xml(MATERIAL_EFFECTS).filter(|_| !name.is_empty()) else { return (out, sounds) };
         let mut sent: BTreeMap<String, String> = BTreeMap::new();
         for (surface, fx) in impact_surfaces(&root, name) {
             if let Some(first) = sent.get(&fx) {
+                if let Some(sound) = sounds.get(first).cloned() {
+                    sounds.insert(surface.clone(), sound);
+                }
                 out.insert(surface, json!(first));
                 continue;
             }
             let Some(found) = self.surface_effect(&root, name, &surface) else { continue };
             let parts: Vec<Value> = self.parts(&found, true).iter().map(|choice| choice.as_array().into_iter().flatten().map(|c| c["fx"].clone()).collect()).collect();
             out.insert(surface.clone(), Value::Array(parts));
+            if let Some(trigger) = audio_trigger(&found) {
+                sounds.insert(surface.clone(), json!(trigger));
+            }
             sent.insert(fx, surface);
         }
-        out
+        (out, sounds)
     }
 
     /// The bolt of a `Laser_projectile` material: the light of its core and halo, and the chain of spheres its shader shapes it by.
@@ -346,11 +354,12 @@ impl Gather<'_, '_> {
             let colour = ["r", "g", "b"].map(|k| num(l.pointer(&format!("/diffuseColor/{k}"))));
             json!({ "color": colour, "radius": num(l.get("radius")), "intensity": num(l.get("diffuseMultiplier")), "flare": self.flare(l) })
         });
+        let (impact, impact_sounds) = self.impacts(visual.get("hitEffect").and_then(Value::as_str).unwrap_or(""));
         let trail = ammo.pointer("/trailParticles/path").and_then(Value::as_str).filter(|p| p.contains('|')).map(str::to_owned);
         json!({
             "speed": num(ammo.get("speed")), "lifetime": num(ammo.get("lifetime")), "light": light, "bolt": self.bolt(&visual),
             "trail": self.effect(trail.as_deref()), "blasts": self.explosions(&ammo),
-            "impact": self.impacts(visual.get("hitEffect").and_then(Value::as_str).unwrap_or("")),
+            "impact": impact, "impactSounds": impact_sounds,
         })
     }
 
@@ -388,6 +397,11 @@ fn flare_glows(root: &Element, item: &str, scale: f64) -> Option<Value> {
         .filter_map(|p| common(p).and_then(|c| Some([number(c, "Size")? * scale, number(c, "Brightness")?])))
         .collect();
     (!glows.is_empty()).then(|| json!({ "alpha": alpha, "glows": glows }))
+}
+
+/// The audio trigger one effect of a library plays beside its particles.
+fn audio_trigger(effect: &Element) -> Option<&str> {
+    effect.find("Audio")?.get("trigger").filter(|t| !t.is_empty())
 }
 
 /// The surfaces a `MaterialEffects` entry names effects for, with the effect of each, the default one first.
@@ -513,6 +527,14 @@ mod tests {
 
     fn at(x: f64, y: f64) -> Mat {
         [1.0, 0.0, 0.0, x, 0.0, 1.0, 0.0, y, 0.0, 0.0, 1.0, 0.0]
+    }
+
+    #[test]
+    fn an_effect_names_the_sound_it_plays_beside_its_particles() {
+        let element = |tag: &str, attrs: &[(&str, &str)], children| Element { tag: tag.into(), attrs: attrs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(), children, text: String::new() };
+        let hit = element("Effect", &[], vec![element("Audio", &[("trigger", "Play_Made_Up_Impact")], vec![])]);
+        assert_eq!(audio_trigger(&hit), Some("Play_Made_Up_Impact"));
+        assert_eq!(audio_trigger(&element("Effect", &[], vec![element("Audio", &[("trigger", "")], vec![])])), None);
     }
 
     #[test]
