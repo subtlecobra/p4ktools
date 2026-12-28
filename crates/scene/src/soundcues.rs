@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use p4k::P4k;
 use p4k_formats::bnk::{self, fnv1};
-use p4k_formats::soundgraph::{self, Attenuation, Kind, Node, Shape, Timing, BANK_VERSION};
+use p4k_formats::soundgraph::{self, Attenuation, Kind, Node, Parameter, Point, Shape, Timing, BANK_VERSION};
 use rayon::prelude::*;
 
 const BANK_SUFFIX: &str = ".bnk";
@@ -14,6 +14,8 @@ const MEDIA_SUFFIX: &str = ".wem";
 const MEDIA_FOLDER: &str = "data/sounds/wwise/media/";
 const PLAY_ACTION: u16 = 0x0403;
 const T_ATTENUATION: u8 = 14;
+/// The chunk of `Init.bnk` that holds the game parameters.
+const SETTINGS_CHUNK: &str = "STMG";
 /// How deep a tree is followed, and how many sounds one cue may hold: more is a loop or a misread.
 const MAX_DEPTH: usize = 24;
 const MAX_SOUNDS: usize = 256;
@@ -43,6 +45,24 @@ pub struct Voice {
     pub fade: f32,
     /// 0..1: how often it plays at all.
     pub chance: f32,
+    /// The crossfades it is under: its gain is that of each, multiplied.
+    pub blends: Vec<Blend>,
+}
+
+/// What a crossfade goes by.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum By {
+    /// The metres from the listener to the source.
+    Distance,
+    /// A game parameter, at `default` while the game does not set it.
+    Parameter { id: u32, default: f32 },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Blend {
+    pub by: By,
+    /// Linear gain by the value of `by`.
+    pub curve: Vec<Point>,
 }
 
 impl Voice {
@@ -117,6 +137,7 @@ pub struct CueIndex {
     /// child -> parent: what a node inherits comes from above
     parents: HashMap<u32, u32>,
     banks: Vec<String>,
+    parameters: HashMap<u32, Parameter>,
     media: HashMap<u32, Place>,
 }
 
@@ -129,10 +150,13 @@ struct Read {
     parents: Vec<(u32, u32)>,
     nodes: HashMap<u32, Node>,
     embedded: Vec<(u32, usize, usize)>,
+    parameters: HashMap<u32, Parameter>,
 }
 
 fn read_bank(data: &[u8]) -> Option<Read> {
     let bank = bnk::parse_bank(data).ok()?;
+    let chunk = bnk::chunks(data).get(SETTINGS_CHUNK).and_then(|&(at, size)| data.get(at..at.checked_add(size)?));
+    let parameters = chunk.map(soundgraph::parameters).unwrap_or_default();
     let parents: Vec<(u32, u32)> = bank.parents.iter().map(|(&c, &p)| (c, p)).filter(|p| p.1 != 0).collect();
     let mut children: HashMap<u32, HashSet<u32>> = HashMap::new();
     for &(child, parent) in &parents {
@@ -145,7 +169,9 @@ fn read_bank(data: &[u8]) -> Option<Read> {
         for (ty, body) in objects {
             match ty {
                 bnk::T_ACTION => {
-                    let Some(id) = body.get(..4).and_then(|b| b.try_into().ok()) else { continue };
+                    let Some(id) = body.get(..4).and_then(|b| b.try_into().ok()) else {
+                        continue;
+                    };
                     timings.insert(u32::from_le_bytes(id), soundgraph::timing(body));
                 }
                 T_ATTENUATION => attenuations.extend(soundgraph::attenuation(body)),
@@ -155,6 +181,7 @@ fn read_bank(data: &[u8]) -> Option<Read> {
     }
     Some(Read {
         events: bank.events.into_iter().collect(),
+        parameters,
         actions: bank.actions.into_iter().collect(),
         timings,
         attenuations,
@@ -183,8 +210,7 @@ impl CueIndex {
             }
         }
         let names: Vec<&str> = p4k.entries.iter().map(|e| &*e.name).filter(|n| n.to_ascii_lowercase().ends_with(BANK_SUFFIX)).collect();
-        let read: Vec<(&str, Option<Read>)> =
-            names.par_iter().map(|&n| (n, p4k.get(n).and_then(|e| p4k.read(e).ok()).and_then(|d| read_bank(&d)))).collect();
+        let read: Vec<(&str, Option<Read>)> = names.par_iter().map(|&n| (n, p4k.get(n).and_then(|e| p4k.read(e).ok()).and_then(|d| read_bank(&d)))).collect();
         for (name, bank) in read {
             if let Some(bank) = bank {
                 out.add(name, bank);
@@ -203,6 +229,7 @@ impl CueIndex {
         self.banks.push(name.to_string());
         let actions: HashMap<u32, (u16, u32)> = bank.actions.into_iter().collect();
         self.attenuations.extend(bank.attenuations);
+        self.parameters.extend(bank.parameters);
         for (event, acts) in bank.events {
             let targets = acts
                 .iter()
@@ -268,6 +295,13 @@ impl CueIndex {
         parents.filter_map(|p| self.nodes.get(p)).collect::<Vec<_>>().iter().rev().fold(voice, |above, node| above.under(node))
     }
 
+    fn by(&self, id: u32) -> By {
+        match self.parameters.get(&id) {
+            Some(p) if p.distance => By::Distance,
+            found => By::Parameter { id, default: found.map_or(0.0, |p| p.default) },
+        }
+    }
+
     fn walk(&self, id: u32, chosen: &HashMap<u32, u32>, above: &Voice, depth: usize, left: &mut usize) -> Option<Cue> {
         if depth > MAX_DEPTH || *left == 0 {
             return None;
@@ -301,7 +335,18 @@ impl CueIndex {
                     _ => Some(Cue::Pick(Pick { of, weights: weighed, sequence: *sequence, unique: *unique })),
                 }
             }
-            Kind::Layer | Kind::Mixer => Cue::joined(each(children, left)),
+            Kind::Mixer => Cue::joined(each(children, left)),
+            Kind::Layer { blends } => {
+                let of = children
+                    .iter()
+                    .filter_map(|&child| {
+                        let mut faded = here.clone();
+                        faded.blends.extend(blends.iter().filter(|b| b.child == child).map(|b| Blend { by: self.by(b.parameter), curve: b.curve.clone() }));
+                        self.walk(child, chosen, &faded, depth + 1, left)
+                    })
+                    .collect();
+                Cue::joined(of)
+            }
             Kind::Switch { group, default, values } => {
                 let of = |value: u32| values.iter().find(|v| v.0 == value).map(|v| v.1.as_slice());
                 let ids = chosen.get(group).and_then(|&v| of(v)).or_else(|| of(*default))?;

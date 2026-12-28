@@ -21,7 +21,12 @@
 //!   two sends, low pass, high pass, ...; an index past the curves is none), u8 curve count, curves {u8 scaling, u16
 //!   points, (f32 distance, f32 value, u32 interpolation)}, then its RTPCs.  A curve with scaling 2 holds linear gain
 //!   offsets: the gain is 1 + value (the values found give round dB: -3, -6, silence at -1).
-//! * Layer containers need nothing but their children.
+//! * A layer (blend) container ends with its child list, a u32 layer count and per layer: u32 id, its RTPCs (u16 count,
+//!   each u32 parameter, u8 type, u8 accumulation, a variable-length property id, u32 curve id, u8 scaling, u16 points),
+//!   u32 the parameter it crossfades by, u8 its type, u32 child count and per child: u32 id, u32 points, then (f32
+//!   value, f32 gain, u32 interpolation); after the last layer one byte.
+//! * `Init.bnk`'s `STMG` chunk holds the game parameters: u32 count, then {u32 id, f32 default, u32 ramp kind, f32 up,
+//!   f32 down, u8 built-in (1: the distance to the listener)}.
 
 use std::collections::{HashMap, HashSet};
 
@@ -56,6 +61,18 @@ const SLOT_VOLUME: usize = 0;
 const SLOT_LOWPASS: usize = 3;
 const SLOT_HIGHPASS: usize = 4;
 const POINT_BYTES: usize = 12;
+/// A layer RTPC between its property id and its points: the curve's id and scaling.
+const RTPC_CURVE_BYTES: usize = 5;
+/// Its parameter, type and accumulation, before the property id.
+const RTPC_HEAD_BYTES: usize = 6;
+const VAR_MORE: u8 = 0x80;
+const RTPC_GAME_PARAMETER: u8 = 0;
+const MAX_LAYERS: usize = 64;
+const PARAMETER_BYTES: usize = 21;
+const PARAMETER_BUILT_IN: usize = 20;
+const BUILT_IN_DISTANCE: u8 = 1;
+const BUILT_IN_MOST: u8 = 12;
+const RAMP_MOST: u32 = 2;
 const MAX_POINTS: usize = 256;
 /// Where the node parameters start in the body of a sound and of a container.
 const SOUND_PARAMS: usize = 22;
@@ -81,8 +98,8 @@ pub enum Kind {
     Random { weights: Vec<(u32, i32)>, sequence: bool, unique: bool },
     /// Plays the children of the value the game gives `group`.
     Switch { group: u32, default: u32, values: Vec<(u32, Vec<u32>)> },
-    /// Plays all its children.
-    Layer,
+    /// Plays all its children, each as loud as its crossfades say.
+    Layer { blends: Vec<Blend> },
     /// Groups its children; played as a whole, all of them.
     Mixer,
 }
@@ -145,15 +162,23 @@ type Bundles = (Vec<(u8, u32)>, Vec<(u8, u32, u32)>);
 
 fn bundles(body: &[u8], at: usize) -> Bundles {
     let mut out = Bundles::default();
-    let Some(&count) = body.get(at) else { return out };
+    let Some(&count) = body.get(at) else {
+        return out;
+    };
     let count = count as usize;
     let ids = at + 1;
-    let Some(values) = body.get(ids..ids + PROP_BYTES * count) else { return out };
+    let Some(values) = body.get(ids..ids + PROP_BYTES * count) else {
+        return out;
+    };
     out.0 = (0..count).filter_map(|i| Some((values[i], u32_at(values, count + 4 * i).ok()?))).collect();
     let at = ids + PROP_BYTES * count;
-    let Some(&count) = body.get(at) else { return out };
+    let Some(&count) = body.get(at) else {
+        return out;
+    };
     let count = count as usize;
-    let Some(values) = body.get(at + 1..at + 1 + RANGE_BYTES * count) else { return out };
+    let Some(values) = body.get(at + 1..at + 1 + RANGE_BYTES * count) else {
+        return out;
+    };
     out.1 = (0..count).filter_map(|i| Some((values[i], u32_at(values, count + 8 * i).ok()?, u32_at(values, count + 8 * i + 4).ok()?))).collect();
     out
 }
@@ -161,7 +186,9 @@ fn bundles(body: &[u8], at: usize) -> Bundles {
 /// A node of `kind` with what the bundles of the node parameters at `start` say.
 fn node(body: &[u8], start: usize, kind: Kind) -> Node {
     let mut out = Node { kind, shape: Shape::default(), least: Shape::default(), most: Shape::default(), loops: None, attenuation: None };
-    let Some(&effects) = body.get(start + 1) else { return out };
+    let Some(&effects) = body.get(start + 1) else {
+        return out;
+    };
     let effects = effects as usize;
     let list = if effects > 0 { 1 + EFFECT_BYTES * effects + 1 } else { 1 };
     let (set, ranged) = bundles(body, start + 2 + list + AFTER_EFFECTS);
@@ -347,6 +374,110 @@ fn random_of(body: &[u8], children: &HashSet<u32>) -> Kind {
     found.unwrap_or(plain)
 }
 
+/// One child's crossfade by a game parameter: linear gain by the parameter's value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Blend {
+    pub child: u32,
+    pub parameter: u32,
+    pub curve: Vec<Point>,
+}
+
+/// `count` curve points at `at`.
+fn points_at(body: &[u8], at: usize, count: usize) -> Option<Vec<Point>> {
+    if count > MAX_POINTS {
+        return None;
+    }
+    (0..count)
+        .map(|i| {
+            let p = at + POINT_BYTES * i;
+            let number = |o| u32_at(body, p + o).ok().map(f32::from_bits);
+            Some(Point { at: number(0)?, value: number(4)?, interp: u32_at(body, p + 8).ok()? })
+        })
+        .collect()
+}
+
+/// The layers after the child list, `at` being their count; None unless they read to the container's end.
+fn layers_at(body: &[u8], mut at: usize, children: &HashSet<u32>) -> Option<Vec<Blend>> {
+    let layers = u32_at(body, at).ok()? as usize;
+    at += 4;
+    if layers > MAX_LAYERS {
+        return None;
+    }
+    let mut out = Vec::new();
+    for _ in 0..layers {
+        at += 4;
+        let rtpcs = u16_at(body, at).ok()?;
+        at += 2;
+        for _ in 0..rtpcs {
+            at += RTPC_HEAD_BYTES;
+            while *body.get(at)? & VAR_MORE != 0 {
+                at += 1;
+            }
+            at += 1 + RTPC_CURVE_BYTES;
+            at += 2 + POINT_BYTES * u16_at(body, at).ok()? as usize;
+        }
+        let parameter = u32_at(body, at).ok()?;
+        let by_game = *body.get(at + 4)? == RTPC_GAME_PARAMETER;
+        let listed = u32_at(body, at + 5).ok()? as usize;
+        at += 9;
+        if listed > MAX_IDS {
+            return None;
+        }
+        for _ in 0..listed {
+            let child = u32_at(body, at).ok().filter(|c| children.contains(c))?;
+            let count = u32_at(body, at + 4).ok()? as usize;
+            let curve = points_at(body, at + 8, count)?;
+            at += 8 + POINT_BYTES * count;
+            if by_game && !curve.is_empty() {
+                out.push(Blend { child, parameter, curve });
+            }
+        }
+    }
+    (at + 1 == body.len()).then_some(out)
+}
+
+/// The crossfades of a layer container whose children are `children`; none for a tail that does not read.
+fn blends_of(body: &[u8], children: &HashSet<u32>) -> Vec<Blend> {
+    let found = (CONTAINER_PARAMS..body.len()).find_map(|at| {
+        let (listed, pos) = members(body, at, children)?;
+        if listed.is_empty() || listed.len() != children.len() {
+            return None;
+        }
+        layers_at(body, pos, children)
+    });
+    found.unwrap_or_default()
+}
+
+/// What a game parameter is when the game has not set it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Parameter {
+    pub default: f32,
+    /// The middleware's own distance to the listener, in metres.
+    pub distance: bool,
+}
+
+/// The game parameters in a `STMG` chunk, by id; empty when no table is found.
+pub fn parameters(stmg: &[u8]) -> HashMap<u32, Parameter> {
+    let table = |at: usize| {
+        let count = u32_at(stmg, at).ok()? as usize;
+        let records = stmg.get(at + 4..(at + 4).checked_add(PARAMETER_BYTES.checked_mul(count)?)?)?;
+        let reads = records.as_chunks::<PARAMETER_BYTES>().0.iter().all(|r| {
+            let number = |o| u32_at(r, o).unwrap_or(u32::MAX);
+            number(8) <= RAMP_MOST && f32::from_bits(number(4)).is_finite() && r[PARAMETER_BUILT_IN] <= BUILT_IN_MOST
+        });
+        reads.then_some(records)
+    };
+    // the longest table: what stands before it (states, switches) has no fixed size
+    let records = (0..stmg.len()).filter_map(table).max_by_key(|r| r.len()).unwrap_or_default();
+    records
+        .as_chunks::<PARAMETER_BYTES>().0.iter()
+        .filter_map(|r| {
+            let default = f32::from_bits(u32_at(r, 4).ok()?);
+            Some((u32_at(r, 0).ok()?, Parameter { default, distance: r[PARAMETER_BUILT_IN] == BUILT_IN_DISTANCE }))
+        })
+        .collect()
+}
+
 /// The sound objects of one bank by id.  `children` says which objects name each as their parent (from `bnk`).  A switch
 /// whose tail does not read is taken as a random container, so that one of its variants still sounds.
 pub fn parse_nodes(objects: &[(u8, &[u8])], children: &HashMap<u32, HashSet<u32>>) -> Result<HashMap<u32, Node>> {
@@ -355,7 +486,9 @@ pub fn parse_nodes(objects: &[(u8, &[u8])], children: &HashMap<u32, HashSet<u32>
     for &(ty, body) in objects {
         let (kind, params) = match ty {
             T_SOUND => {
-                let (Ok(plugin), Some(&stream), Ok(media)) = (u32_at(body, 4), body.get(8), u32_at(body, 9)) else { continue };
+                let (Ok(plugin), Some(&stream), Ok(media)) = (u32_at(body, 4), body.get(8), u32_at(body, 9)) else {
+                    continue;
+                };
                 let media = (plugin == PLUGIN_VORBIS).then_some(media);
                 (Kind::Sound { media, embedded: stream == STREAM_EMBEDDED }, SOUND_PARAMS)
             }
@@ -363,7 +496,10 @@ pub fn parse_nodes(objects: &[(u8, &[u8])], children: &HashMap<u32, HashSet<u32>
                 let Ok(id) = u32_at(body, 0) else { continue };
                 (random_of(body, children.get(&id).unwrap_or(&empty)), CONTAINER_PARAMS)
             }
-            T_LAYER => (Kind::Layer, CONTAINER_PARAMS),
+            T_LAYER => {
+                let Ok(id) = u32_at(body, 0) else { continue };
+                (Kind::Layer { blends: blends_of(body, children.get(&id).unwrap_or(&empty)) }, CONTAINER_PARAMS)
+            }
             T_MIXER => (Kind::Mixer, CONTAINER_PARAMS),
             T_SWITCH => {
                 let Ok(id) = u32_at(body, 0) else { continue };
@@ -504,6 +640,42 @@ mod tests {
         body.extend(pair(&[(ACTION_DELAY, 500), (ACTION_CHANCE, 25f32.to_bits())], &[(ACTION_DELAY, -100i32 as u32, 100)]));
         assert_eq!(timing(&body), Timing { delay: 0.5, delay_least: -0.1, delay_most: 0.1, fade: 0.0, chance: 0.25 });
         assert_eq!(timing(&body[..ACTION_PROPS]), Timing::default());
+    }
+
+    #[test]
+    fn a_blend_has_a_crossfade_per_child() {
+        let mut body = le(&[9]);
+        body.extend(params(&[]));
+        body.extend(le(&[2, 1, 2])); // children
+        body.extend(le(&[1, 500])); // one layer
+        body.extend(0u16.to_le_bytes()); // no RTPCs of its own
+        body.extend(le(&[77]));
+        body.push(RTPC_GAME_PARAMETER);
+        body.extend(le(&[1, 2, 2, 0, 1f32.to_bits(), 4, 10f32.to_bits(), 0, 4]));
+        body.push(0);
+        let children = HashMap::from([(9, HashSet::from([1, 2]))]);
+        let nodes = parse_nodes(&[(T_LAYER, &body)], &children).unwrap();
+        let Kind::Layer { blends } = &nodes[&9].kind else { panic!() };
+        assert_eq!((blends.len(), blends[0].child, blends[0].parameter), (1, 2, 77));
+        assert_eq!(blends[0].curve.iter().map(|p| (p.at, p.value)).collect::<Vec<_>>(), [(0.0, 1.0), (10.0, 0.0)]);
+        body.pop();
+        let nodes = parse_nodes(&[(T_LAYER, &body)], &children).unwrap();
+        assert_eq!(nodes[&9].kind, Kind::Layer { blends: vec![] });
+    }
+
+    #[test]
+    fn parameters_are_read_from_their_table() {
+        let mut stmg = vec![0xAB; 7];
+        stmg.extend(le(&[2]));
+        for (id, default, built_in) in [(5, 0.5f32, 0u8), (6, 0.0, BUILT_IN_DISTANCE)] {
+            stmg.extend(le(&[id, default.to_bits(), 0, 0, 0]));
+            stmg.push(built_in);
+        }
+        stmg.extend(le(&[0]));
+        let read = parameters(&stmg);
+        assert_eq!(read[&5], Parameter { default: 0.5, distance: false });
+        assert!(read[&6].distance);
+        assert!(!parameters(&stmg[..20]).contains_key(&5));
     }
 
     #[test]
