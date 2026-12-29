@@ -1093,6 +1093,10 @@ pub fn slot_materials_worn(
                 {
                     m.insert("color".into(), json!([0.02, 0.03, 0.04]));
                     m.insert("emissive".into(), json!([0.0, 0.0, 0.0]));
+                    // a viewer that has a picture for the screen of the item of this class draws it here
+                    if let Some(cls) = &s.cls {
+                        m.insert("screen".into(), json!(cls));
+                    }
                 }
             }
             if lazy {
