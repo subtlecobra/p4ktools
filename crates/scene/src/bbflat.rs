@@ -98,6 +98,9 @@ const LIST_KIND: &str = "WidgetList";
 const SCROLL_BAR_KIND: &str = "ComponentScrollBar";
 /// The most component parameters a canvas widget hands down.
 const PARAM_SLOTS: usize = 16;
+/// The start of a variable that names the canvas of a canvas widget the records leave empty (game code fills it), by the
+/// widget's name in lower case.
+pub const SLOT_PREFIX: &str = "canvas:";
 /// The fields a style writes over a widget's flex layout, and their names in `flex_json`.
 const FLEX_FIELDS: [(&str, &str); 4] = [
     ("FlexDirection", "dir"),
@@ -2145,7 +2148,12 @@ fn widget(
         && on("Instantiated", flag(w.get("instantiated"), true))
     {
         let reference = fields.get(RECORD_REF_FIELD).or_else(|| w.get("canvas"));
-        if let Some(child) = reference.and_then(|r| ctx.record(r)) {
+        let slot = || {
+            let name = text(w.get("name")).to_lowercase();
+            let canvas = ctx.vars.get(&format!("{SLOT_PREFIX}{name}"))?;
+            ctx.record(&Value::Str(canvas.text()))
+        };
+        if let Some(child) = reference.and_then(|r| ctx.record(r)).or_else(slot) {
             // the parameters the canvas widget hands down, by slot
             let mut handed: Vec<Slot> = vec![];
             let mut hand = |field: &str, value: Var, given: bool| {
