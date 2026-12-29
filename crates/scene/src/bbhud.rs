@@ -19,17 +19,21 @@
 //! that the status boxes fill their row from the left.
 //!
 //! A display is named by a key `hud.<health>.<temp>.<hunger>.<thirst>.<drug>.<wear>.<change>.<throwables>.<consumables>.<held>` (see
-//! [`Readout`], with `.lens` after it for a bare head), so that it can be asked for and kept like any other screen.  A value that is `x` was not given: its widget is not
+//! [`Readout`], with `.<ammo>` after it for a weapon with magazines, and `.lens` after it for a bare head), so that it can be asked for and kept like any other screen.  A value that is `x` was not given: its widget is not
 //! drawn.
 //!
 //! The panel of held things is the game's own (`HC_HUD_WeaponMain`), which its bindings show only with a weapon in the hand.
-//! INFERRED: its variables are filled by game code, so which grenade and consumable it shows as the ones in hand is not known (one
-//! of each is shown) and no key binding is written; the list variables are the ones the canvases name (`/throwables`,
-//! `/consumables`); the name over it is the localised name of the held item.  Its ammunition and fire modes are not drawn: a capture
-//! says how many rounds a magazine had when it was spawned, not how many it has.
+//! INFERRED: its variables are filled by game code; the list variables are the ones the canvases name (`/throwables`,
+//! `/consumables`), the name over it is the localised name of the held item and the keys written are the game's default ones.
+//! Which kind of grenade or consumable is in hand is not recorded: the first is shown, with a `?` where more than one is carried.
+//!
+//! The ammunition column is the game's weapon layout.  A capture says how many rounds a magazine had when it was spawned, not how
+//! many it has: the count gets a `?` once the weapon has been fired since, and what nobody recorded shows dashes.  The fire mode
+//! drawn is the first of the weapon's, moved on by each recorded switch, so it is marked `?` as a guess.  The boxes of the
+//! holograms only name the class of what goes in them (`entity`, and `entityBox` for a part of the box): the page draws them.
 
 use crate::bbcanvas::TextOf;
-use crate::bbflat::{both, doc_json, flatten, palette, Ctx, Var};
+use crate::bbflat::{both, doc_json, flatten, palette, Ctx, Var, SLOT_PREFIX};
 use p4k_formats::dcb::{Dcb, Value};
 use p4k_formats::swffont::{Font, EM};
 use serde_json::{json, Map, Value as Json};
@@ -95,8 +99,74 @@ const LAYOUT_DEPTH: usize = 6;
 /// The column of the held item's panel that game code fills with its ammunition, and the panel's hint for the key of the fire mode.
 const WEAPON_CONTENTS: &str = "Weapon Contents";
 const FIRE_MODE_HINT: &str = "Keybinding Base";
+/// The canvas of the game's weapon column: the ammunition count, the magazine bar, the fire mode and the reserve.
+const WEAPON_LAYOUT: &str = "BuildingBlocks_Canvas.HC_HUD_Weapon_Layout_Standard";
+/// The variables that canvas reads.
+const AMMO_COUNT: &str = "helditem/ammo/ammocount";
+const AMMO_CAPACITY: &str = "helditem/ammo/maxammocount";
+const AMMO_RESERVE: &str = "helditem/ammo/inventoryammocount";
+const MODE_COUNT: &str = "firemodecount";
+const MODE_INDEX: &str = "firemodeindex";
+const MODE_TAG: &str = "firemodetagguid";
+const FIRE_ACTIONS: &str = "fireActions";
+const MODE_TAG_FIELD: &str = "uiBindingsTag";
+/// The most modes the panel has pips for.
+const MAX_MODES: usize = 3;
+/// The text widgets of the count and the reserve (with their leading zeros), and what stands for a value nobody recorded.
+const COUNT_TEXTS: [&str; 2] = ["currentAmmoCount", "greeble_ammoCount"];
+const RESERVE_TEXTS: [&str; 2] = ["maxAmmoCount", "greeble_maxAmmoCount"];
+const UNKNOWN_COUNT: &str = "---";
+/// What follows a count that shots may have lowered since it was told.
+const DOUBTFUL: char = '?';
+/// The key hints of the grenade's and the consumable's columns, the game's default keys.
+const KEY_HINT: &str = "Keybind";
+const KEYS: [&str; 2] = ["G", "4"];
+/// The box the game draws the held item into as a hologram.
+const HELD_ENTITY: &str = "HeldEntity";
+/// MEASURED on a screenshot of the game, for what the flattened records leave unlit or uncoloured in the weapon column: the
+/// panel's backdrop and the dim zeros behind the reserve, the teal of the count and its magazine bar, the white of the name and
+/// the fire mode's picture, the red of an empty reserve and the number of its digits.  Also measured: the held item's name stands
+/// over the ammunition.
+const BACKDROP_ART: &str = "weapon_widget_backdrop";
+const BACKDROP_STRENGTH: f64 = 0.12;
+const ZEROS_STRENGTH: f64 = 0.2;
+const TEAL: [f64; 3] = [117.0, 255.0, 199.0];
+const WHITE: [f64; 3] = [232.0, 242.0, 255.0];
+const RED: [f64; 3] = [255.0, 92.0, 72.0];
+const RESERVE_DIGITS: usize = 4;
+const HELD_PREVIEW: &str = "WeaponEquippedPreview";
+const HELD_FIRST: i64 = -1;
+const HELD_NAME_TEXT: &str = "HeldItemName";
+const MODE_ICON: &str = "FireModeIcon";
+const MAGAZINE_BAR: [&str; 2] = ["AmmoBarBG", "AmmoBarCurrent"];
+/// The hints of the game for spare magazines in the backpack and a reload from it, states no capture tells.
+const BACKPACK_HINTS: [&str; 3] = ["Backpack", "MoreMags", "ReloadFromBackpack"];
+/// The visor's brand styles name art of the single-player game that the archive does not hold; the same pieces stand in the
+/// persistent game's folder. INFERRED from the names.
+const MISSING_ART: [&str; 2] = [
+    "SQ42/Default/S42_Pilot_Visor_",
+    "SQ42/Default/S42_Visor_",
+];
+const HELD_ART: &str = "SC/Default/PU_Generic_Visor_";
+/// The stripes of the magazine bar (the game plays its art to the share that is left, which is not read here): their height,
+/// the gap between them and the angle they lie at.
+const BAR_STRIPES: [f64; 3] = [3.0, 2.0, 180.0];
+const MODE_PIP: &str = "Mode ";
+/// How lit the pip of the mode that is on is, and the others.
+const PIP_STRENGTH: [f64; 2] = [0.9, 0.25];
+/// The box of the fire mode's picture, and the mark that says the mode is a guess: its size, font and place beside it.
+const MODE_BOX: &str = "FireMode_base";
+const GUESS_MARK: &str = "?";
+const GUESS_SIZE: f64 = 22.0;
+const HEALTH_PICTURE: &str = "HealthIconSmall";
+const BASE: [f64; 3] = [141.0, 204.0, 255.0];
+/// The columns of the grenade and of the consumable, and the part of each (left, top, width, height as shares) its hologram
+/// is drawn in. MEASURED.
+const ITEM_COLUMNS: [&str; 2] = ["Throwable", "Consumable"];
+const ITEM_BOX: [f64; 4] = [0.1, 0.3, 0.6, 0.48];
 /// A size that stands for itself, not for a share of what is around.
 const FIXED: &str = "Fixed";
+const PERCENT: &str = "Percent";
 
 /// The layout of a display, the style its palette is in and the brand styles, later ones over earlier ones.
 struct Look {
@@ -137,8 +207,14 @@ const MAIN_WARNING: f64 = 1.0;
 const MAIN_NORMAL: f64 = 2.0;
 /// The health widget's state for no loss of blood, which no capture records: its warning icon stays dark.
 const NOT_BLEEDING: f64 = 2.0;
+/// The picture inside the health ring: the game's code picks one of its alarms by number; a number of none of them leaves the
+/// ring its cross.
+const HEALTH_ICON: &str = "healthwidgeticon";
+const NO_ALARM_ICON: f64 = -1.0;
 /// A value that was not given.
 const UNKNOWN: &str = "x";
+/// In the key: between the values of the ammunition.
+const AMMO_SEPARATOR: char = '-';
 /// The two lists of the items panel, by their variables: the namespace each panel reads its own count and class under, and the
 /// place in the list of the kind it shows (the grenade panel's namespace is the list's second place).
 const WEAPON_IN_HAND: &str = "helditem/isweapon";
@@ -148,6 +224,8 @@ const CONSUMABLES: (&str, &str, usize) = ("consumables", "", 0);
 const KIND_SEPARATOR: char = '+';
 const COUNT_SEPARATOR: char = '~';
 const NOTHING: &str = "0";
+/// The parts of a key that has ammunition.
+const AMMO_PARTS: usize = 11;
 /// Health in its own units when nothing is wrong with it.
 const FULL_HEALTH: u16 = 100;
 /// Body temperatures and drug levels in the key are in tenths.
@@ -190,6 +268,58 @@ fn is_class(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
+/// The ammunition of the held weapon.  `None` is a value nobody recorded.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ammo {
+    /// The rounds in the loaded magazine as they were last told, and how many it holds.
+    pub rounds: Option<u32>,
+    pub capacity: Option<u32>,
+    /// The rounds in the spare magazines on the person.
+    pub reserve: Option<u32>,
+    /// How often the fire mode was changed: the mode shown is the first, moved on by this.
+    pub switches: u32,
+    /// Whether the weapon fired since `rounds` were told.
+    pub fired: bool,
+}
+
+/// A part of the key: `rounds-capacity-reserve-switches-fired`.
+fn ammo_key(a: &Ammo) -> String {
+    let n = |v: Option<u32>| v.map_or(UNKNOWN.to_string(), |v| v.to_string());
+    format!(
+        "{}{AMMO_SEPARATOR}{}{AMMO_SEPARATOR}{}{AMMO_SEPARATOR}{}{AMMO_SEPARATOR}{}",
+        n(a.rounds),
+        n(a.capacity),
+        n(a.reserve),
+        a.switches,
+        u8::from(a.fired)
+    )
+}
+
+fn ammo_of(s: &str) -> Option<Ammo> {
+    let n = |s: &str| {
+        if s == UNKNOWN {
+            Some(None)
+        } else {
+            s.parse().ok().map(Some)
+        }
+    };
+    let parts: Vec<&str> = s.split(AMMO_SEPARATOR).collect();
+    let [rounds, capacity, reserve, switches, fired] = parts[..] else {
+        return None;
+    };
+    Some(Ammo {
+        rounds: n(rounds)?,
+        capacity: n(capacity)?,
+        reserve: n(reserve)?,
+        switches: switches.parse().ok()?,
+        fired: match fired {
+            "0" => false,
+            "1" => true,
+            _ => return None,
+        },
+    })
+}
+
 /// What a person's head-up display shows.  `None` is a value nobody recorded.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Readout {
@@ -208,6 +338,8 @@ pub struct Readout {
     pub items: Option<Items>,
     /// The class of the item in the hand, a weapon or tool: the game shows its panel while there is one.
     pub held: Option<String>,
+    /// The ammunition of the held weapon, `None` for a thing that takes none.
+    pub ammo: Option<Ammo>,
     /// Seen through the contact lens, without a helmet.
     pub lens: bool,
 }
@@ -245,7 +377,11 @@ impl Readout {
             String::new()
         };
         let held = self.held.as_deref().unwrap_or(UNKNOWN);
-        format!("{KEY_PREFIX}{}.{temperature}.{}.{}.{}.{wear}.{change}.{throwables}.{consumables}.{held}{lens}", n(self.health), n(self.hunger), n(self.thirst), tenths(self.drug))
+        let ammo = self
+            .ammo
+            .as_ref()
+            .map_or(String::new(), |a| format!(".{}", ammo_key(a)));
+        format!("{KEY_PREFIX}{}.{temperature}.{}.{}.{}.{wear}.{change}.{throwables}.{consumables}.{held}{ammo}{lens}", n(self.health), n(self.hunger), n(self.thirst), tenths(self.drug))
     }
 
     pub fn parse(key: &str) -> Option<Readout> {
@@ -254,6 +390,10 @@ impl Readout {
         if lens {
             parts.pop();
         }
+        let ammo = match parts.len() {
+            AMMO_PARTS => Some(ammo_of(parts.pop()?)?),
+            _ => None,
+        };
         let [health, temperature, hunger, thirst, drug, wear, change, throwables, consumables, held] =
             parts[..]
         else {
@@ -301,6 +441,7 @@ impl Readout {
             wear,
             change: directions.try_into().ok()?,
             items,
+            ammo,
             held: match held {
                 UNKNOWN => None,
                 class => Some(is_class(class).then(|| class.to_string())?),
@@ -439,6 +580,7 @@ fn variables(r: &Readout, all: &[Condition]) -> HashMap<String, Var> {
             format!("stateattributes/[{NS_HEALTH:04}]/state2"),
             NOT_BLEEDING,
         );
+        set(HEALTH_ICON.into(), NO_ALARM_ICON);
     }
     if let (Some((_, cold)), Some((hot, _))) = (
         threshold(all, "BodyTemperature", "Hypothermia"),
@@ -471,7 +613,232 @@ fn variables(r: &Readout, all: &[Condition]) -> HashMap<String, Var> {
             );
         }
     }
+    if let Some(ammo) = &r.ammo {
+        vars.insert(
+            format!("{SLOT_PREFIX}{}", WEAPON_CONTENTS.to_lowercase()),
+            Var::Str(WEAPON_LAYOUT.to_string()),
+        );
+        for (name, v) in [
+            (AMMO_COUNT, ammo.rounds),
+            (AMMO_CAPACITY, ammo.capacity),
+            (AMMO_RESERVE, ammo.reserve),
+        ] {
+            if let Some(v) = v {
+                vars.insert(name.to_string(), Var::Num(f64::from(v)));
+            }
+        }
+    }
     vars
+}
+
+/// The interface tags of the modes of a weapon, in the order it goes through them.
+fn fire_modes(d: &Dcb, class: &str) -> Vec<String> {
+    fn actions(v: &Value) -> Option<&[Value]> {
+        match v {
+            Value::Obj(o) => v
+                .get(FIRE_ACTIONS)
+                .and_then(Value::as_list)
+                .filter(|l| !l.is_empty())
+                .or_else(|| o.fields.iter().find_map(|(_, f)| actions(f))),
+            Value::List(l) => l.iter().find_map(actions),
+            _ => None,
+        }
+    }
+    fn tag(v: &Value) -> Option<String> {
+        match v {
+            Value::Obj(o) => match v.get(MODE_TAG_FIELD) {
+                Some(Value::Ref(i, guid)) if *i != u32::MAX => Some(guid.clone()),
+                _ => o.fields.iter().find_map(|(_, f)| tag(f)),
+            },
+            Value::List(l) => l.iter().find_map(tag),
+            _ => None,
+        }
+    }
+    let data = d
+        .find_records(&format!("{ITEM_PREFIX}{class}"), true)
+        .first()
+        .and_then(|&r| d.record(r).ok())
+        .and_then(|r| d.record_data(&r, ITEM_DEPTH).ok());
+    data.as_ref().and_then(actions).map_or_else(Vec::new, |all| {
+        all.iter().map(|a| tag(a).unwrap_or_default()).collect()
+    })
+}
+
+/// The variables of the fire mode: which of `tags` is on after `switches` changes.
+fn mode_variables(vars: &mut HashMap<String, Var>, tags: &[String], switches: u32) {
+    let Some(count) = u32::try_from(tags.len()).ok().filter(|&n| n > 0) else {
+        return;
+    };
+    let index = (switches % count) as usize;
+    let shown = tags.len().min(MAX_MODES);
+    vars.insert(MODE_COUNT.to_string(), Var::Num(shown as f64));
+    vars.insert(
+        MODE_INDEX.to_string(),
+        Var::Num(index.min(shown - 1) as f64),
+    );
+    vars.insert(MODE_TAG.to_string(), Var::Str(tags[index].clone()));
+}
+
+/// Colours and places the weapon column as the screenshot has it (see the measured constants), with `ammo` the ammunition,
+/// `mode` the place of the fire mode that is on and `items` the grenades and consumables carried; `fonts` size the zeros behind the reserve.
+fn fit_weapon_column(
+    widgets: &mut Vec<Json>,
+    ammo: Option<&Ammo>,
+    mode: Option<usize>,
+    items: Option<&Items>,
+    fonts: &[Font],
+) {
+    let colour = |[r, g, b]: [f64; 3]| json!([r, g, b, 1.0]);
+    let share = ammo.and_then(|a| {
+        let capacity = a.capacity.filter(|&c| c > 0)?;
+        Some(f64::from(a.rounds?) / f64::from(capacity))
+    });
+    let reserve = ammo.and_then(|a| a.reserve);
+    // the number of the reserve, for the zeros that stand before it
+    let number = widgets
+        .iter()
+        .find(|w| w["name"] == RESERVE_TEXTS[0])
+        .cloned();
+    let mut mode_box = None;
+    for (at, w) in widgets.iter_mut().enumerate() {
+        let name = w["name"].as_str().unwrap_or("").to_string();
+        let name = name.as_str();
+        if let Some(path) = w["image"].as_str() {
+            let held = MISSING_ART
+                .iter()
+                .fold(path.to_string(), |p, m| p.replace(m, HELD_ART));
+            if held.contains(HEALTH_PICTURE) {
+                w["color"] = colour(BASE);
+            }
+            if held.contains(BACKDROP_ART) {
+                w["alpha"] = json!(BACKDROP_STRENGTH);
+            }
+            w["image"] = json!(held);
+        }
+        if BACKPACK_HINTS.contains(&name) {
+            w["active"] = json!(false);
+        } else if name == HELD_PREVIEW {
+            w["order"] = json!(HELD_FIRST);
+        } else if name == HELD_NAME_TEXT || name == MODE_ICON {
+            w["color"] = colour(WHITE);
+        } else if name == MODE_BOX {
+            mode_box = Some(at);
+        } else if let Some(pip) = name
+            .strip_prefix(MODE_PIP)
+            .and_then(|n| n.parse::<usize>().ok())
+        {
+            let on = mode.is_some_and(|m| m + 1 == pip);
+            let strength = PIP_STRENGTH[usize::from(!on)];
+            let [r, g, b] = WHITE;
+            w["bg"] = json!([r, g, b, strength]);
+        } else if name == COUNT_TEXTS[0] || name == MAGAZINE_BAR[0] {
+            w["color"] = colour(TEAL);
+        } else if name == MAGAZINE_BAR[1] {
+            let [r, g, b] = TEAL;
+            let [size, space, angle] = BAR_STRIPES;
+            w.as_object_mut().map(|o| o.remove("image"));
+            w["bg"] = json!([r, g, b, 1.0]);
+            w["segments"] = json!({"size": size, "space": space, "angle": angle});
+            match share {
+                Some(share) => w["h"] = json!({"v": share.min(1.0), "m": PERCENT}),
+                None => w["active"] = json!(false),
+            }
+        } else if name == RESERVE_TEXTS[0] && reserve == Some(0) {
+            w["color"] = colour(RED);
+        } else if let (true, Some(reserve), Some(number)) =
+            (name == RESERVE_TEXTS[1], reserve, number.as_ref())
+        {
+            let digits = reserve.to_string().len();
+            let zeros = "0".repeat(RESERVE_DIGITS.saturating_sub(digits));
+            let font = number["font"]
+                .as_str()
+                .filter(|f| !f.is_empty())
+                .unwrap_or(DEFAULT_FONT);
+            let size = number["size"].as_f64().unwrap_or(0.0);
+            let advance = font_named(fonts, font)
+                .and_then(|f| f.glyphs.iter().find(|g| g.0 == '0'))
+                .map_or(0.0, |g| f64::from(g.1) / EM * size);
+            w["font"] = json!(font);
+            w["size"] = json!(size);
+            w["pos"] = json!([-advance * digits as f64, number["pos"][1]]);
+            w["alpha"] = json!(ZEROS_STRENGTH);
+            w["label"] = json!({"en": zeros, "es": zeros});
+            w["color"] = colour(WHITE);
+        }
+    }
+    // what is shown of more than one thing is a guess: the capture does not say which fire mode or kind is selected
+    if let (Some(parent), Some(_)) = (mode_box, mode) {
+        widgets.push(guess_mark(parent, 1.0));
+    }
+    let lists = items.map(|i| [&i.throwables, &i.consumables]);
+    for (column, list) in ITEM_COLUMNS.iter().zip(lists.into_iter().flatten()) {
+        let parent = widgets.iter().position(|w| w["name"] == *column);
+        if let (true, Some(parent)) = (list.len() > 1, parent) {
+            widgets.push(guess_mark(parent, 0.0));
+        }
+    }
+}
+
+/// The mark of a guess in the top corner of the widget `parent`, the left one with `side` 0 and the right one with 1.
+fn guess_mark(parent: usize, side: f64) -> Json {
+    let mut mark = holder(
+        "",
+        parent as i64,
+        [GUESS_SIZE, GUESS_SIZE],
+        [[side, 0.0]; 2],
+        Json::Null,
+    );
+    mark["kind"] = json!("WidgetText");
+    mark["label"] = json!({"en": GUESS_MARK, "es": GUESS_MARK});
+    mark["size"] = json!(GUESS_SIZE);
+    let [r, g, b] = WHITE;
+    mark["color"] = json!([r, g, b, 1.0]);
+    mark
+}
+
+/// Writes the texts no variable can give: the dashes of a value nobody recorded, the doubt of a count, the keys of the
+/// columns; and marks the boxes of the holograms with what is drawn in each.
+fn fill_in(widgets: &mut [Json], r: &Readout) {
+    let ammo = r.ammo.as_ref();
+    let label = |text: String| json!({"en": text, "es": text});
+    let mut keys = 0;
+    for w in widgets {
+        let name = w["name"].as_str().unwrap_or("").to_string();
+        let name = name.as_str();
+        if COUNT_TEXTS.contains(&name) && ammo.is_some_and(|a| a.rounds.is_none()) {
+            w["label"] = label(if name == COUNT_TEXTS[0] {
+                UNKNOWN_COUNT.to_string()
+            } else {
+                String::new()
+            });
+        } else if RESERVE_TEXTS.contains(&name) && ammo.is_some_and(|a| a.reserve.is_none()) {
+            w["label"] = label(if name == RESERVE_TEXTS[0] {
+                UNKNOWN_COUNT.to_string()
+            } else {
+                String::new()
+            });
+        } else if name == COUNT_TEXTS[0] && ammo.is_some_and(|a| a.fired) {
+            if let Some(text) = w["label"]["en"].as_str() {
+                w["label"] = label(format!("{text}{DOUBTFUL}"));
+            }
+        } else if name == KEY_HINT {
+            if let Some(key) = KEYS.get(keys) {
+                w["label"] = label((*key).to_string());
+                keys += 1;
+            }
+        } else if name == HELD_ENTITY {
+            if let Some(held) = &r.held {
+                w["entity"] = json!(held);
+            }
+        } else if let Some(column) = ITEM_COLUMNS.iter().position(|c| *c == name) {
+            // the grenade's column comes first, then the consumable's
+            let lists = r.items.as_ref().map(|i| [&i.throwables, &i.consumables]);
+            if let Some((class, _)) = lists.and_then(|l| l[column].first()) {
+                w["entity"] = json!(class);
+                w["entityBox"] = json!(ITEM_BOX);
+            }
+        }
+    }
 }
 
 /// The variables of one list of the items panel: the number of kinds, each kind of the list, and the one shown in full, which
@@ -607,9 +974,9 @@ fn put_under(out: &mut Vec<Json>, parent: usize, mut widgets: Vec<Json>) {
     out.append(&mut widgets);
 }
 
-/// Makes the panel of the held item fit without what is not known of it.  Its empty ammunition column and the column of grenades
-/// and consumables are together wider than the panel: the empty one gives up the difference (INFERRED: as a CSS flex item would).
-/// The fire mode's key hint is left out: neither the mode nor the key is recorded, and it would lie over the grenade's key.
+/// Makes the panel of the held item fit.  Its ammunition column and the column of grenades and consumables are together wider
+/// than the panel: the ammunition one gives up the difference (INFERRED: as a CSS flex item would).  The fire mode's key hint is
+/// left out: the key is not recorded, and it would lie over the grenade's key.
 fn fit_held_panel(widgets: &mut [Json]) {
     for w in widgets {
         if w["name"] == WEAPON_CONTENTS {
@@ -728,6 +1095,7 @@ fn header_lines() -> Vec<Json> {
 /// The picture of the display `key` as the JSON of `bbcanvas::canvas_json`, with the glyphs of `fonts` its texts need; `None` for a
 /// key that is none or records without it.
 pub fn hud_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json> {
+    let mut tags = Vec::new();
     let (look, drawn, vars): (&Look, &[&str], HashMap<String, Var>) =
         match key.strip_prefix(KEY_PREFIX)?.strip_prefix(COMPASS_PART) {
             Some(degrees) => {
@@ -738,6 +1106,10 @@ pub fn hud_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json>
             None => {
                 let readout = Readout::parse(key)?;
                 let mut vars = variables(&readout, &conditions(d));
+                if let (Some(ammo), Some(class)) = (&readout.ammo, &readout.held) {
+                    tags = fire_modes(d, class);
+                    mode_variables(&mut vars, &tags, ammo.switches);
+                }
                 if let Some(name) = readout
                     .held
                     .as_deref()
@@ -767,6 +1139,21 @@ pub fn hud_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json>
     let mut widgets = lay_out(&ctx, look.layout, drawn)?;
     fit_held_panel(&mut widgets);
     fit_measured(&mut widgets);
+    if let Some(readout) = Readout::parse(key) {
+        fill_in(&mut widgets, &readout);
+        // the modes past the last pip light the last one, as the variables have it
+        let mode = readout.ammo.as_ref().and_then(|a| {
+            let index = (a.switches as usize).checked_rem(tags.len())?;
+            Some(index.min(MAX_MODES - 1))
+        });
+        fit_weapon_column(
+            &mut widgets,
+            readout.ammo.as_ref(),
+            mode,
+            readout.items.as_ref(),
+            fonts,
+        );
+    }
     if drawn.contains(&COMPASS_WIDGET) {
         widgets.extend(header_lines());
     }
@@ -800,6 +1187,7 @@ mod tests {
             change: [-1, 0, 0, 1],
             items: None,
             held: None,
+            ammo: None,
             lens: false,
         };
         assert_eq!(r.key(), "hud.73.365.x.5.3.0-14-250-0-0-0.dnnu.x.x.x");
@@ -847,6 +1235,67 @@ mod tests {
         ] {
             assert_eq!(Readout::parse(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn the_ammunition_is_a_part_of_the_key() {
+        let ammo = Ammo {
+            rounds: Some(30),
+            capacity: None,
+            reserve: Some(0),
+            switches: 2,
+            fired: true,
+        };
+        let r = Readout {
+            held: Some("test_rifle".into()),
+            ammo: Some(ammo),
+            ..Readout::default()
+        };
+        assert_eq!(
+            r.key(),
+            "hud.x.x.x.x.x.x.nnnn.x.x.test_rifle.30-x-0-2-1"
+        );
+        assert_eq!(Readout::parse(&r.key()), Some(r));
+        for bad in [
+            "hud.x.x.x.x.x.x.nnnn.x.x.x.30-x-0-2",
+            "hud.x.x.x.x.x.x.nnnn.x.x.x.30-x-0-x-1",
+            "hud.x.x.x.x.x.x.nnnn.x.x.x.30-x-0-2-2",
+        ] {
+            assert_eq!(Readout::parse(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_value_nobody_recorded_shows_dashes_and_the_boxes_are_told_what_to_draw() {
+        let r = Readout {
+            held: Some("test_rifle".into()),
+            ammo: Some(Ammo {
+                rounds: Some(7),
+                fired: true,
+                ..Ammo::default()
+            }),
+            items: Some(Items {
+                throwables: vec![],
+                consumables: vec![("test_pen".into(), 1)],
+            }),
+            ..Readout::default()
+        };
+        let text = |name: &str, en: &str| json!({"name": name, "label": {"en": en, "es": en}});
+        let mut widgets = vec![
+            text("currentAmmoCount", "7"),
+            text("maxAmmoCount", "0"),
+            text("greeble_maxAmmoCount", "000"),
+            json!({"name": "HeldEntity"}),
+            json!({"name": "Throwable"}),
+            json!({"name": "Consumable"}),
+        ];
+        fill_in(&mut widgets, &r);
+        assert_eq!(widgets[0]["label"]["en"], "7?");
+        assert_eq!(widgets[1]["label"]["en"], UNKNOWN_COUNT);
+        assert_eq!(widgets[2]["label"]["en"], "");
+        assert_eq!(widgets[3]["entity"], "test_rifle");
+        assert_eq!(widgets[4].get("entity"), None);
+        assert_eq!(widgets[5]["entity"], "test_pen");
     }
 
     #[test]
