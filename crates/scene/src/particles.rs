@@ -375,6 +375,10 @@ fn drawn(p: &Params, textures: &mut Textures) -> Map<String, Value> {
             put("light", json!({ "radius": value(Some(unwrap_parens(radius)), 0.0), "intensity": value(item(l, "Intensity").map(unwrap_parens), 1.0) }));
         }
     }
+    // a fog volume of the engine: how thick it is and how flattened (`FogScale` stretches its ball along each axis)
+    if get("FogDensity").is_some_and(|d| !d.is_empty()) {
+        put("fog", json!({ "density": val("FogDensity", 0.0), "scale": vector(get("FogScale"), [1.0; 3]) }));
+    }
     if let Some(s) = get("SplineGuided") {
         let noise = item(s, "SplineNoise");
         let amp = noise.and_then(|n| item(n, "Amplitude")).map(|a| vector(Some(unwrap_parens(a)), [0.0; 3]));
@@ -755,6 +759,14 @@ mod tests {
         assert_eq!(out[..16], [2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0]);
         assert_eq!(out[16..20], 0.5f32.to_le_bytes());
         assert_eq!(out[52..56], 1.0f32.to_le_bytes());
+    }
+
+    #[test]
+    fn a_fog_volume_is_read_with_its_density_and_shape() {
+        let p: Params = [("FogDensity", "4"), ("FogScale", "x=1,y=1,z=0.5")].into_iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
+        let e = drawn(&p, &mut Textures::default());
+        assert_eq!((&e["fog"]["density"]["v"], &e["fog"]["scale"]), (&json!(4.0), &json!([1.0, 1.0, 0.5])));
+        assert!(drawn(&Params::default(), &mut Textures::default()).get("fog").is_none());
     }
 
     #[test]
