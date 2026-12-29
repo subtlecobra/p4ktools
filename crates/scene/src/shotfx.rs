@@ -487,6 +487,20 @@ fn muzzle_points(frames: &[(String, Mat)]) -> Vec<[f64; 3]> {
     vec![]
 }
 
+/// The meshes of debris the game's effects library has, for a page that throws pieces about an explosion: of sheet metal and of what a bomb
+/// breaks into, and of the ground's rock and snow. Which explosion throws which is not said by the data.
+const CHUNK_MESHES: [(&str, &[&str]); 4] = [
+    ("metal", &["objects/vfx/debris/metal/debris_geo_metal.cgf"]),
+    ("bomb", &["objects/vfx/debris/metal/bombs/vfx_debris_s3_collection_1.cgf", "objects/vfx/debris/metal/bombs/vfx_debris_s10_collection_1.cgf"]),
+    ("rock", &["objects/vfx/debris/rocks/mpfx_small_rocks_1.cgf"]),
+    ("snow", &["objects/vfx/debris/snow/vfx_snow_debris_collection_01.cgf"]),
+];
+
+/// The numbers of `CHUNK_MESHES` among `textures`, by what they are of.
+fn chunk_meshes(textures: &mut Textures) -> Value {
+    Value::Object(CHUNK_MESHES.iter().map(|(of, paths)| ((*of).to_owned(), json!(paths.iter().filter_map(|p| textures.index(p)).collect::<Vec<_>>()))).collect())
+}
+
 /// What `class` shows when it fires or explodes. `textures` are the archive paths the emitters' `tex` numbers name.
 pub fn look(ctx: &Ctx, class: &str) -> Value {
     let mut g = Gather { ctx, textures: Textures::default(), read: BTreeMap::new() };
@@ -515,7 +529,11 @@ pub fn look(ctx: &Ctx, class: &str) -> Value {
     }
     let mut blasts = record.as_ref().map(|r| g.explosions(r)).unwrap_or_default();
     blasts.extend(g.wreck(class));
+    let explodes = !blasts.is_empty() || out.get("ammo").and_then(|a| a.get("blasts")).and_then(Value::as_array).is_some_and(|b| !b.is_empty());
     out.insert("blasts".into(), Value::Array(blasts));
+    if explodes {
+        out.insert("chunks".into(), chunk_meshes(&mut g.textures));
+    }
     out.insert("trail".into(), Value::Array(g.joined(&trail)));
     out.insert("textures".into(), json!(g.textures.paths));
     Value::Object(out)
@@ -535,6 +553,15 @@ mod tests {
         let hit = element("Effect", &[], vec![element("Audio", &[("trigger", "Play_Made_Up_Impact")], vec![])]);
         assert_eq!(audio_trigger(&hit), Some("Play_Made_Up_Impact"));
         assert_eq!(audio_trigger(&element("Effect", &[], vec![element("Audio", &[("trigger", "")], vec![])])), None);
+    }
+
+    #[test]
+    fn the_debris_meshes_are_numbered_among_the_textures() {
+        let mut textures = Textures::default();
+        textures.index("made/up.dds");
+        let chunks = chunk_meshes(&mut textures);
+        assert_eq!((&chunks["metal"], &chunks["bomb"], &chunks["rock"], &chunks["snow"]), (&json!([1]), &json!([2, 3]), &json!([4]), &json!([5])));
+        assert!(textures.paths[1..].iter().all(|p| p.ends_with(".cgf")));
     }
 
     #[test]
