@@ -68,7 +68,7 @@ const HEADING_PX: [(&str, f64); 6] = [
     ("Heading5", 21.0),
     ("Heading6", 18.0),
 ];
-const DEFAULT_TEXT_PX: f64 = 20.0;
+pub(crate) const DEFAULT_TEXT_PX: f64 = 20.0;
 /// The line of a ring the records give no width. INFERRED.
 /// The `flex-shrink` of a CSS item that says nothing.
 const CSS_SHRINK: f64 = 1.0;
@@ -76,6 +76,19 @@ const CSS_SHRINK: f64 = 1.0;
 const COLUMN: &str = "Column";
 /// The mode of a size that is a share of the box around.
 const PERCENT_MODE: &str = "Percent";
+/// The widget the game draws into while it runs.
+const RUNTIME_IMAGE_KIND: &str = "WidgetRuntimeImage";
+/// The renderer of a widget drawn as a surface of its own with a material, and the material's file.
+const PRIMITIVE_RENDERER: &str = "Primitive";
+const MATERIAL_SUFFIX: &str = ".mtl";
+/// The part of the material's texture such a surface shows: its start and size, by the fields a style writes and the
+/// widget's own vectors.
+const UV_FIELDS: [(&str, &str, &str); 4] = [
+    ("UStart", "UVStart", "x"),
+    ("VStart", "UVStart", "y"),
+    ("USize", "UVSize", "x"),
+    ("VSize", "UVSize", "y"),
+];
 /// The material of a surface other widgets are rendered into.
 const RTT_MATERIAL: &str = "default_rtt.mtl";
 const METER_STROKE: f64 = 4.0;
@@ -1209,14 +1222,53 @@ fn looks_of(ctx: &Ctx, w: &Value, fields: &Fields, o: &mut Map<String, Json>) {
     }
 }
 
+/// A surface a style gives a material (a maker's frame behind its displays) as the picture of that material, mirrored
+/// where the widget is scaled by less than nothing. A material tiled over the surface is left out: only a part of its
+/// texture can be drawn.
+fn primitive_picture(w: &Value, fields: &Fields, o: &mut Map<String, Json>) {
+    let Some(material) = fields
+        .get("PrimitiveMaterialPath")
+        .and_then(Value::as_str)
+        .filter(|p| {
+            let p = p.to_ascii_lowercase();
+            p.ends_with(MATERIAL_SUFFIX) && !p.ends_with(RTT_MATERIAL)
+        })
+    else {
+        return;
+    };
+    let settings = w.get("primitiveSettings");
+    let uv = UV_FIELDS.map(|(field, own, axis)| {
+        fields
+            .num(field)
+            .unwrap_or_else(|| num(settings.and_then(|s| s.get(own)).and_then(|v| v.get(axis))))
+    });
+    if !crop_of_a_texture(uv) {
+        return;
+    }
+    o.insert("image".into(), json!(material));
+    o.insert("uv".into(), json!(uv));
+    o.remove("slice");
+    let scale = o
+        .get("scale")
+        .and_then(|s| Some([s[0].as_f64()?, s[1].as_f64()?]));
+    if let Some(scale) = scale {
+        o.insert("flip".into(), json!(scale.map(|v| v < 0.0)));
+        o.insert("scale".into(), json!(scale.map(f64::abs)));
+    }
+}
+
+/// Whether a start and a size in texture coordinates name a part of the texture.
+fn crop_of_a_texture([u, v, width, height]: [f64; 4]) -> bool {
+    u >= 0.0 && v >= 0.0 && width > 0.0 && height > 0.0 && u + width <= 1.0 && v + height <= 1.0
+}
+
 /// The widgets that draw a picture.
 const PICTURE_KINDS: [&str; 3] = ["WidgetCustomShape", "WidgetIcon", "WidgetImage"];
 
 /// Whether a plain box's fill names a vector picture it draws as a shape.
 fn fills_with_picture(w: &Value) -> bool {
-    w.get("svgFill").is_some_and(|s| {
-        !text(s.get("svgPath")).is_empty() && flag(s.get("renderShape"), true)
-    })
+    w.get("svgFill")
+        .is_some_and(|s| !text(s.get("svgPath")).is_empty() && flag(s.get("renderShape"), true))
 }
 
 /// A widget leaned away from the screen (the rings under the contact lens's statuses) is drawn as short as it is seen.  INFERRED:
@@ -1631,7 +1683,7 @@ fn widget(
     let grow = |k| item.as_ref().map_or(0.0, |i| num(i.get(k)));
     let background = w.get("background");
     // a picture the game renders while it runs has nothing to show, not even its background
-    let shows_bg = kind != "WidgetRuntimeImage"
+    let shows_bg = kind != RUNTIME_IMAGE_KIND
         && on(
             "EnableBackground",
             background.is_some_and(|b| flag(b.get("enable"), false)),
@@ -1904,7 +1956,9 @@ fn widget(
                 o.insert("size".into(), json!(px * scale));
             }
         }
-        k if PICTURE_KINDS.contains(&k) || (ctx.svg_fills && k == "DisplayWidget" && fills_with_picture(w)) => {
+        k if PICTURE_KINDS.contains(&k)
+            || (ctx.svg_fills && k == "DisplayWidget" && fills_with_picture(w)) =>
+        {
             // a custom shape names its picture itself, other widgets in their fill
             let svg_fill = if text(w.get("svgPath")).is_empty() {
                 w.get("svgFill")
@@ -2006,6 +2060,12 @@ fn widget(
                     }
                 }
             }
+        }
+        k if ctx.looks
+            && k != RUNTIME_IMAGE_KIND
+            && text(w.get("rendererType")) == PRIMITIVE_RENDERER =>
+        {
+            primitive_picture(w, &fields, &mut o);
         }
         k if ctx.inventory && k.starts_with(BUTTON_KIND) => {
             let label = label_json(ctx, w, &fields);
@@ -2173,14 +2233,26 @@ pub fn flatten(ctx: &Ctx, rec: usize) -> Vec<Json> {
 
 /// The picture the style `entry` of the canvas named `canvas` hands to a component, for a part the scene does not hold.
 pub(crate) fn style_picture(ctx: &Ctx, canvas: &str, entry: &str) -> Option<String> {
+    let found = style_modifier(ctx, canvas, entry, STYLE_PICTURE_FIELD)?;
+    found.get("value")?.as_str().map(str::to_string)
+}
+
+/// The number the style `entry` of the canvas named `canvas` writes to `field`.
+pub(crate) fn style_number(ctx: &Ctx, canvas: &str, entry: &str, field: &str) -> Option<f64> {
+    style_modifier(ctx, canvas, entry, field)?
+        .get("value")?
+        .as_f64()
+}
+
+/// The last modifier of `field` in the style entries named `entry` of the canvas named `canvas`.
+fn style_modifier(ctx: &Ctx, canvas: &str, entry: &str, field: &str) -> Option<Value> {
     let canvas = ctx.record_value(*ctx.d.find_records(canvas, true).first()?, CANVAS_DEPTH);
     let styles = ctx.style_entries(&canvas);
     let mut modifiers = styles
         .iter()
         .filter(|e| text(e.get("name")) == entry)
         .flat_map(|e| list(e, "modifiers"));
-    let found = modifiers.rfind(|m| text(m.get("field")) == STYLE_PICTURE_FIELD)?;
-    found.get("value")?.as_str().map(str::to_string)
+    modifiers.rfind(|m| text(m.get("field")) == field).cloned()
 }
 
 /// The field by which a style gives a component its picture.
@@ -2744,5 +2816,12 @@ mod tests {
         foreshorten(&widget, &mut o);
         assert_eq!(o["scale"][0], json!(1.0));
         assert!((o["scale"][1].as_f64().unwrap() - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_surface_shows_a_part_of_its_texture_or_nothing() {
+        assert!(crop_of_a_texture([0.0, 0.0, 1.0, 0.5]));
+        assert!(!crop_of_a_texture([0.0, 0.0, 4.0, 1.0]));
+        assert!(!crop_of_a_texture([0.0, 0.0, 0.0, 1.0]));
     }
 }

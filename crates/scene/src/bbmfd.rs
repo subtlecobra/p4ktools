@@ -14,8 +14,11 @@
 use crate::bbcanvas::Rgba;
 use crate::bbcanvas::TextOf;
 use crate::bbflat::{doc_json, flatten, palette, style_picture, Ctx, Var};
+use crate::bbflat::{style_number, DEFAULT_TEXT_PX};
 use crate::bbhud::fonts_of;
+use p4k::archive::P4k;
 use p4k_formats::dcb::{Dcb, Value};
+use p4k_formats::mtl::parse_mtl;
 use p4k_formats::swffont::Font;
 use serde_json::{json, Value as Json};
 use std::collections::HashMap;
@@ -56,6 +59,28 @@ const MAX_PIPS: u8 = 64;
 /// The widget the game draws the ship's own hologram into, while it runs.
 const HOLOGRAM_KIND: &str = "WidgetRuntimeImage";
 const HOLOGRAM_NAME: &str = "Own Vehicle Hologram";
+/// The battery block of the power page. INFERRED from the game's picture: its name stands over its values, where the
+/// records' reversed column would put it under them, and of its two words only the offline one shows.
+const BATTERY_BOX: &str = "base_PaddingContainer";
+const BATTERY_AROUND: &str = "base_Battery";
+const BATTERY_WORDS: &str = "base_MinBatteryAssignment";
+const BATTERY_WORD: &str = "Offline Text";
+const COLUMN_DOWN: &str = "Column";
+/// The maker whose displays the game was seen drawing: the two rules below are taken from its picture alone.
+const SEEN_BRAND: &str = "S_MRAI_HUD";
+/// The icon under a column of the power page. INFERRED from the game's picture of this maker's: it is drawn in the
+/// accent of its texts, not in the second accent the page's shared style names.
+const POWER_ICON: &str = "shape_SystemIcon";
+const POWER_ICON_COLOUR: &str = "Accent1";
+/// The text of a lit light: white, but on the maker seen in the game the colour of the screen behind it, as the panels'
+/// font style names.
+const LIT_TEXT: Rgba = [255.0, 255.0, 255.0, 1.0];
+const LIT_TEXT_COLOUR: &str = "Background";
+/// The shader of a surface whose texture is the picture, and the file of a material.
+const SURFACE_SHADER: &str = "UIPlane";
+const MATERIAL_SUFFIX: &str = ".mtl";
+/// The slots of a surface material's picture, the screen's own first.
+const SURFACE_SLOTS: [&str; 2] = ["TexSlot9", "TexSlot1"];
 /// The picture of a ship's hologram: this, the ship's class and `HOLOGRAM_SUFFIX` (made by `shipsys::outline_svg`).
 pub const HOLOGRAM_PREFIX: &str = "hologram:";
 pub const HOLOGRAM_SUFFIX: &str = ".svg";
@@ -700,10 +725,12 @@ const LIGHTS: [(&str, Option<&str>); 5] = [
     ("@hud_Shld", Some("shields")),
     ("@hud_Radar", Some("radar")),
 ];
+/// The canvas of one light of a panel and its style of the label's font.
+const LIGHT_CANVAS: &str = "BuildingBlocks_Canvas.H_Eng_Annunciator";
+const LIGHT_FONT_STYLE: &str = "Font Style";
 /// The pictures of a light, as a maker's style names them: the lit one, and what an unlit one has instead.
 const LIGHT_ON: &str = "_Annunciator_On.";
 const LIGHT_OFF: &str = "_Annunciator_Off.";
-const LIT_TEXT: Rgba = [255.0, 255.0, 255.0, 1.0];
 
 /// The view of the display key of a seat's screen of `kind` showing `page` (`mfd::screen_kinds`), `None` for a screen
 /// that no display canvas draws.
@@ -743,7 +770,7 @@ fn inside(widgets: &[Json], mut i: usize, around: usize) -> bool {
 }
 
 /// Shows each light of an annunciator panel as the readout has it: on, off, or (nothing recorded) as its name alone.
-fn light_annunciators(widgets: &mut [Json], pips: &[(String, u8)]) {
+fn light_annunciators(widgets: &mut [Json], pips: &[(String, u8)], text: Rgba) {
     // each light is one box, which holds its label and its picture
     let lights: Vec<(usize, Option<bool>)> = widgets
         .iter()
@@ -774,8 +801,22 @@ fn light_annunciators(widgets: &mut [Json], pips: &[(String, u8)]) {
             }
         }
         if lit == Some(true) && widgets[i].get("label").is_some() {
-            widgets[i]["color"] = json!(LIT_TEXT);
+            widgets[i]["color"] = json!(text);
         }
+    }
+}
+
+/// Gives the labels of the lights the size the maker's style names where the text fell back to the plain size: the style
+/// leaves the text sized to its box, and the size it names is taken for what comes of that (INFERRED).
+fn size_light_labels(ctx: &Ctx, widgets: &mut [Json]) {
+    let Some(px) = style_number(ctx, LIGHT_CANVAS, LIGHT_FONT_STYLE, "FontSize") else {
+        return;
+    };
+    for w in widgets
+        .iter_mut()
+        .filter(|w| w.get("label").is_some() && w["size"].as_f64() == Some(DEFAULT_TEXT_PX))
+    {
+        w["size"] = json!(px);
     }
 }
 
@@ -809,7 +850,12 @@ fn annunciator_json(
         svg_fills: false,
     };
     let mut widgets = flatten(&ctx, content);
-    light_annunciators(&mut widgets, pips);
+    let seen = ctx
+        .palette
+        .get(LIT_TEXT_COLOUR)
+        .filter(|_| brand == SEEN_BRAND);
+    light_annunciators(&mut widgets, pips, seen.copied().unwrap_or(LIT_TEXT));
+    size_light_labels(&ctx, &mut widgets);
     let glyphs = fonts_of(&mut widgets, fonts);
     let size = [ANNUNCIATOR_WIDTH, (ANNUNCIATOR_WIDTH / aspect).round()];
     let mut doc = doc_json(&ctx, key, canvas, &brand, size, widgets, "");
@@ -844,6 +890,42 @@ fn maker_arrows(widgets: &mut [Json], arrow: &str) {
         w["image"] = json!(arrow);
         w["flip"] = json!([turned, turned]);
     }
+}
+
+/// Puts the battery block in the order the game shows it (see [`BATTERY_BOX`]).
+fn order_battery(widgets: &mut [Json]) {
+    let around = |widgets: &[Json], name: &str| widgets.iter().position(|w| w["name"] == name);
+    let Some(battery) = around(widgets, BATTERY_AROUND) else {
+        return;
+    };
+    let words = around(widgets, BATTERY_WORDS);
+    for i in battery..widgets.len() {
+        if !inside(widgets, i, battery) {
+            continue;
+        }
+        if widgets[i]["name"] == BATTERY_BOX {
+            widgets[i]["flex"]["dir"] = json!(COLUMN_DOWN);
+        }
+        let other_word = words.is_some_and(|words| inside(widgets, i, words))
+            && widgets[i].get("label").is_some()
+            && widgets[i]["name"] != BATTERY_WORD;
+        if other_word {
+            widgets[i]["active"] = json!(false);
+        }
+    }
+}
+
+/// The texture a surface of the material `path` shows (see `bbflat`'s primitive pictures): `None` for a material that is
+/// not such a surface or cannot be read.
+pub fn material_picture(p4k: &P4k, path: &str) -> Option<String> {
+    let entry = p4k.find_path(path, MATERIAL_SUFFIX)?;
+    let materials = parse_mtl(&p4k.read(entry).ok()?).ok()?;
+    let surface = materials.into_iter().find(|m| m.shader == SURFACE_SHADER)?;
+    SURFACE_SLOTS
+        .iter()
+        .find_map(|slot| surface.texture(slot))
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
 }
 
 /// The picture of the display `key` as the JSON of `bbcanvas::canvas_json`, `None` for a key or a view the records do not have.
@@ -897,6 +979,16 @@ pub fn mfd_json(d: &Dcb, key: &str, loc: TextOf, fonts: &[Font]) -> Option<Json>
         let Some(share) = share else { continue };
         for w in widgets.iter_mut().filter(|w| w["name"] == *name) {
             w["meter"] = json!({"progress": share, "color": ctx.palette.get(GAUGE_COLOR)});
+        }
+    }
+    order_battery(&mut widgets);
+    if brand == SEEN_BRAND {
+        let colour = ctx.palette.get(POWER_ICON_COLOUR).copied();
+        for w in widgets
+            .iter_mut()
+            .filter(|w| w["name"] == POWER_ICON && !w["color"].is_null())
+        {
+            w["color"] = json!(colour);
         }
     }
     mark_unrecorded(&mut widgets, ctx.palette.get(GAUGE_COLOR).copied());
@@ -1055,16 +1147,16 @@ mod tests {
         };
         let pips = [("weapons".to_string(), 4), ("shields".to_string(), 0)];
         let mut on = light("@flightHUD_Label_WPN", 0);
-        light_annunciators(&mut on, &pips);
+        light_annunciators(&mut on, &pips, LIT_TEXT);
         assert_eq!(on[2]["image"], "UI/X_Annunciator_On.tif");
         assert_eq!(on[1]["border"], Json::Null);
         assert_eq!(on[3]["color"], json!(LIT_TEXT));
         let mut off = light("@hud_Shld", 0);
-        light_annunciators(&mut off, &pips);
+        light_annunciators(&mut off, &pips, LIT_TEXT);
         assert_eq!(off[2]["image"], "UI/X_Annunciator_Off.tif");
         assert!(off[3].get("color").is_none());
         let mut unknown = light("@hud_Thr", 0);
-        light_annunciators(&mut unknown, &pips);
+        light_annunciators(&mut unknown, &pips, LIT_TEXT);
         assert_eq!(unknown[2]["active"], json!(false));
         assert_eq!(lit_by("@hud_Pwr", &pips), Some(true));
         assert_eq!(lit_by("@hud_Pwr", &[]), None);
@@ -1185,5 +1277,24 @@ mod tests {
         assert_eq!(widgets[0]["image"], "maker.svg");
         assert_eq!(widgets[0]["flip"], json!([true, true]));
         assert_eq!(widgets[1]["image"], "a/arrow_carat_right.svg");
+    }
+
+    #[test]
+    fn the_battery_block_stacks_downwards_with_its_offline_word_alone() {
+        let widget = |name: &str, parent: i64| json!({"name": name, "parent": parent, "active": true, "label": {}});
+        let mut widgets = vec![
+            widget(BATTERY_AROUND, -1),
+            widget(BATTERY_BOX, 0),
+            widget(BATTERY_WORDS, 1),
+            widget("", 2),
+            widget(BATTERY_WORD, 2),
+            widget("", -1),
+        ];
+        widgets[1]["flex"] = json!({"dir": "ColumnReverse"});
+        widgets[2].as_object_mut().unwrap().remove("label");
+        order_battery(&mut widgets);
+        assert_eq!(widgets[1]["flex"]["dir"], COLUMN_DOWN);
+        let shown: Vec<bool> = widgets.iter().map(|w| w["active"] == true).collect();
+        assert_eq!(shown, [true, true, true, false, true, true]);
     }
 }
