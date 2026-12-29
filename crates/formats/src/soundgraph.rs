@@ -61,6 +61,7 @@ const PLAYLIST_BYTES: usize = 8;
 const CONE_BYTES: usize = 20;
 const CURVE_SLOTS: usize = 19;
 const SLOT_VOLUME: usize = 0;
+const SLOT_SEND: usize = 1;
 const SLOT_LOWPASS: usize = 3;
 const SLOT_HIGHPASS: usize = 4;
 const POINT_BYTES: usize = 12;
@@ -379,6 +380,9 @@ pub struct Attenuation {
     /// The game's filter amounts, 0 to 100.
     pub lowpass: Vec<Point>,
     pub highpass: Vec<Point>,
+    /// Linear gain by distance of what goes to the reverb of the listener's place (the game-defined send); empty: the
+    /// distance takes nothing from it.
+    pub send: Vec<Point>,
 }
 
 /// The attenuation in an object of type 14; None when its layout does not read.
@@ -417,7 +421,7 @@ pub fn attenuation(body: &[u8]) -> Option<(u32, Attenuation)> {
     // the RTPC list must follow
     u16_at(body, at).ok()?;
     let slot = |i: usize| curves.get(slots[i] as usize).map(|c| c.1.clone()).unwrap_or_default();
-    Some((id, Attenuation { volume: slot(SLOT_VOLUME), lowpass: slot(SLOT_LOWPASS), highpass: slot(SLOT_HIGHPASS) }))
+    Some((id, Attenuation { volume: slot(SLOT_VOLUME), lowpass: slot(SLOT_LOWPASS), highpass: slot(SLOT_HIGHPASS), send: slot(SLOT_SEND) }))
 }
 
 /// u32 count and ids at `at`, when every id is one of `of`: (ids, offset after).
@@ -841,6 +845,7 @@ mod tests {
         let mut slots = [0xFFu8; CURVE_SLOTS];
         slots[SLOT_VOLUME] = 0;
         slots[SLOT_LOWPASS] = 1;
+        slots[SLOT_SEND] = 0;
         body.extend(slots);
         body.push(2);
         for (scaling, values) in [(SCALING_DB, [0.0f32, -1.0]), (0, [0.0, 40.0])] {
@@ -856,6 +861,7 @@ mod tests {
         assert_eq!(read.volume.iter().map(|p| (p.at, p.value)).collect::<Vec<_>>(), [(0.0, 1.0), (50.0, 0.0)]);
         assert_eq!(read.lowpass[1].value, 40.0);
         assert!(read.highpass.is_empty());
+        assert_eq!(read.send, read.volume);
         assert!(attenuation(&body[..body.len() - 3]).is_none());
     }
 }
