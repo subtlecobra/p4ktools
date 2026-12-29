@@ -671,6 +671,44 @@ pub fn look_loose(
     Some(json!({"model": main.path, "material": material, "palette": palette.or_else(|| weapons.palette_key(&main.palette_ref))}))
 }
 
+/// The tag [`worn_nodes`] gives the node of a thing held in the hands.
+const HELD_TAG: &str = "heldentity";
+/// The starts of the `AttachDef.Type` of armour and clothes.
+const WEARABLE_TYPES: [&str; 2] = ["Char_Armor_", "Char_Clothing_"];
+/// The wearables that are not put in a box: the game shows these as themselves.
+const UNBOXED_TYPE_ENDS: [&str; 2] = ["_Helmet", "_Backpack"];
+
+/// What an item of armour or clothing is while nobody wears it (in the hands, lying, stored), `{model, material, palette}`:
+/// the record's `heldEntity` node, else its main node when that is a box (`crate_armor_*`, `box_clothing_*`; for some armour
+/// the heldEntity node is a carry prop of its own instead, which is what is answered). None for helmets and backpacks, for what
+/// is not worn at all and for a record that names neither.
+pub fn look_packed(items: &ItemMaterials, stats: &ItemStats, weapons: &Weapons, cls: &str) -> Option<Value> {
+    let data = stats.record_of(cls, &["SAttachableComponentParams", "SGeometryResourceParams"], 9)?;
+    let component = |name: &str| arr(g(&data, "Components")).iter().rfind(|c| truthy(c) && struct_of(c) == name);
+    if !is_boxable(s(g(g(component("SAttachableComponentParams")?, "AttachDef"), "Type"))) {
+        return None;
+    }
+    let geo = Some(g(component("SGeometryResourceParams")?, "Geometry")).filter(|x| truthy(x))?;
+    let node = packed_node(&worn_nodes(geo))?;
+    let (material, palette) = crate::paints::ship_nodes(items, cls).map_or((None, None), |n| n.block);
+    let material = material.or_else(|| Some(node.material).filter(|m| !m.is_empty()));
+    Some(json!({"model": node.path, "material": material, "palette": palette.or_else(|| weapons.palette_key(&node.palette_ref))}))
+}
+
+fn is_boxable(att_type: &str) -> bool {
+    WEARABLE_TYPES.iter().any(|p| att_type.starts_with(p)) && !UNBOXED_TYPE_ENDS.iter().any(|e| att_type.ends_with(e))
+}
+
+fn packed_node(nodes: &[(String, WornNode)]) -> Option<WornNode> {
+    let tagged = |tag: &str| nodes.iter().find(|(k, n)| k == tag && !n.path.is_empty()).map(|(_, n)| n);
+    tagged(HELD_TAG).or_else(|| tagged(MAIN_TAG).filter(|n| carry_box().is_match(&n.path))).cloned()
+}
+
+/// `look_loose`, or with `packed` what [`look_packed`] answers where it answers at all.
+pub fn look_lying(items: &ItemMaterials, stats: &ItemStats, weapons: &Weapons, p4k: &P4k, cls: &str, sex: &str, packed: bool) -> Option<Value> {
+    packed.then(|| look_packed(items, stats, weapons, cls)).flatten().or_else(|| look_loose(items, stats, weapons, p4k, cls, sex))
+}
+
 /// The colour number a set of one model counts from, and the variant number.
 const FIRST_COLOUR: &str = "01";
 const FIRST_VARIANT: &str = "01";
@@ -867,6 +905,26 @@ fn unused(_: Map<String, Value>) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn helmets_backpacks_and_things_nobody_wears_are_not_boxed() {
+        assert!(is_boxable("Char_Armor_Torso"));
+        assert!(is_boxable("Char_Armor_Undersuit"));
+        assert!(is_boxable("Char_Clothing_Feet"));
+        assert!(!is_boxable("Char_Armor_Helmet"));
+        assert!(!is_boxable("Char_Armor_Backpack"));
+        assert!(!is_boxable("Char_Clothing_Backpack"));
+        assert!(!is_boxable("Cargo"));
+    }
+
+    #[test]
+    fn a_packed_wearable_is_its_held_node_or_a_main_node_that_is_a_box() {
+        let node = |tag: &str, path: &str| (tag.to_string(), WornNode { path: path.to_string(), ..Default::default() });
+        let path = |nodes: &[(String, WornNode)]| packed_node(nodes).map(|n| n.path);
+        assert_eq!(path(&[node("main", "a/piece.skin"), node("heldentity", "a/crate_x.cgf")]).as_deref(), Some("a/crate_x.cgf"));
+        assert_eq!(path(&[node("main", "a/crate_x.cgf"), node("male", "a/m.skin")]).as_deref(), Some("a/crate_x.cgf"));
+        assert_eq!(path(&[node("main", "a/piece.skin"), node("male", "a/m.skin")]), None);
+    }
 
     #[test]
     fn a_class_takes_the_material_file_named_after_it() {

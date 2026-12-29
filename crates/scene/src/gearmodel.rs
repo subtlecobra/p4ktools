@@ -416,7 +416,8 @@ fn att_src(palette: &Option<String>) -> String {
 }
 
 /// The scene of the item `entry` (a gear index entry): parts, slots (src "body" for the item, "human" for the player body), notes, reason.
-/// An entry with `loose: true` is a thing on its own (not worn), drawn with its own model (see `gear::look_loose`).
+/// An entry with `loose: true` is a thing on its own (not worn), drawn with its own model (see `gear::look_loose`); with
+/// `packed: true` as well, armour and clothes are drawn as what they are in while nobody wears them (`gear::look_packed`).
 /// A backpack model in its own frame (`own_frame`) is moved onto the back of the player's bind pose; other rigid models stay at their own origin.
 #[allow(clippy::too_many_arguments)]
 pub fn build_scene(
@@ -431,10 +432,11 @@ pub fn build_scene(
 ) -> Result<Scene, String> {
     // `variant`: a tagged variant of the worn model instead (see `gear::variant_node`)
     let variant = s(g(entry, "variant"));
+    let packed = g(entry, "packed").as_bool() == Some(true) && gear::look_packed(items, stats, weapons, s(g(entry, "cls"))).is_some();
     let lk = if !variant.is_empty() {
         gear::look_variant(stats, p4k, s(g(entry, "cls")), sex, variant)
     } else if g(entry, "loose").as_bool() == Some(true) {
-        gear::look_loose(items, stats, weapons, p4k, s(g(entry, "cls")), sex)
+        gear::look_lying(items, stats, weapons, p4k, s(g(entry, "cls")), sex, packed)
     } else {
         gear::look(items, stats, weapons, p4k, s(g(entry, "cls")), sex, true)
     };
@@ -479,7 +481,8 @@ pub fn build_scene(
             notes.push("rigid model drawn at its own origin".into());
         }
     }
-    if !sc.parts.is_empty() {
+    // what is on the piece's ports is inside its box
+    if !sc.parts.is_empty() && !packed {
         for (acls, apath, amat, apal) in
             attached_parts(p4k, items, stats, weapons, s(g(entry, "cls")), sex)
         {
