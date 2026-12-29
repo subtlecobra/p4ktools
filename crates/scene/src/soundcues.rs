@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use p4k::P4k;
 use p4k_formats::bnk::{self, fnv1};
-use p4k_formats::soundgraph::{self, Attenuation, Kind, Node, Parameter, Point, Shape, Timing, BANK_VERSION};
+use p4k_formats::soundgraph::{self, Attenuation, Kind, Node, Parameter, Point, Shape, Timing, Turns, BANK_VERSION};
 use rayon::prelude::*;
 
 const BANK_SUFFIX: &str = ".bnk";
@@ -45,11 +45,11 @@ pub struct Voice {
     pub fade: f32,
     /// 0..1: how often it plays at all.
     pub chance: f32,
-    /// The crossfades it is under: its gain is that of each, multiplied.
+    /// The crossfades and parameter curves it is under: gains multiply, the rest adds.
     pub blends: Vec<Blend>,
 }
 
-/// What a crossfade goes by.
+/// What a curve goes by.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum By {
     /// The metres from the listener to the source.
@@ -61,11 +61,9 @@ pub enum By {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Blend {
     pub by: By,
-    /// Linear gain by the value of `by`.
+    /// What `turns` says, by the value of `by`.
     pub curve: Vec<Point>,
-    /// A volume curve of an object rather than a crossfade of its layers.  Most of these go by parameters whose value only
-    /// the running game knows, and at their defaults many would silence what is heard: apply one only with a known value.
-    pub volume: bool,
+    pub turns: Turns,
 }
 
 impl Voice {
@@ -305,12 +303,13 @@ impl CueIndex {
         }
     }
 
-    /// `voice` with what `node` adds, the volumes game parameters give it among them.
+    /// `voice` with what `node` adds, its parameter curves among it.
     fn under(&self, voice: Voice, node: &Node) -> Voice {
         let mut out = voice.under(node);
-        // a parameter the settings do not hold is a misread; a curve flat at unity changes nothing
-        let turns = node.volumes.iter().filter(|v| self.parameters.contains_key(&v.parameter) && v.curve.iter().any(|p| p.value != 1.0));
-        out.blends.extend(turns.map(|v| Blend { by: self.by(v.parameter), curve: v.curve.clone(), volume: true }));
+        // a parameter the settings do not hold is a misread; a curve flat at unity gain or at nothing added changes nothing
+        let flat = |turns: Turns| if turns == Turns::Volume { 1.0 } else { 0.0 };
+        let curves = node.curves.iter().filter(|c| self.parameters.contains_key(&c.parameter) && c.curve.iter().any(|p| p.value != flat(c.turns)));
+        out.blends.extend(curves.map(|c| Blend { by: self.by(c.parameter), curve: c.curve.clone(), turns: c.turns }));
         out
     }
 
@@ -353,7 +352,7 @@ impl CueIndex {
                     .iter()
                     .filter_map(|&child| {
                         let mut faded = here.clone();
-                        faded.blends.extend(blends.iter().filter(|b| b.child == child).map(|b| Blend { by: self.by(b.parameter), curve: b.curve.clone(), volume: false }));
+                        faded.blends.extend(blends.iter().filter(|b| b.child == child).map(|b| Blend { by: self.by(b.parameter), curve: b.curve.clone(), turns: Turns::Volume }));
                         self.walk(child, chosen, &faded, depth + 1, left)
                     })
                     .collect();
