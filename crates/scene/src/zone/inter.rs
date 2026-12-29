@@ -576,6 +576,8 @@ pub(super) fn compile_interactables(
         if let Some(b) = &d.bed {
             // a bed: Sit down and / or Lie down (interact.rs bed_info); the lying pose has its own eye / view
             it.insert("bed".into(), json!({"modes": b.modes, "main": b.main}));
+            // Where the bed itself sits, which is what a capture says of it: the lying root is off it by the model's own anchor.
+            it.insert("o".into(), rv(&[m[3], m[7], m[11]], 3));
             if let Some(lie) = sp.lie.as_ref().filter(|l| !l.is_null()) {
                 it.insert("lie".into(), bed::rounded(lie));
             }
