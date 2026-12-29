@@ -165,14 +165,39 @@ pub struct Node {
     pub loops: Option<u32>,
     /// Its attenuation object, when it sets one.
     pub attenuation: Option<u32>,
-    /// What game parameters do to its volume.
-    pub volumes: Vec<VolumeCurve>,
+    /// What game parameters do to it.
+    pub curves: Vec<ParameterCurve>,
 }
 
-/// The volume a game parameter gives, as linear gain by the parameter's value.
+/// What a parameter's curve changes, and so what the curve's values are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Turns {
+    /// Linear gain.
+    Volume,
+    /// Cents added.
+    Pitch,
+    /// The game's filter amounts added, 0 to 100.
+    Lowpass,
+    Highpass,
+}
+
+impl Turns {
+    fn of(property: u32) -> Option<Turns> {
+        match u8::try_from(property).ok()? {
+            PROP_VOLUME => Some(Turns::Volume),
+            PROP_PITCH => Some(Turns::Pitch),
+            PROP_LOWPASS => Some(Turns::Lowpass),
+            PROP_HIGHPASS => Some(Turns::Highpass),
+            _ => None,
+        }
+    }
+}
+
+/// What a game parameter does to a node, by the parameter's value.
 #[derive(Debug, Clone, PartialEq)]
-pub struct VolumeCurve {
+pub struct ParameterCurve {
     pub parameter: u32,
+    pub turns: Turns,
     pub curve: Vec<Point>,
 }
 
@@ -204,7 +229,7 @@ fn bundles(body: &[u8], at: usize) -> Bundles {
 
 /// A node of `kind` with what the bundles of the node parameters at `start` say.
 fn node(body: &[u8], start: usize, kind: Kind, limit: usize) -> Node {
-    let mut out = Node { kind, shape: Shape::default(), least: Shape::default(), most: Shape::default(), loops: None, attenuation: None, volumes: Vec::new() };
+    let mut out = Node { kind, shape: Shape::default(), least: Shape::default(), most: Shape::default(), loops: None, attenuation: None, curves: Vec::new() };
     let Some(&effects) = body.get(start + 1) else {
         return out;
     };
@@ -213,7 +238,7 @@ fn node(body: &[u8], start: usize, kind: Kind, limit: usize) -> Node {
     let at = start + 2 + list + AFTER_EFFECTS;
     let (set, ranged) = bundles(body, at);
     let after = at + 1 + PROP_BYTES * set.len() + 1 + RANGE_BYTES * ranged.len();
-    out.volumes = volume_curves(body.get(..limit).unwrap_or(body), after);
+    out.curves = parameter_curves(body.get(..limit).unwrap_or(body), after);
     let mut makeup = 0.0;
     for (id, value) in set {
         match id {
@@ -231,15 +256,16 @@ fn node(body: &[u8], start: usize, kind: Kind, limit: usize) -> Node {
     out
 }
 
-/// The volume curves of the first parameter list that reads at or after `from`: the node's own, which stands after what
+/// The curves of the first parameter list that reads at or after `from`: the node's own, which stands after what
 /// its properties are followed by.  Each entry is {u32 parameter, u8 type, u8 accumulation, variable-length property id,
-/// u32 curve id, u8 scaling, u16 points, points}; property 0 is the voice volume.
-fn volume_curves(body: &[u8], from: usize) -> Vec<VolumeCurve> {
+/// u32 curve id, u8 scaling, u16 points, points}; properties 0 to 3 are volume, pitch, low pass and high pass, numbered
+/// as in the property bundle.
+fn parameter_curves(body: &[u8], from: usize) -> Vec<ParameterCurve> {
     (from..body.len()).find_map(|at| rtpc_list(body, at)).unwrap_or_default()
 }
 
 /// The list at `at`, or None when no list of at least one entry reads there.
-fn rtpc_list(body: &[u8], mut at: usize) -> Option<Vec<VolumeCurve>> {
+fn rtpc_list(body: &[u8], mut at: usize) -> Option<Vec<ParameterCurve>> {
     let count = u16_at(body, at).ok()? as usize;
     if count == 0 || count > MAX_RTPCS {
         return None;
@@ -273,11 +299,13 @@ fn rtpc_list(body: &[u8], mut at: usize) -> Option<Vec<VolumeCurve>> {
         if curve.iter().any(|p| p.interp > INTERP_MOST) || curve.windows(2).any(|w| w[0].at > w[1].at) {
             return None;
         }
-        if ty == RTPC_GAME_PARAMETER && property == u32::from(PROP_VOLUME) {
-            for point in &mut curve {
-                point.value = volume_gain(scaling, point.value);
+        if let (RTPC_GAME_PARAMETER, Some(turns)) = (ty, Turns::of(property)) {
+            if turns == Turns::Volume {
+                for point in &mut curve {
+                    point.value = volume_gain(scaling, point.value);
+                }
             }
-            out.push(VolumeCurve { parameter, curve });
+            out.push(ParameterCurve { parameter, turns, curve });
         }
     }
     Some(out)
@@ -685,8 +713,13 @@ mod tests {
         body.extend(2u16.to_le_bytes());
         body.extend(le(&[0.0f32.to_bits(), (-1.0f32).to_bits(), 4, 1.0f32.to_bits(), 0.0f32.to_bits(), 4]));
         let nodes = parse_nodes(&[(T_SOUND, &body)], &HashMap::new()).unwrap();
-        let [found] = nodes[&5].volumes.as_slice() else { panic!("{:?}", nodes[&5].volumes) };
-        assert_eq!((found.parameter, found.curve.iter().map(|p| p.value).collect::<Vec<_>>()), (42, vec![0.0, 1.0]));
+        let [found] = nodes[&5].curves.as_slice() else { panic!("{:?}", nodes[&5].curves) };
+        assert_eq!((found.parameter, found.turns, found.curve.iter().map(|p| p.value).collect::<Vec<_>>()), (42, Turns::Volume, vec![0.0, 1.0]));
+        // the same list on the pitch keeps its cents as they are
+        let at = body.len() - 2 * POINT_BYTES - 2 - RTPC_CURVE_BYTES - 1;
+        body[at] = PROP_PITCH;
+        let nodes = parse_nodes(&[(T_SOUND, &body)], &HashMap::new()).unwrap();
+        assert_eq!((nodes[&5].curves[0].turns, nodes[&5].curves[0].curve[0].value), (Turns::Pitch, -1.0));
         assert_eq!(volume_gain(0, -200.0), 0.0);
         assert!((volume_gain(0, -6.0) - 0.501).abs() < 0.001);
     }
