@@ -40,6 +40,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 const COMPONENT_NAME: &str = "UIBuildingBlocksEntityComponentParams";
+const WEAPON_COMPONENT: &str = "SCItemWeaponComponentParams";
 const SIGNAGE_COMPONENT: &str = "DigitalSignageComponentParams";
 const STATE_COMPONENT: &str = "SInteractionStateMachineParams";
 /// The state types of a state machine whose flags a canvas reads by name.
@@ -120,6 +121,19 @@ const SHOWN_ALPHA: f64 = 0.05;
 const WIDGET_CANVAS: &str = "WidgetCanvas";
 const WIDGET_BODY: &str = "WidgetBodyBackground";
 const WIDGET_TEXT: &str = "WidgetText";
+/// The binding key of the rounds on a weapon's screen, and of the same written with at least two digits (the canvases that bind the count
+/// through a localized integer ask for `defaultNZeros` 2).
+pub const AMMO_KEY: &str = "weapon.ammo";
+pub const AMMO_PADDED_KEY: &str = "weapon.ammo.2";
+/// The end of the names of the displays that bind the count that way (CONFIRMED on the records: the LMGs' `*_ammo_display`).
+const AMMO_DISPLAY_SUFFIX: &str = "_ammo_display";
+/// A text of a weapon's screen with one of these keys is the maker's name, which is always there.
+const MAKER_KEY_PREFIX: &str = "@manufacturer_";
+/// The text the ASAD rifle's count is authored with.
+const ZEROS_KEY: &str = "@text_ui_units_000";
+const AMMO_WORD: &str = "ammo";
+/// The widgets named like the count that are not it: the ghost zeros behind it.
+const NOT_AMMO_WORD: &str = "zero";
 const WIDGET_TEXT_FIELD: &str = "WidgetTextField";
 const WIDGET_IMAGE: &str = "WidgetImage";
 const WIDGET_SHAPE: &str = "WidgetCustomShape";
@@ -190,6 +204,8 @@ struct Screen {
     /// the style record its component names
     style: Option<usize>,
     states: States,
+    /// The class is a weapon: the screen is its ammo counter.
+    weapon: bool,
 }
 
 /// The screen an entity class shows, `None` without a canvas.  The view is `_default`, else the layer's default view, else its
@@ -239,6 +255,7 @@ fn class_screen(
         canvas,
         style: resolve(comp.get("defaultStyle")),
         states,
+        weapon: component(WEAPON_COMPONENT).is_some(),
     })
 }
 
@@ -1629,6 +1646,30 @@ fn holds_a_larger_box(items: &[Value], faces: &[Face], n: usize) -> bool {
 }
 
 /// Whether anything of the widgets is drawn: a picture, a text, a circle, a fill or a border, on an active widget under active ones.
+/// A weapon's screen with only what a capture can tell: the text the game fills with the count is bound (and switched on, as the game
+/// switches it on while the weapon is held: INFERRED) to `AMMO_KEY` (`padded`: to `AMMO_PADDED_KEY`), and every other text is switched
+/// off, the maker's name apart, as warnings, heat and fire modes are states of the running game that nothing records.
+fn weapon_screen(widgets: &mut [Json], padded: bool) {
+    let key = if padded { AMMO_PADDED_KEY } else { AMMO_KEY };
+    for w in widgets {
+        let text = w["kind"].as_str().is_some_and(|k| k == WIDGET_TEXT || k == WIDGET_TEXT_FIELD);
+        let Some(map) = w.as_object_mut().filter(|_| text) else {
+            continue;
+        };
+        let name = map.get("name").and_then(Json::as_str).unwrap_or("").to_ascii_lowercase();
+        let said = map.get("label").and_then(|l| l["key"].as_str()).unwrap_or("").to_string();
+        let count = (said == PLACEHOLDER_KEY || said == ZEROS_KEY) && name.contains(AMMO_WORD) && !name.contains(NOT_AMMO_WORD);
+        if count {
+            map.remove("label");
+            map.insert("bind".into(), json!({ "label": key }));
+        }
+        if count || !said.starts_with(MAKER_KEY_PREFIX) {
+            map.insert("active".into(), json!(count));
+            map.remove("passing");
+        }
+    }
+}
+
 fn draws_something(widgets: &[Json]) -> bool {
     let on = |w: &Json| w["active"] == true || w["passing"] == true;
     let shown = |mut i: usize| {
@@ -2066,6 +2107,10 @@ pub fn canvas_json(d: &Dcb, key: &str, loc: TextOf) -> Option<Json> {
     .widgets(&canvas, &ids, -1, 1.0, 0, &mut widgets);
     drop_doubled_texts(&mut widgets);
     drop_other_states(&mut widgets);
+    if screen.weapon {
+        let name = d.record_name(rec_index).ok()?;
+        weapon_screen(&mut widgets, name.ends_with(AMMO_DISPLAY_SUFFIX));
+    }
     if !draws_something(&widgets) {
         return None;
     }
@@ -2091,6 +2136,25 @@ pub(crate) mod tests {
             w["image"] = json!("a.svg");
         }
         w
+    }
+
+    #[test]
+    fn a_weapons_screen_keeps_the_count_and_no_other_state() {
+        let text = |name: &str, key: &str, active: bool| json!({"kind": "WidgetText", "name": name, "active": active, "label": {"key": key}});
+        let mut widgets = [
+            text("text_AmmoCount", "@LOC_PLACEHOLDER", false),
+            text("text_WeaponOverheated", "@warning", true),
+            text("band_Name", "@manufacturer_NameX", true),
+            text("text_Ammo_Lead_Zero", "@LOC_PLACEHOLDER", true),
+            json!({"kind": "WidgetImage", "name": "frame", "active": true}),
+        ];
+        weapon_screen(&mut widgets, false);
+        assert_eq!(widgets.clone().map(|w| w["active"] == true), [true, false, true, false, true]);
+        assert_eq!(widgets[0]["bind"]["label"], AMMO_KEY);
+        assert!(widgets[0].get("label").is_none());
+        let mut padded = [text("ammo_counter", "@LOC_PLACEHOLDER", true)];
+        weapon_screen(&mut padded, true);
+        assert_eq!(padded[0]["bind"]["label"], AMMO_PADDED_KEY);
     }
 
     #[test]
