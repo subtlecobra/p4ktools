@@ -133,6 +133,9 @@ impl Dest<'_> {
     fn name(&self) -> Option<&str> {
         self.0["name"].as_str()
     }
+    fn important(&self) -> bool {
+        self.0["important"].as_bool().unwrap_or(false)
+    }
     fn enabled(&self) -> bool {
         self.0["enabled"].as_bool().unwrap_or(true)
     }
@@ -271,6 +274,8 @@ pub struct Stop {
     pub gate: Option<V3>,
     pub calls: Vec<V3>,
     pub spawn: bool,
+    /// A floor the game's panels set apart from the list (`importantLocation`: the way out of a station).
+    pub important: bool,
 }
 
 impl Stop {
@@ -586,6 +591,7 @@ pub fn plan(
                     })
                     .unwrap_or_default(),
                 spawn: di == spawn,
+                important: d.important(),
             });
         }
         if stops.len() < 2 {
@@ -682,6 +688,7 @@ pub fn plan(
                     gate,
                     calls,
                     spawn: false,
+                    important: false,
                 });
             }
             let doors = stops
@@ -905,6 +912,7 @@ mod tests {
             gate: None,
             calls: vec![],
             spawn: false,
+            important: false,
         };
         let l = legs(&[s(0.0), s(10.0)], 10.0, 40.0);
         assert_eq!(l[0][0], (0.0, 0.5));

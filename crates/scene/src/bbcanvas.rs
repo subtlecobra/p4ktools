@@ -2052,6 +2052,48 @@ pub fn screen_key(class: String, canvas: Option<&str>, style: Option<&str>) -> S
     marked(marked(class, CANVAS_MARK, canvas), STYLE_MARK, style)
 }
 
+/// The screen an entity shows, for a module that draws it with values of its own (`bbtransit`).
+pub(crate) struct ShownScreen {
+    pub canvas: usize,
+    pub canvas_name: String,
+    pub size: [f64; 2],
+    /// The style record the screen is drawn in, and its short name.
+    pub style: String,
+    pub brand: String,
+    pub brand_inferred: bool,
+}
+
+/// What `canvas_json` would draw for `class_key` (a class, maybe with a canvas and a style of its own).
+pub(crate) fn screen_of(d: &Dcb, class_key: &str) -> Option<ShownScreen> {
+    let (key, recorded) = recorded_of(class_key);
+    let (class, own) = key
+        .split_once(STYLE_MARK)
+        .map_or((key, None), |(c, g)| (c, Some(g)));
+    let (class, placed) = class
+        .split_once(CANVAS_MARK)
+        .map_or((class, None), |(c, g)| (c, Some(g)));
+    let guids = guid_index(d);
+    let resolve = |v: Option<&Value>| v.and_then(ref_guid).and_then(|g| guids.get(g).copied());
+    let at = |g: &str| guids.get(g).copied();
+    let screen = class_screen(d, class, &recorded, placed.and_then(at), &resolve)?;
+    let (canvas, _) = read_canvas(d, screen.canvas)?;
+    let style = match own.and_then(at).or(screen.style) {
+        Some(s) => s,
+        None => pick_brand(d, &canvas, &resolve)?.0,
+    };
+    let style = d.record_name(style).ok()?.into_owned();
+    let size = canvas.get("size");
+    let name = d.record_name(screen.canvas).ok()?;
+    Some(ShownScreen {
+        canvas: screen.canvas,
+        canvas_name: name.into_owned(),
+        size: ["x", "y"].map(|a| num(size.and_then(|s| s.get(a)), 0.0)),
+        brand: style.rsplit('.').next().unwrap_or("").to_owned(),
+        style,
+        brand_inferred: own.is_none(),
+    })
+}
+
 /// The default picture of the class's canvas as JSON (see the module doc), `None` when the class has no canvas.
 pub fn canvas_json(d: &Dcb, key: &str, loc: TextOf) -> Option<Json> {
     let (key, recorded) = recorded_of(key);
