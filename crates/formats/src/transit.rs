@@ -75,7 +75,7 @@ fn exterior_panels(gateway: &Element) -> Vec<Value> {
 }
 
 /// Description of a `TransitManager` entity, or None for other classes:
-/// `{'kind': 'manager', 'interior', 'accel', 'pos_tags', 'neg_tags', 'tags', 'dests': [{'name', 'enabled', 'pos', 'quat', 'gate', 'gate_quat', 'limbo',
+/// `{'kind': 'manager', 'interior', 'accel', 'pos_tags', 'neg_tags', 'tags', 'dests': [{'name', 'enabled', 'important', 'pos', 'quat', 'gate', 'gate_quat', 'limbo',
 /// 'spline': bool, 'spline_at': [spline, point] or None, 'panels': [[pos, quat]], 'chain': [guid], 'gateways': [{'gate', 'panels'}] (every gateway of the stop)}], 'splines': [{'pos', 'quat', 'pts'}],
 /// 'spawn': destination index, 'spawn_spec': raw SpawnLocation attributes or None, 'speed': travel speed from the spline control points or None}`.
 pub fn manager_info(root: &Element) -> Option<Value> {
@@ -154,6 +154,7 @@ pub fn manager_info(root: &Element) -> Option<Value> {
             dests.push(json!({
                 "name": d.get("nameIdentifier").unwrap_or(""),
                 "enabled": d.get("enabled").unwrap_or("true") != "false",
+                "important": d.get("importantLocation") == Some("true"),
                 "pos": pos, "quat": quat, "gate": gate, "gate_quat": gate_quat, "limbo": limbo,
                 "spline_at": index_pair(gw).map(|(a, b)| json!([a, b])),
                 "spline": gw.is_some_and(|g| !matches!(g.get("splineIndex"), None | Some(NO_SPLINE))),

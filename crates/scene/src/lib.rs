@@ -9,6 +9,7 @@ pub mod bbflight;
 pub mod bbhud;
 pub mod bbinventory;
 pub mod bbmfd;
+pub mod bbtransit;
 pub mod bed;
 pub mod bodydamage;
 pub mod bodyzones;

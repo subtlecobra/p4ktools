@@ -1117,7 +1117,7 @@ const PRESET_ICONS: &str = "UI/Textures/Vector/General/ModularKit/Widgets/IconWi
 
 /// The picture of an icon that names a preset of the style kit (`ArrowCaratLeft` -> `arrow_carat_left.svg`: INFERRED from the
 /// names of the pictures), `None` for one without or not shown.
-fn preset_icon(w: &Value) -> Option<String> {
+pub(crate) fn preset_icon(w: &Value) -> Option<String> {
     let p = w
         .get("iconProperties")
         .filter(|p| flag(p.get("show"), true))?;
