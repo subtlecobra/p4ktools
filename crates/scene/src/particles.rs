@@ -545,6 +545,13 @@ pub fn effect(p4k: &P4k, path: &str, textures: &mut Textures) -> Vec<Value> {
 /// flipbook sheet keeps its grid: the frames are told by shares of the picture.
 pub const PICTURE_SIDE: usize = 512;
 
+/// The widest mip `sheet` gives: a flipbook of eight frames across then has 512 pixels a frame, as the largest of them holds.
+const SHEET_MAX: usize = 4096;
+/// The block formats `sheet` hands over as the archive holds them: the name `DdsTexture` has for it, the number told to the viewer and the bytes
+/// of a block of four pixels square.
+const SHEET_FORMATS: [(&str, u32, usize); 2] = [("bc3", 3, 16), ("bc7", 7, 16)];
+const BLOCK_SIDE: usize = 4;
+
 /// A heat gradient's light `x` is given as `log2(1 + x) / HEAT_STOPS`: up to 2^14, which the hottest of them stays within.
 pub const HEAT_STOPS: f32 = 14.0;
 
@@ -669,6 +676,39 @@ fn packed_mesh(groups: &[MeshGroup]) -> Vec<u8> {
     out
 }
 
+/// A colour picture of an effect larger than `PICTURE_SIDE`, as the game holds it: its block-compressed mips untouched, for a viewer to hand to
+/// the graphics card. A flipbook of eight by four frames in `PICTURE_SIDE` pixels keeps 64 by 128 of each; the game samples 512 by 512. None for
+/// what `picture` already gives whole, for heat gradients and for other formats. Little-endian: u32 width, height, format (`SHEET_FORMATS`),
+/// 1 for sRGB values else 0, number of mips; then each mip's blocks, the largest first.
+pub fn sheet(p4k: &P4k, path: &str) -> Option<Vec<u8>> {
+    let base = path.strip_suffix(".tif").or_else(|| path.strip_suffix(".dds")).unwrap_or(path);
+    let entry = p4k.find_path(&format!("{base}.dds"), ".dds")?;
+    let texture = DdsTexture::new(p4k, entry, false).ok()?;
+    let &(_, format, block) = SHEET_FORMATS.iter().find(|f| f.0 == texture.format.name)?;
+    let (width, height) = (texture.width, texture.height);
+    if width.max(height) <= PICTURE_SIDE || texture.faces > 1 || texture.depth > 1 || !width.is_power_of_two() || !height.is_power_of_two() {
+        return None;
+    }
+    let first = (0..texture.mips).find(|&i| texture.dims[i].0.max(texture.dims[i].1) <= SHEET_MAX && texture.available(i))?;
+    let levels = (first..texture.mips)
+        .map(|i| {
+            let (w, h) = texture.dims[i];
+            let bytes = w.div_ceil(BLOCK_SIDE) * h.div_ceil(BLOCK_SIDE) * block;
+            texture.level(i).filter(|d| d.len() >= bytes).map(|mut d| {
+                d.truncate(bytes);
+                d
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(packed_sheet(texture.dims[first], format, texture.format.srgb, &levels))
+}
+
+/// The answer of `sheet` for these mips.
+fn packed_sheet((width, height): (usize, usize), format: u32, srgb: bool, levels: &[Vec<u8>]) -> Vec<u8> {
+    let head = [width as u32, height as u32, format, u32::from(srgb), levels.len() as u32];
+    head.iter().flat_map(|w| w.to_le_bytes()).chain(levels.iter().flatten().copied()).collect()
+}
+
 /// A texture of an effect (its archive path as `Textures` holds it) as a PNG of `PICTURE_SIDE` pixels a side.
 pub fn picture(p4k: &P4k, path: &str) -> Option<Vec<u8>> {
     let base = path.strip_suffix(".tif").or_else(|| path.strip_suffix(".dds")).unwrap_or(path);
@@ -690,6 +730,13 @@ pub fn picture(p4k: &P4k, path: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sheet_is_its_head_and_its_mips_in_order() {
+        let out = packed_sheet((8, 4), 7, true, &[vec![1, 2], vec![3]]);
+        let head: Vec<u32> = out[..20].chunks(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+        assert_eq!((head, &out[20..]), (vec![8, 4, 7, 1, 2], &[1, 2, 3][..]));
+    }
 
     #[test]
     fn a_picture_is_resampled_to_the_side_asked_for() {
