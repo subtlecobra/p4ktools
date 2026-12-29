@@ -11,7 +11,10 @@
 //!   (`Brightness*`, `BrightDistance`).
 //! * CONFIRMED (the DDS headers) a heat gradient is BC6H, its light far past white, and a sheet's picture may be linear or sRGB:
 //!   see `picture` for how a viewer is given both.
-//! * NOT READ: `HeatMin` (some emitters give it above `HeatMax`; how the two map onto the gradient is not known), specular maps, sound, blur, wind, collision and decal materials, and the older system's own turbulence.
+//! * CONFIRMED (the particle pixel shader) a heat gradient is read at the sheet's heat times a scale plus an offset; INFERRED that these are
+//!   `HeatMax - HeatMin` and `HeatMin` where the second is below the first (what the game makes of one above it is not known).
+//! * NOT READ: specular maps, sound, blur, wind, what a collision plays, decal materials, the emission volume's distribution and velocity
+//!   skew, and the exposure boost of glowing particles (a value the engine sets as it runs).
 
 use std::collections::BTreeMap;
 
@@ -149,6 +152,28 @@ fn curl_noise(text: &str) -> Option<Value> {
         "time": time, "seed": named_vector(text, "SpatialSeedRange", 0.0), "timeSeed": seed_time, "wind": item(text, "Type") == Some("Wind") }))
 }
 
+/// How an emitter's particles meet what is in their way, or None for what goes through: the GPU system tests them against the depth picture
+/// (`ZBuffer`), the older one against the terrain and objects. CONFIRMED (the particle update shader, for the GPU system): a hit turns the way
+/// about the surface and scales the speed by the elasticity; at or below `StopSpeed` the particle slides, stops or, as `Behaviour` says, is
+/// gone. INFERRED that `ZBuffer` is what turns the test on.
+fn collision(p: &Params) -> Option<Value> {
+    let get = |k: &str| p.get(k).map(String::as_str);
+    let yes = |k: &str| get(k).is_some_and(|v| v != "false" && !v.is_empty());
+    let gpu = get("ParticleSystem").is_some_and(|v| v.starts_with("RParticle"));
+    let meets = if gpu { yes("ZBuffer") } else { yes("CollideTerrain") || yes("CollideStaticObjects") };
+    let behaviour = get("Behaviour").unwrap_or(if gpu { "" } else { "Slide" });
+    meets.then(|| {
+        json!({
+            "elasticity": value(get("Elasticity"), 0.0),
+            "friction": value(get(if gpu { "Friction" } else { "DynamicFriction" }), 0.0),
+            "keep": value(get("SlideTransFrac"), 0.0),
+            "stop": value(get("StopSpeed"), 0.0),
+            "slide": behaviour == "Slide",
+            "kill": behaviour == "Kill",
+        })
+    })
+}
+
 /// `Scale=(Min=..,Max=..)` of an `AlphaClip`.
 fn range(text: &str, key: &str, default: [f64; 2]) -> [f64; 2] {
     let Some(r) = item(text, key) else { return default };
@@ -249,8 +274,29 @@ fn drawn(p: &Params, textures: &mut Textures) -> Map<String, Value> {
     if turn != [0.0; 3] {
         put("turn", json!(turn));
     }
-    put("spread", val("VerticalSpread", 0.0));
-    put("focus", val("FocusAngle", 0.0));
+    // the middle of the cone, tilted off the emitter's own way and spun about it: the older system calls the two `FocusAngle` and
+    // `FocusAzimuth`, the GPU system `VerticalRotation` and `HorizontalRotation` (CONFIRMED, the particle spawn shader and the engine's source)
+    for (key, older, gpu) in [("focus", "FocusAngle", "VerticalRotation"), ("azimuth", "FocusAzimuth", "HorizontalRotation")] {
+        if let Some(v) = get(older).or_else(|| get(gpu)) {
+            put(key, value(Some(v), 0.0));
+        }
+    }
+    if yes("FocusGravityDir") {
+        put("focusUp", json!(true));
+    }
+    if let Some(v) = get("HorizontalSpread") {
+        put("around", value(Some(v), 360.0));
+    }
+    let [size, speed, jitter] = ["TurbulenceSize", "TurbulenceSpeed", "Turbulence3DSpeed"].map(get);
+    if (size.is_some() && speed.is_some()) || jitter.is_some() {
+        put("turbulence", json!({ "size": value(size, 0.0), "speed": value(speed, 0.0), "jitter": value(jitter, 0.0) }));
+    }
+    if let Some(v) = collision(p) {
+        put("collide", v);
+    }
+    if get("PivotX").is_some() || get("PivotY").is_some() {
+        put("pivot", json!([val("PivotX", 0.0), val("PivotY", 0.0)]));
+    }
     put("angles", json!(vector(get("InitAngles"), [0.0; 3])));
     put("randomAngles", json!(vector(get("RandomAngles"), [0.0; 3])));
     put("spin", json!(vector(get("RotationRate"), [0.0; 3])));
@@ -311,10 +357,13 @@ fn drawn(p: &Params, textures: &mut Textures) -> Map<String, Value> {
     }
     if get("AlphaErosion").is_some() {
         put("erosion", val("AlphaErosion", 0.0));
+        if let Some(h) = get("AlphaErosion").and_then(|e| item(e, "EdgeHardness")).and_then(number) {
+            put("hardness", json!(h));
+        }
     }
     if let Some(h) = get("HeatGradientTexture").filter(|h| !h.is_empty()) {
         // a fire sheet's red shades its smoke and its green is the heat that glows
-        put("heat", json!({ "tex": textures.index(h), "max": value(get("HeatMax"), 1.0), "ao": yes("AOHeatMap") }));
+        put("heat", json!({ "tex": textures.index(h), "max": value(get("HeatMax"), 1.0), "min": value(get("HeatMin"), 0.0), "ao": yes("AOHeatMap") }));
     }
     for (key, name) in [("CameraMinDistance", "camMin"), ("CameraMaxDistance", "camMax"), ("MinPixels", "minPx"), ("MaxPixels", "maxPx"), ("MaxDistanceLOD", "lod")] {
         if let Some(v) = get(key).and_then(bare).and_then(number) {
@@ -675,6 +724,19 @@ mod tests {
         assert_eq!((&c["amp"], &c["freq"], &c["time"], &c["wind"]), (&json!([150.0, 1.0, 1.0]), &json!([1.0, 0.0, 0.0]), &json!(0.0), &json!(true)));
         let none = drawn(&[("VortexTurbulence".to_owned(), "false".to_owned())].into_iter().collect(), &mut Textures::default());
         assert!(!none.contains_key("vortex") && !none.contains_key("curl"));
+    }
+
+    #[test]
+    fn what_shapes_a_burst_and_what_it_bounces_off_is_read() {
+        let of = |pairs: &[(&str, &str)]| drawn(&pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), &mut Textures::default());
+        let gpu = of(&[("ParticleSystem", "RParticleGPU"), ("ZBuffer", "true,DepthThreshold=5"), ("Elasticity", "0.5"), ("Behaviour", "Kill"), ("StopSpeed", "2"), ("VerticalRotation", "90"), ("HorizontalRotation", "360,Random=2"), ("PivotY", "0.5"), ("AlphaErosion", "1,EdgeHardness=0.25")]);
+        let c = &gpu["collide"];
+        assert_eq!((&c["elasticity"]["v"], &c["stop"]["v"], &c["kill"], &c["slide"]), (&json!(0.5), &json!(2.0), &json!(true), &json!(false)));
+        assert_eq!((&gpu["focus"]["v"], &gpu["azimuth"]["r"], &gpu["pivot"][1]["v"], &gpu["hardness"]), (&json!(90.0), &json!(2.0), &json!(0.5), &json!(0.25)));
+        let older = of(&[("CollideTerrain", "true"), ("DynamicFriction", "6"), ("FocusAngle", "45"), ("Turbulence3DSpeed", "5")]);
+        assert_eq!((&older["collide"]["friction"]["v"], &older["collide"]["slide"], &older["focus"]["v"], &older["turbulence"]["jitter"]["v"]), (&json!(6.0), &json!(true), &json!(45.0), &json!(5.0)));
+        let free = of(&[("ParticleSystem", "RParticleGPU"), ("Elasticity", "0.5"), ("ZBuffer", "false")]);
+        assert!(!free.contains_key("collide") && !free.contains_key("focus") && !free.contains_key("turbulence"));
     }
 
     #[test]
