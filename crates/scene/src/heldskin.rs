@@ -44,6 +44,12 @@ pub fn clip_paths(cls: &str) -> Option<(&'static str, &'static str)> {
 
 /// The four strongest influences of a vertex (indices mapped through `map`, weights rescaled to sum to exactly 255).
 pub fn top4(idx: &[u16; 8], w: &[u8; 8], map: &[usize]) -> ([u8; 4], [u8; 4]) {
+    strongest(idx, w, map)
+}
+
+/// The `N` strongest influences of a vertex, strongest first (indices mapped through `map`, weights rescaled to sum to exactly
+/// 255). The game stores up to eight, so `N` = 8 keeps all of them.
+pub fn strongest<const N: usize>(idx: &[u16; 8], w: &[u8; 8], map: &[usize]) -> ([u8; N], [u8; N]) {
     let mut pairs: Vec<(u32, usize)> = idx
         .iter()
         .zip(w.iter())
@@ -51,18 +57,25 @@ pub fn top4(idx: &[u16; 8], w: &[u8; 8], map: &[usize]) -> ([u8; 4], [u8; 4]) {
         .map(|(i, w)| (*w as u32, map.get(*i as usize).copied().unwrap_or(0)))
         .collect();
     pairs.sort_by(|a, b| b.cmp(a));
-    pairs.truncate(4);
+    pairs.truncate(N);
     let tot: u32 = pairs.iter().map(|p| p.0).sum();
     if tot == 0 {
-        return ([0; 4], [255, 0, 0, 0]);
+        let mut ws = [0; N];
+        if let Some(first) = ws.first_mut() {
+            *first = u8::MAX;
+        }
+        return ([0; N], ws);
     }
-    let (mut b, mut ws) = ([0u8; 4], [0i32; 4]);
+    let (mut b, mut ws) = ([0u8; N], [0i32; N]);
     for (k, (wt, bi)) in pairs.iter().enumerate() {
         b[k] = (*bi).min(255) as u8;
         ws[k] = (*wt as f64 * 255.0 / tot as f64).round() as i32;
     }
-    ws[0] += 255 - ws.iter().sum::<i32>();
-    (b, [ws[0] as u8, ws[1] as u8, ws[2] as u8, ws[3] as u8])
+    let rest = 255 - ws.iter().sum::<i32>();
+    if let Some(first) = ws.first_mut() {
+        *first += rest;
+    }
+    (b, ws.map(|v| v as u8))
 }
 
 /// Parent-relative (q xyzw, p) of every bone at `frame`: the clip's track where it has one, else the rest pose.
@@ -236,6 +249,14 @@ pub fn held_skin(p4k: &P4k, cls: &str, cdf_path: &str) -> Result<Value, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_eight_influences_can_be_kept() {
+        let (b, w) = strongest::<8>(&[0, 1, 2, 3, 4, 5, 6, 7], &[60, 50, 40, 35, 30, 20, 12, 8], &[0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(b, [0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(w.iter().map(|v| u32::from(*v)).sum::<u32>(), 255);
+        assert!(w.iter().all(|v| *v > 0));
+    }
 
     #[test]
     fn top4_keeps_the_strongest_and_sums_to_255() {
